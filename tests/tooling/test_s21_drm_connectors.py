@@ -45,8 +45,8 @@ class DrmSampleTests(unittest.TestCase):
                     boot_id=boot_id,
                     drm_device="226:0",
                     uevent_sequence=40 + index,
-                    sampled_unix_ns=100 + index,
-                    sampled_boot_ns=100 + index,
+                    sampled_unix_ns=100 + 2 * index,
+                    sampled_boot_ns=100 + 2 * index,
                     connectors=rows,
                 )
             )
@@ -61,6 +61,62 @@ class DrmSampleTests(unittest.TestCase):
         )
         self.assertEqual(evidence["snapshots"], snapshots)
         drm.verify_hotplug(*snapshots, source_sha=SOURCE_SHA, boot_id=boot_id)
+        pending = [
+            dict(
+                snapshot,
+                sampled_unix_ns=101 + 2 * index,
+                sampled_boot_ns=101 + 2 * index,
+            )
+            for index, snapshot in enumerate(snapshots[:2])
+        ]
+        change.reset_mock()
+        observe = Mock(
+            side_effect=[
+                snapshots[0],
+                pending[0],
+                snapshots[1],
+                pending[1],
+                snapshots[2],
+            ]
+        )
+        evidence = drm.run_hotplug(
+            change, observe, source_sha=SOURCE_SHA, boot_id=boot_id
+        )
+        self.assertEqual(evidence["snapshots"], snapshots)
+        for action, first_read, last_read in zip(
+            change.call_args_list,
+            observe.call_args_list[1::2],
+            observe.call_args_list[2::2],
+            strict=True,
+        ):
+            self.assertEqual(action.args[1], first_read.args[0])
+            self.assertEqual(action.args[1], last_read.args[0])
+
+        change.reset_mock()
+        substitute = dict(
+            pending[0],
+            connectors=[ROWS[0], dict(ROWS[1], connector_id=42, status="connected")],
+        )
+        with self.assertRaisesRegex(RuntimeError, "substituted a kernel connector"):
+            drm.run_hotplug(
+                change,
+                Mock(side_effect=[snapshots[0], substitute]),
+                source_sha=SOURCE_SHA,
+                boot_id=boot_id,
+            )
+        change.assert_called_once_with("disconnect-secondary", ANY)
+
+        change.reset_mock()
+        regressed = dict(pending[0], uevent_sequence=99)
+        with self.assertRaisesRegex(RuntimeError, "fresh clocks"):
+            drm.run_hotplug(
+                change,
+                Mock(side_effect=[snapshots[0], regressed, snapshots[1]]),
+                source_sha=SOURCE_SHA,
+                boot_id=boot_id,
+            )
+        change.assert_called_once_with("disconnect-secondary", ANY)
+
         for changed in [
             snapshots[0],
             dict(snapshots[1], boot_id="22222222-1234-4567-89ab-0123456789ab"),
@@ -92,7 +148,7 @@ class DrmSampleTests(unittest.TestCase):
         boot_id = BOOT.decode("ascii").strip()
         snapshots = []
         for index, status in enumerate(
-            ("disconnected", "connected", "disconnected", "connected")
+            ("disconnected", "connected", "connected", "disconnected", "connected")
         ):
             rows = deepcopy(ROWS)
             rows[1]["status"] = status
@@ -137,8 +193,8 @@ class DrmSampleTests(unittest.TestCase):
                         call("reconnect-secondary", ANY),
                     ],
                 )
-                self.assertEqual(result["snapshots"], snapshots[1:])
-                self.assertEqual(adapter.bounded_command.call_count, 4)
+                self.assertEqual(result["snapshots"], snapshots[2:])
+                self.assertEqual(adapter.bounded_command.call_count, 5)
                 for step in adapter.bounded_command.call_args_list:
                     command = step.args[0]
                     self.assertIn("StrictHostKeyChecking=yes", command)

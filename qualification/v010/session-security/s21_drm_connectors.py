@@ -147,6 +147,8 @@ def _verify_samples(
     source_sha: str,
     boot_id: str,
     states: tuple[str, ...] = ("connected", "disconnected", "connected"),
+    *,
+    waiting_for_event: bool = False,
 ) -> None:
     keys = {
         "schema_version",
@@ -189,8 +191,13 @@ def _verify_samples(
         )
         if any(type(value) is not int or not 0 < value < 2**64 for value in clocks):
             raise RuntimeError("S21 DRM case clocks are unsupported")
-        if previous is not None and any(
-            later <= earlier for earlier, later in zip(previous, clocks, strict=True)
+        if previous is not None and (
+            clocks[0] < previous[0]
+            or (clocks[0] == previous[0] and not waiting_for_event)
+            or any(
+                later <= earlier
+                for earlier, later in zip(previous[1:], clocks[1:], strict=True)
+            )
         ):
             raise RuntimeError(
                 "S21 DRM case requires a new kernel event and fresh clocks"
@@ -229,6 +236,60 @@ def _verify_samples(
         seen = connectors
 
 
+def _secondary_state(snapshot: dict) -> str:
+    if not isinstance(snapshot, dict):
+        raise RuntimeError("S21 DRM connector inventory is unavailable")
+    rows = snapshot.get("connectors")
+    if not isinstance(rows, list) or len(rows) != 2 or not isinstance(rows[1], dict):
+        raise RuntimeError("S21 DRM connector inventory is unavailable")
+    state = rows[1].get("status")
+    if state not in ("connected", "disconnected"):
+        raise RuntimeError("S21 DRM secondary connector state is unknown")
+    return state
+
+
+def _after_hotplug(
+    observe: Callable[[float], dict],
+    before: dict,
+    state: str,
+    deadline: float,
+    source_sha: str,
+    boot_id: str,
+) -> dict:
+    old_state = _secondary_state(before)
+    previous = before
+    while time.monotonic() < deadline:
+        observed = observe(deadline)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        observed_state = _secondary_state(observed)
+        waiting_for_event = observed_state != state
+        # The kernel can publish the event after QEMU acknowledges the action.
+        # Only the same live guest, card and unchanged connector state may wait
+        # for that event. Keep the original sample and absolute deadline.
+        _verify_samples(
+            [before, observed],
+            source_sha,
+            boot_id,
+            (old_state, old_state if waiting_for_event else state),
+            waiting_for_event=waiting_for_event,
+        )
+        if previous is not before:
+            _verify_samples(
+                [previous, observed],
+                source_sha,
+                boot_id,
+                (old_state, observed_state),
+                waiting_for_event=True,
+            )
+        if not waiting_for_event:
+            return observed
+        previous = observed
+        time.sleep(min(0.01, remaining))
+    raise RuntimeError("S21 DRM hotplug verification exceeded its deadline")
+
+
 def run_hotplug(
     change: Callable[[str, float], None],
     observe: Callable[[float], dict],
@@ -248,14 +309,17 @@ def run_hotplug(
     if time.monotonic() >= deadline:
         raise RuntimeError("S21 DRM hotplug baseline exceeded its deadline")
     _verify_samples(snapshots, source_sha, boot_id)
-    for action in ("disconnect-secondary", "reconnect-secondary"):
+    for action, state in (
+        ("disconnect-secondary", "disconnected"),
+        ("reconnect-secondary", "connected"),
+    ):
         deadline = time.monotonic() + DEADLINE_NS / 1_000_000_000
         change(action, deadline)
         if time.monotonic() >= deadline:
             raise RuntimeError("S21 DRM hotplug action exceeded its deadline")
-        snapshots.append(observe(deadline))
-        if time.monotonic() >= deadline:
-            raise RuntimeError("S21 DRM hotplug verification exceeded its deadline")
+        snapshots.append(
+            _after_hotplug(observe, snapshots[-1], state, deadline, source_sha, boot_id)
+        )
         # Missing or ambiguous independent postconditions stop the sequence.
         # In particular, an ACK alone cannot admit the reconnect.
         _verify_samples(snapshots, source_sha, boot_id)
@@ -372,19 +436,14 @@ def _host_hotplug(args: argparse.Namespace) -> dict:
         # expected precondition on this independently identified guest before
         # exercising the transition. This setup does not count as case proof.
         initial = observe(time.monotonic() + 2)
-        rows = initial.get("connectors")
-        if (
-            not isinstance(rows, list)
-            or len(rows) != 2
-            or not isinstance(rows[1], dict)
-        ):
-            raise RuntimeError("S21 DRM initial connector inventory is unavailable")
-        secondary = rows[1].get("status")
-        if secondary not in ("connected", "disconnected"):
-            raise RuntimeError("S21 DRM initial connector status is unknown")
+        secondary = _secondary_state(initial)
         _verify_samples([initial], args.source_sha, args.boot_id, (secondary,))
         if secondary == "disconnected":
-            console.change("connect-both", time.monotonic() + 2)
+            deadline = time.monotonic() + 2
+            console.change("connect-both", deadline)
+            _after_hotplug(
+                observe, initial, "connected", deadline, args.source_sha, args.boot_id
+            )
 
         return run_hotplug(
             console.change,
