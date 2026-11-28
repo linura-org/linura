@@ -1,5 +1,7 @@
 //! Real Control/SQLite with simulated native sources; no physical qualification.
 use super::*;
+#[path = "kept_adoption_planning.rs"]
+mod kept_adoption_planning;
 
 // Explicitly simulated Root/native first-frame sources. They exercise the
 // real Control join and SQLite restart, never physical compositor qualification.
@@ -4054,6 +4056,7 @@ fn ordinary_committed_adoption_preserves_lineage_after_restart(
         }
     }
     assert_retained_kept_intent_is_historical(&restarted, &adopted, machine, request);
+    kept_adoption_planning::verify(database, machine, request, &adopted);
     ordinary_successor_requires_completed_adoption_and_fresh_apply(
         &mut restarted,
         database,

@@ -30,6 +30,7 @@ class NamespaceContractTests(unittest.TestCase):
             "packaging/systemd",
             "crates/linura-dbus/src/lib.rs",
             "crates/linura-dbus/src/authority.rs",
+            "crates/linura-dbus/src/authority/qualification.rs",
             "crates/linura-dbus/src/session.rs",
             "crates/linura-dbus/src/sleep_gate.rs",
             "crates/linura-linux-session/src/bus.rs",
@@ -77,21 +78,33 @@ class NamespaceContractTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("registration", result.stderr)
 
-    def test_private_sleep_gate_cannot_lose_its_registered_object_or_interface(self):
-        for old, new in (
+    def test_private_interfaces_cannot_lose_their_registered_object_or_interface(self):
+        for source_path, old, new in (
             (
+                "sleep_gate.rs",
                 ".at(SLEEP_GATE_OBJECT_PATH, service)?",
                 '.at("/org/linura/WrongGate", service)?',
             ),
             (
+                "sleep_gate.rs",
                 '#[zbus::interface(name = "org.linura.SleepGate1")]',
+                '#[zbus::interface(name = "org.linura.Authority1")]',
+            ),
+            (
+                "authority/qualification.rs",
+                ".at(S21_QUALIFICATION_OBJECT_PATH, service)?",
+                '.at("/org/linura/WrongQualification", service)?',
+            ),
+            (
+                "authority/qualification.rs",
+                '#[zbus::interface(name = "org.linura.S21Qualification1")]',
                 '#[zbus::interface(name = "org.linura.Authority1")]',
             ),
         ):
             with self.subTest(binding=old), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 self._copy_fixture(root)
-                path = root / "crates/linura-dbus/src/sleep_gate.rs"
+                path = root / "crates/linura-dbus/src" / source_path
                 source = path.read_text(encoding="utf-8")
                 self.assertIn(old, source)
                 path.write_text(source.replace(old, new, 1), encoding="utf-8")

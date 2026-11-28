@@ -32,6 +32,10 @@ pub use display_ordinary_release::{
     DisplayOrdinaryReleaseFacts,
 };
 mod display;
+mod display_kept_protection;
+pub use display_kept_protection::{
+    DISPLAY_KEPT_PROTECTION_CAPABILITY, DisplayKeptProtectionBasis, DisplayKeptProtectionFacts,
+};
 mod display_protection_generation;
 pub use display_protection_generation::{
     DISPLAY_PROTECTION_GENERATION_CAPABILITY, DisplayProtectionGenerationFacts,

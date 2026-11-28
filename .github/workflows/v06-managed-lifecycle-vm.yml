@@ -49,6 +49,7 @@ on:
       - "interfaces/dbus/org.linura.SleepGate1.xml"
       - "interfaces/dbus/org.linura.Executor.Session1.xml"
       - "interfaces/dbus/org.linura.DisplayProtection1.xml"
+      - "interfaces/dbus/org.linura.S21Qualification1.xml"
       - "interfaces/dbus/org.linura.SecurityOwner1.xml"
       - "interfaces/dbus/org.linura.Executor.Systemd1.xml"
       - "packaging/dbus-1/system.d/org.linura.Authority1.conf"

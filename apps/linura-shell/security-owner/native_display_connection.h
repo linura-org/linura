@@ -10,6 +10,15 @@ struct linura_protected_display_interaction_v1;
 namespace Linura::SecurityOwner {
 struct NativeDisplayRestorationIntent;
 
+// Adapter-only current protection comparison. This cannot authorize a display
+// operation, reconstruct approval or stand in for actual native/DRM evidence.
+struct NativeReplacementProtectionSample final
+{
+    QString rootInvocation;
+    quint32 phase = 3;
+    quint64 sampledUnixMs = 0, sampledBootMs = 0;
+};
+
 struct NativePinnedDisplaySample final
 {
     NativeDisplaySnapshot topology;
@@ -69,6 +78,10 @@ class NativeDisplayConnection final
     [[nodiscard]] std::optional<NativePinnedDisplaySample> sample();
     [[nodiscard]] bool admitStartup(int lease, bool ordinaryAllowed, quint32 guardPid,
                                     const QString &compositorInstance);
+    [[nodiscard]] std::optional<NativeReplacementProtectionSample> replacementProtection();
+    [[nodiscard]] bool admitReplacementProtection(int lease, quint32 guardPid,
+                                                  const QString &rootInvocation,
+                                                  const QString &compositorInstance);
     // Fresh read only. S17 may keep its established behavior if this compositor
     // never advertised S21. Once advertised, unknown/replaced/busy state denies
     // release/power admission; a replacement owner cannot ignore a live attempt.

@@ -534,6 +534,8 @@ dependencies = [
  "linura-provider-sdk",
  "linura-transaction",
  "linura-verifier-systemd",
+ "rustix",
+ "sha2",
  "zbus",
 ]
 

@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = []
+s21-display-qualification = []
+
 [dependencies]
 async-io = "=2.6.0"
 futures-lite = "=2.6.1"

@@ -103,6 +103,7 @@ class Harness final
     std::vector<int> descriptors;
     std::atomic<bool> stopped{false};
     std::thread worker;
+    std::pair<unsigned, std::string> replacementState{0U, {}};
     enum class BuildMismatch { None, Upstream, SourceRecipe };
     enum class PresentationFixture {
         None,
@@ -179,7 +180,12 @@ class Harness final
                                    ? 1U
                                    : 2U;
                     },
-                    [](int, bool, std::uint32_t) { return false; }},
+                    [](int, bool, std::uint32_t) { return false; },
+                    [this] {
+                        const std::lock_guard lock(backend.mutex);
+                        return replacementState;
+                    },
+                    [](int, std::uint32_t, const std::string &) { return false; }},
                 NativeOriginalRestorationPort{
                     [](OwnedNativeFd, const Correlation &, const Layout &, const Snapshot &,
                        ClockSample, wl_resource *,
@@ -870,8 +876,42 @@ void ordinaryCurrentRequiresSeparateLiveAdmissionAndRejectsMixedProofs()
     }
 }
 
+void separateReplacementProtectionReadbackIsNeverStartupAdmission()
+{
+    Harness harness;
+    Client owner(harness.descriptors[0]);
+    const auto absent = owner.connection->replacementProtection();
+    assert(absent && absent->phase == 0 && absent->rootInvocation.isEmpty());
+    assert(absent->sampledUnixMs > 0 && absent->sampledBootMs > 0);
+    const std::string root = "00000000-0000-0000-0000-000000000001";
+    for (const unsigned phase : {1U, 3U}) {
+        {
+            const std::lock_guard lock(harness.backend.mutex);
+            harness.replacementState = {phase, root};
+        }
+        const auto sample = owner.connection->replacementProtection();
+        assert(sample && sample->phase == phase &&
+               sample->rootInvocation == QString::fromStdString(root));
+        // Reading a separate comparison cannot change the original admission.
+        const auto original = owner.connection->sample();
+        assert(original && original->startupPhase == 1);
+        assert(harness.backend.writes == 0);
+    }
+    for (const auto &invalid :
+         {std::pair{0U, root}, std::pair{1U, std::string{}}, std::pair{2U, root},
+          std::pair{4U, root}, std::pair{1U, std::string(36, 'a')}}) {
+        {
+            const std::lock_guard lock(harness.backend.mutex);
+            harness.replacementState = invalid;
+        }
+        assert(!owner.connection->replacementProtection());
+        assert(harness.backend.writes == 0);
+    }
+}
+
 int main()
 {
+    separateReplacementProtectionReadbackIsNeverStartupAdmission();
     ordinaryCurrentRequiresSeparateLiveAdmissionAndRejectsMixedProofs();
     currentScanoutRequiresDistinctCurrentAdmission();
     const NativeDisplayCorrelation window{QStringLiteral("transaction:prepared-window"),

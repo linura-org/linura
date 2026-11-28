@@ -1,4 +1,5 @@
 #include "native_display_startup_reply.h"
+#include "native_replacement_protection.h"
 #include <QCoreApplication>
 #include <QDBusVirtualObject>
 #include <QFile>
@@ -15,6 +16,62 @@ namespace {
 const QString Service = QStringLiteral("org.linura.Private.ComponentStartup");
 const QString Path = QStringLiteral("/org/linura/DisplayProtection1");
 const QString Interface = QStringLiteral("org.linura.DisplayProtection1");
+void replacementAttemptsNeverRetryOrEvict()
+{
+    NativeReplacementProtectionAttempts attempts;
+    const NativePeerIdentity root{QStringLiteral(":1.42"), 0, 42,
+                                  QStringLiteral("00000000000000000000000000000001")};
+    for (unsigned fault = 0; fault < 8; ++fault) {
+        auto invalid = root;
+        switch (fault) {
+        case 0:
+            invalid.uid = 1000;
+            break;
+        case 1:
+            invalid.pid = 0;
+            break;
+        case 2:
+            invalid.uniqueOwner.clear();
+            break;
+        case 3:
+            invalid.uniqueOwner = Service;
+            break;
+        case 4:
+            invalid.uniqueOwner = QStringLiteral(":");
+            break;
+        case 5:
+            invalid.serviceInvocation = QString(32, QLatin1Char('0'));
+            break;
+        case 6:
+            invalid.serviceInvocation = QString(32, QLatin1Char('A'));
+            break;
+        case 7:
+            invalid.serviceInvocation += QLatin1Char('1');
+            break;
+        }
+        assert(!attempts.reserve(invalid));
+        assert(attempts.count() == 0);
+    }
+    assert(attempts.reserve(root));
+    // A denial, lost acknowledgement or native transfer uncertainty has no
+    // completion/reset API. Changed PID/bus identity cannot reuse the UUID.
+    auto changed = root;
+    changed.pid = 43;
+    changed.uniqueOwner = QStringLiteral(":1.43");
+    assert(!attempts.reserve(changed));
+    for (unsigned invocation = 2; invocation <= NativeReplacementProtectionAttempts::Maximum;
+         ++invocation) {
+        auto next = root;
+        next.serviceInvocation = QStringLiteral("%1").arg(invocation, 32, 16, QLatin1Char('0'));
+        assert(attempts.reserve(next));
+    }
+    assert(attempts.count() == NativeReplacementProtectionAttempts::Maximum);
+    auto exhausted = root;
+    exhausted.serviceInvocation = QString(32, QLatin1Char('f'));
+    assert(!attempts.reserve(exhausted));
+    assert(!attempts.reserve(root)); // Capacity never evicts an old exclusion.
+    assert(attempts.count() == NativeReplacementProtectionAttempts::Maximum);
+}
 class Child final
 {
   public:
@@ -108,6 +165,7 @@ int main(int argc, char **argv)
     if (arguments.size() == 3 && arguments[1] == QLatin1String("--component-service"))
         return serve(application, arguments[2]);
     assert(arguments.size() == 1);
+    replacementAttemptsNeverRetryOrEvict();
     QTemporaryDir directory;
     assert(directory.isValid());
     QFile config(directory.path() + QStringLiteral("/bus.conf"));

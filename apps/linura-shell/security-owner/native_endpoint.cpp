@@ -340,6 +340,18 @@ NativePreparedDisplayObservationWire NativeEndpoint::ObservePreparedDisplay()
     return {};
 }
 
+QString NativeEndpoint::ObserveKeptDisplayProtection()
+{
+    if (calledFromDBus()) {
+        const auto state = runtime_.observeKeptDisplayProtection(message());
+        if (state && !state->isEmpty() && state->toUtf8().size() <= 2048)
+            return *state;
+        sendErrorReply(QStringLiteral("org.linura.Private.NativeUnavailable"),
+                       QStringLiteral("Native kept-display protection unavailable"));
+    }
+    return {};
+}
+
 QString NativeEndpoint::ObserveOriginalDisplayPresentation()
 {
     if (calledFromDBus()) {

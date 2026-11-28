@@ -144,8 +144,15 @@ fn frame(fields: &[String]) -> String {
 fn full_kept_adoption_material_roundtrips_root_only_and_compositor_replacement() {
     for root_only in [false, true] {
         let text = encode(root_only);
+        let golden = if root_only {
+            include_str!("../../display_recovery/fixtures/kept-adoption-root.txt")
+        } else {
+            include_str!("../../display_recovery/fixtures/kept-adoption-compositor.txt")
+        };
+        assert_eq!(golden, format!("{text}\n"));
         let decoded = value(DisplayKeptAdoptionMaterial::decode(&text));
         let (old, current, mapping) = fixture(root_only);
+        assert_eq!(decoded.current_text(), value(current.canonical_text()));
         assert_eq!(decoded.lineage(), &lineage());
         assert_eq!(decoded.protection(), &protection());
         assert_eq!(decoded.mapping(), &mapping);

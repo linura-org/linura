@@ -158,6 +158,8 @@ class NativeEndpoint final : public QObject, protected QDBusContext
         "direction=\"out\"/></method>"
         "<method name=\"ObservePreparedDisplay\"><arg name=\"observation\" type=\"((ssstssb)ss)\" "
         "direction=\"out\"/></method>"
+        "<method name=\"ObserveKeptDisplayProtection\"><arg name=\"facts\" type=\"s\" "
+        "direction=\"out\"/></method>"
         "<method name=\"ObserveOriginalDisplayPresentation\"><arg name=\"facts\" type=\"s\" "
         "direction=\"out\"/></method>"
         "<method name=\"ObserveNativeDisplayHandoff\"><arg name=\"facts\" type=\"s\" "
@@ -315,6 +317,7 @@ class NativeEndpoint final : public QObject, protected QDBusContext
                                const NativeDisplayAttemptQueryWire &, const QString &decisionDigest,
                                bool confirm);
     NativeDisplayObservationWire ObserveDisplay();
+    QString ObserveKeptDisplayProtection();
     NativePreparedDisplayObservationWire ObservePreparedDisplay();
     QString ObserveOriginalDisplayPresentation();
     QString ObserveNativeDisplayHandoff();

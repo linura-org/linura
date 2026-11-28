@@ -335,6 +335,7 @@ pub struct PlanPreviewControl {
     pub(super) restoration_context: crate::display_restoration_plan::OriginalContextSlot,
     pub(crate) ordinary_release_context:
         crate::display_ordinary_release_plan::OrdinaryReleaseContextSlot,
+    pub(crate) kept_adoption_context: crate::display_kept_adoption_plan::KeptAdoptionContextSlot,
     pub(super) finalization_context: crate::display_finalization_plan::FinalizationContextSlot,
 }
 
@@ -362,6 +363,8 @@ impl PlanPreviewControl {
             restoration_context: crate::display_restoration_plan::OriginalContextSlot::default(),
             ordinary_release_context:
                 crate::display_ordinary_release_plan::OrdinaryReleaseContextSlot::default(),
+            kept_adoption_context:
+                crate::display_kept_adoption_plan::KeptAdoptionContextSlot::default(),
             finalization_context:
                 crate::display_finalization_plan::FinalizationContextSlot::default(),
         }
@@ -434,6 +437,15 @@ impl PlanPreviewControl {
         observe_only_protective: bool,
     ) -> Result<(ReconciliationPlan, ObservationEnvelope), PlanPreviewControlError> {
         if input.request.provider.as_str() == linura_observation::DISPLAY_RECOVERY_PROVIDER {
+            if input.request.observation_capability.as_str()
+                == crate::display_kept_adoption_plan::CAPABILITY
+            {
+                return self.build_fresh_kept_display_adoption_plan(
+                    &input.principal,
+                    actor,
+                    &input.request,
+                );
+            }
             if input.request.observation_capability.as_str()
                 == linura_observation::DISPLAY_ORDINARY_ORIGINAL_CAPABILITY
             {

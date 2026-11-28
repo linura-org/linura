@@ -28,6 +28,7 @@ add_library(linura-security-owner-foundation STATIC
     native_display_restoration.cpp native_display_restoration.h
     native_display_finalization.cpp native_display_finalization.h
     native_display_ordinary_release.h
+    native_display_kept_adoption.cpp native_display_kept_adoption.h
     native_display_prompt.cpp native_display_prompt.h
     native_display_review.cpp native_display_review.h
     native_display_attempt.cpp native_display_attempt.h
@@ -190,7 +191,7 @@ if(LINURA_SECURITY_OWNER_NATIVE_AUTH)
         "Canonical native-owner deployment assets")
     add_library(linura-security-owner-runtime STATIC
         native_display_flow.cpp native_display_flow.h
-        native_display_startup.cpp native_display_startup.h
+        native_display_startup.cpp native_display_startup.h native_replacement_protection.h
         native_runtime.cpp native_runtime.h
         native_unlock_status.cpp native_unlock_status.h
         native_endpoint.cpp native_endpoint.h
@@ -285,6 +286,14 @@ if(BUILD_TESTING)
     target_compile_options(linura-security-owner-display-restoration-tests PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
     add_test(NAME security-owner-display-restoration-boundary COMMAND linura-security-owner-display-restoration-tests)
     set_tests_properties(security-owner-display-restoration-boundary PROPERTIES TIMEOUT 10)
+
+    add_executable(linura-security-owner-kept-adoption-tests tests/native_display_kept_adoption.cpp)
+    target_link_libraries(linura-security-owner-kept-adoption-tests PRIVATE linura-security-owner-foundation)
+    target_compile_definitions(linura-security-owner-kept-adoption-tests PRIVATE
+        "LINURA_DISPLAY_KEPT_FIXTURES=\"${CMAKE_CURRENT_SOURCE_DIR}/../../../crates/linura-core/src/display_recovery/fixtures\"")
+    target_compile_options(linura-security-owner-kept-adoption-tests PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME security-owner-kept-adoption-boundary COMMAND linura-security-owner-kept-adoption-tests)
+    set_tests_properties(security-owner-kept-adoption-boundary PROPERTIES TIMEOUT 10)
 
     add_executable(linura-security-owner-display-layout-tests tests/native_display_layout.cpp)
     target_link_libraries(linura-security-owner-display-layout-tests PRIVATE linura-security-owner-wayland)

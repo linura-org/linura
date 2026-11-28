@@ -15,6 +15,7 @@ vnc_display=0
 run_id="${LINURA_RUN_ID:-}"
 source_root="${LINURA_SOURCE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 qmp_socket=""
+display_bus_socket=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -74,6 +75,10 @@ while [[ $# -gt 0 ]]; do
             qmp_socket="$2"
             shift 2
             ;;
+        --display-bus-socket)
+            display_bus_socket="$2"
+            shift 2
+            ;;
         *)
             echo "unsupported argument: $1" >&2
             exit 2
@@ -105,8 +110,8 @@ done
     echo "invalid NIC MAC" >&2
     exit 2
 }
-[[ "$mode" == "automated" || "$mode" == "interactive" ]] || {
-    echo "mode must be automated or interactive" >&2
+[[ "$mode" == "automated" || "$mode" == "interactive" || "$mode" == "s21-display" ]] || {
+    echo "mode must be automated, interactive or s21-display" >&2
     exit 2
 }
 [[ "$acceleration" == tcg || "$acceleration" == kvm ]] || {
@@ -125,9 +130,35 @@ fi
 }
 
 display_args=()
+qemu=qemu-system-x86_64
+gpu_args=(-device virtio-gpu-pci,id=linura-qualification-gpu,bus=linura-qualification-gpu-port,addr=0x0,x-pcie-pm-no-soft-reset=on)
+if [[ "$mode" != s21-display && -n "$display_bus_socket" ]]; then
+    echo "display bus is restricted to the S21 disposable qualification profile" >&2
+    exit 2
+fi
 case "$mode:$display_backend" in
     automated:none)
         display_args=(-display none)
+        ;;
+    s21-display:dbus)
+        # A private headless device-control transport, never the desktop/session
+        # bus, TCP or an interactive display. SetUIInfo changes actual emulated
+        # connector state; its reply is NOT independent guest DRM evidence.
+        [[ "$acceleration" == kvm && -n "$qmp_socket" && "$persistent" -eq 0 &&
+        "$memory" == 6144 && "$cpus" == 4 ]] || {
+            echo "S21 display requires disposable KVM, QMP and the qualified resource profile" >&2
+            exit 2
+        }
+        qemu=/usr/bin/qemu-system-x86_64
+        display_backends="$(timeout --kill-after=1s 2s "$qemu" -display help)" &&
+            [[ $'\n'"${display_backends}"$'\n' == *$'\ndbus\n'* ]] || {
+            echo "S21 display requires the installed QEMU D-Bus backend" >&2
+            exit 2
+        }
+        python3 -I -S "$source_root/qualification/v010/session-security/display_console.py" \
+            check-socket "$display_bus_socket" || exit 2
+        display_args=(-display "dbus,addr=unix:path=$display_bus_socket,gl=off")
+        gpu_args=(-device virtio-gpu-pci,id=linura-qualification-gpu,bus=linura-qualification-gpu-port,addr=0x0,x-pcie-pm-no-soft-reset=on,max_outputs=2)
         ;;
     interactive:gtk)
         [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]] || {
@@ -145,6 +176,10 @@ case "$mode:$display_backend" in
         ;;
     interactive:*)
         echo "interactive mode requires --display gtk or --display vnc" >&2
+        exit 2
+        ;;
+    s21-display:*)
+        echo "S21 display mode requires its private --display dbus transport" >&2
         exit 2
         ;;
 esac
@@ -185,7 +220,7 @@ TMPDIR="$(python3 "$source_root/tools/development_storage.py" "${storage_args[@]
 }
 export TMPDIR
 
-exec qemu-system-x86_64 \
+exec "$qemu" \
     -machine "q35,accel=$acceleration" \
     -cpu max \
     -m "$memory" \
@@ -194,7 +229,7 @@ exec qemu-system-x86_64 \
     -drive "file=$seed,if=virtio,format=raw,readonly=on" \
     -vga none \
     -device pcie-root-port,id=linura-qualification-gpu-port,bus=pcie.0,addr=0x2,chassis=1 \
-    -device virtio-gpu-pci,id=linura-qualification-gpu,bus=linura-qualification-gpu-port,addr=0x0,x-pcie-pm-no-soft-reset=on \
+    "${gpu_args[@]}" \
     -nic "user,model=virtio-net-pci,mac=$nic_mac,hostfwd=tcp:127.0.0.1:$ssh_port-:22" \
     "${display_args[@]}" \
     "${qmp_args[@]}" \

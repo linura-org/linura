@@ -2177,6 +2177,22 @@ bool NativeWaylandLock::admitDisplayStartup(int lease, bool ordinary, quint32 gu
         return false;
     return impl_->displayConnection->admitStartup(lease, ordinary, guardPid, compositor);
 }
+std::optional<NativeReplacementProtectionSample> NativeWaylandLock::replacementDisplayProtection()
+{
+    if (thread() != QThread::currentThread() || !impl_->initialized || impl_->painting ||
+        impl_->pumping)
+        return std::nullopt;
+    return impl_->displayConnection->replacementProtection();
+}
+bool NativeWaylandLock::admitReplacementDisplayProtection(int lease, quint32 guardPid,
+                                                          const QString &root,
+                                                          const QString &compositor)
+{
+    if (thread() != QThread::currentThread() || !impl_->initialized || impl_->painting ||
+        impl_->pumping)
+        return false;
+    return impl_->displayConnection->admitReplacementProtection(lease, guardPid, root, compositor);
+}
 bool NativeWaylandLock::available() const noexcept
 {
     return impl_->initialized;

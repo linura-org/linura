@@ -3,6 +3,7 @@
 #include "wire_scene_fixture.h"
 #include "wire_endpoint.h"
 #include "startup_fence.h"
+#include "replacement_protection_fences.h"
 #include "linura-display-management-v1-client-protocol.h"
 
 #include <atomic>
@@ -84,6 +85,7 @@ class Harness final
     std::atomic<unsigned char> admittedInvocation{1};
     std::atomic<unsigned> originalDispatches{0};
     StartupFence startup;
+    ReplacementProtectionFences replacementProtection;
     std::thread server;
     explicit Harness(int connectionCount = 3, bool startupFixture = false)
     {
@@ -114,6 +116,15 @@ class Harness final
                     // startup evidence. Production separately requires root.
                     return startupFixture && guardPid == static_cast<std::uint32_t>(getpid()) &&
                            startup.retain(fd, ordinary);
+                },
+                [this] {
+                    return std::pair{replacementProtection.phase(),
+                                     replacementProtection.invocation()};
+                },
+                [this, startupFixture](int fd, std::uint32_t guardPid, const std::string &root) {
+                    // Portable mechanism fixture, never actual Root admission.
+                    return startupFixture && guardPid == static_cast<std::uint32_t>(getpid()) &&
+                           replacementProtection.retain(startup, fd, root);
                 }},
             NativeOriginalRestorationPort{
                 [this](OwnedNativeFd, const Correlation &, const Layout &, const Snapshot &,
@@ -633,6 +644,116 @@ void startupTransferIsOriginalOneUseAndNeverAWrite()
         assert(close(replacement[0]) == 0 && close(replacement[1]) == 0);
     }
 }
+struct ReplacementStatus final
+{
+    std::string root;
+    std::uint32_t phase = 0;
+    unsigned events = 0;
+    bool unavailable = false;
+    std::uint64_t unixMs = 0, bootMs = 0;
+};
+ReplacementStatus replacementStatus(Client &owner)
+{
+    ReplacementStatus result;
+    auto *status = linura_display_manager_v1_get_replacement_protection(owner.manager);
+    assert(status);
+    static const linura_display_replacement_protection_v1_listener listener{
+        [](void *data, linura_display_replacement_protection_v1 *, const char *root,
+           std::uint32_t phase, std::uint32_t unixHi, std::uint32_t unixLo, std::uint32_t bootHi,
+           std::uint32_t bootLo) {
+            auto &value = *static_cast<ReplacementStatus *>(data);
+            value.root = root;
+            value.phase = phase;
+            ++value.events;
+            value.unixMs = (static_cast<std::uint64_t>(unixHi) << 32U) | unixLo;
+            value.bootMs = (static_cast<std::uint64_t>(bootHi) << 32U) | bootLo;
+        },
+        [](void *data, linura_display_replacement_protection_v1 *) {
+            static_cast<ReplacementStatus *>(data)->unavailable = true;
+        }};
+    assert(linura_display_replacement_protection_v1_add_listener(status, &listener, &result) == 0);
+    owner.sync();
+    linura_display_replacement_protection_v1_destroy(status);
+    owner.sync();
+    return result;
+}
+
+void separateRootProtectionCannotReviveOriginalAdmission()
+{
+    Harness server(2, true);
+    Client owner(server.connections[0]);
+    const auto absent = replacementStatus(owner);
+    assert(absent.events == 1 && !absent.unavailable && absent.phase == 0 && absent.root.empty());
+    const char *instance = "74e3ca24-b38b-4b62-9671-ae32dc38fd57";
+    const char *root = "00000000-0000-0000-0000-000000000001";
+    int original[2]{}, next[2]{};
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, original) == 0);
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, next) == 0);
+    linura_display_manager_v1_admit_startup(owner.manager, original[0], 1,
+                                            static_cast<std::uint32_t>(getpid()), instance);
+    owner.sync();
+    assert(close(original[0]) == 0);
+    linura_display_manager_v1_admit_replacement_protection(
+        owner.manager, next[0], static_cast<std::uint32_t>(getpid()), root, instance);
+    owner.sync();
+    assert(replacementStatus(owner).phase == 0); // No overlap with live original Root.
+    assert(close(original[1]) == 0);
+    assert(owner.snapshot().startupPhase == 3);
+    owner.discardSnapshots();
+    for (unsigned fault = 0; fault < 6; ++fault) {
+        if (fault == 4)
+            server.admittedInvocation.store(2);
+        linura_display_manager_v1_admit_replacement_protection(
+            owner.manager, next[0],
+            fault == 0 ? 0U : static_cast<std::uint32_t>(getpid()) + (fault == 5 ? 1U : 0U),
+            fault == 1   ? "malformed"
+            : fault == 2 ? "00000000-0000-0000-0000-000000000000"
+                         : root,
+            fault == 3 ? "a12ae886-0dd7-48de-ab8c-d42dc17e2389" : instance);
+        owner.sync();
+        if (fault == 4) {
+            assert(replacementStatus(owner).unavailable);
+            server.admittedInvocation.store(1);
+        } else {
+            assert(replacementStatus(owner).phase == 0);
+        }
+    }
+    assert(server.replacementProtection.retainedCount() == 0);
+    linura_display_manager_v1_admit_replacement_protection(
+        owner.manager, next[0], static_cast<std::uint32_t>(getpid()), root, instance);
+    owner.sync();
+    assert(close(next[0]) == 0);
+    auto current = replacementStatus(owner);
+    assert(current.events == 1 && !current.unavailable && current.phase == 1 &&
+           current.root == root);
+    assert(current.unixMs > 0 && current.bootMs > 0);
+    assert(owner.snapshot().startupPhase == 3);
+    owner.discardSnapshots();
+    assert(!server.startup.ordinaryAllowed() && !server.startup.recoveryAvailable());
+    owner.close();
+    Client observer(server.connections[1]);
+    current = replacementStatus(observer);
+    assert(current.phase == 1 && current.root == root); // Outlives the transferring client.
+    assert(close(next[1]) == 0);
+    current = replacementStatus(observer);
+    assert(current.phase == 3 && current.root == root);
+    int replay[2]{};
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, replay) == 0);
+    linura_display_manager_v1_admit_replacement_protection(
+        observer.manager, replay[0], static_cast<std::uint32_t>(getpid()), root, instance);
+    observer.sync();
+    assert(replacementStatus(observer).phase == 3 &&
+           server.replacementProtection.retainedCount() == 1);
+    linura_display_manager_v1_admit_replacement_protection(
+        observer.manager, replay[0], static_cast<std::uint32_t>(getpid()),
+        "00000000-0000-0000-0000-000000000002", instance);
+    observer.sync();
+    assert(replacementStatus(observer).phase == 1 &&
+           server.replacementProtection.retainedCount() == 2);
+    assert(close(replay[0]) == 0 && close(replay[1]) == 0);
+    assert(observer.snapshot().startupPhase == 3 && server.native.writes == 0);
+}
+
 void originalRestorationNeverBorrowsOrdinaryAdmissionOrReplays()
 {
     for (unsigned fault = 0; fault < 5; ++fault) {
@@ -690,6 +811,7 @@ void originalRestorationNeverBorrowsOrdinaryAdmissionOrReplays()
 }
 int main()
 {
+    separateRootProtectionCannotReviveOriginalAdmission();
     originalRestorationNeverBorrowsOrdinaryAdmissionOrReplays();
     startupTransferIsOriginalOneUseAndNeverAWrite();
     ownershipAndOneUse();

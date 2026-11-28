@@ -1,4 +1,5 @@
 #include "wire_endpoint.h"
+#include "replacement_protection_fences.h"
 #include "protected_wire.h"
 #include "native_scale.h"
 #include "linura-display-management-v1-server-protocol.h"
@@ -192,10 +193,10 @@ class WireEndpoint::Impl final
             identity.upstreamCommit.size() != 40 || identity.integrationDigest.size() != 64 ||
             !scalar(identity.upstreamCommit.c_str(), 40, true) ||
             !scalar(identity.integrationDigest.c_str(), 64, true) || !outputName || !admitOwner ||
-            !startup.phase || !startup.admit || !originalRestoration.dispatch ||
-            !originalRestoration.status || !originalRestoration.presentation ||
-            !originalRestoration.handoffPresentation || !originalRestoration.currentPresentation ||
-            !originalRestoration.ordinaryPresentation ||
+            !startup.phase || !startup.admit || !startup.replacement || !startup.admitReplacement ||
+            !originalRestoration.dispatch || !originalRestoration.status ||
+            !originalRestoration.presentation || !originalRestoration.handoffPresentation ||
+            !originalRestoration.currentPresentation || !originalRestoration.ordinaryPresentation ||
             !originalRestoration.ordinaryCurrentPresentation)
             return;
         global = wl_global_create(&display, &linura_display_manager_v1_interface, 1, this, bind);
@@ -696,14 +697,70 @@ class WireEndpoint::Impl final
         if (!transferred && descriptor >= 0)
             close(descriptor);
     }
+    static void admitReplacement(wl_client *, wl_resource *resource, int32_t descriptor,
+                                 uint32_t guardPid, const char *root, const char *instance)
+    {
+        bool transferred = false;
+        try {
+            auto &manager = object<Manager>(resource);
+            auto &self = manager.owner;
+            const auto fresh = self.admitOwner(manager.client->pid, manager.client->uid);
+            if (manager.client->alive && fresh && *fresh == manager.client->invocation &&
+                guardPid != 0 && instance && strnlen(instance, 37) == 36 && root &&
+                strnlen(root, 37) == 36 && ReplacementProtectionFences::validInvocation(root) &&
+                self.identity.compositorInstance == instance)
+                transferred = self.startup.admitReplacement(descriptor, guardPid, root);
+        } catch (...) {
+            // Preserve opacity, original terminal admission and every spent slot.
+        }
+        if (!transferred && descriptor >= 0)
+            close(descriptor);
+    }
+    static void replacement(wl_client *client, wl_resource *resource, uint32_t id)
+    {
+        auto &manager = object<Manager>(resource);
+        auto &self = manager.owner;
+        Resource *result = nullptr;
+        try {
+            result = self.make<Resource>(manager.client,
+                                         linura_display_replacement_protection_v1_interface,
+                                         &replacementImplementation, id);
+            if (!result)
+                return;
+            const auto at = self.backend.clock();
+            const auto fresh = self.admitOwner(manager.client->pid, manager.client->uid);
+            const auto state = self.startup.replacement();
+            const auto completed = self.backend.clock();
+            if (!manager.client->alive || !fresh || *fresh != manager.client->invocation || !at ||
+                !completed || at->unixMs == 0 || at->bootMs == 0 ||
+                completed->unixMs < at->unixMs || completed->bootMs < at->bootMs ||
+                completed->unixMs - at->unixMs >= 2000 || completed->bootMs - at->bootMs >= 2000 ||
+                (state.first != 0 && state.first != 1 && state.first != 3) ||
+                (state.first == 0 ? !state.second.empty()
+                                  : !ReplacementProtectionFences::validInvocation(state.second))) {
+                linura_display_replacement_protection_v1_send_unavailable(result->native);
+                return;
+            }
+            linura_display_replacement_protection_v1_send_state(
+                result->native, state.second.c_str(), state.first, high(at->unixMs),
+                low(at->unixMs), high(at->bootMs), low(at->bootMs));
+        } catch (...) {
+            if (result)
+                linura_display_replacement_protection_v1_send_unavailable(result->native);
+            else
+                wl_client_post_no_memory(client);
+        }
+    }
     static const struct linura_display_manager_v1_interface managerImplementation;
     static const struct linura_display_snapshot_v1_interface snapshotImplementation;
     static const struct linura_display_head_v1_interface headImplementation;
     static const struct linura_display_attempt_v1_interface attemptImplementation;
+    static const struct linura_display_replacement_protection_v1_interface
+        replacementImplementation;
 };
 const struct linura_display_manager_v1_interface WireEndpoint::Impl::managerImplementation
 {
-    release, snapshot, attempt, admitStartup
+    release, snapshot, attempt, admitStartup, admitReplacement, replacement
 };
 const struct linura_display_snapshot_v1_interface WireEndpoint::Impl::snapshotImplementation
 {
@@ -717,6 +774,11 @@ const struct linura_display_attempt_v1_interface WireEndpoint::Impl::attemptImpl
 {
     release, configure, enable, disable, apply, confirm, restore, status, restoreOriginal,
         applySuccessor
+};
+const struct linura_display_replacement_protection_v1_interface
+    WireEndpoint::Impl::replacementImplementation
+{
+    release
 };
 
 WireEndpoint::WireEndpoint(wl_display &display, Backend &backend, CompositorDisplayService &service,

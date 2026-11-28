@@ -1,7 +1,9 @@
 #include "startup_fence.h"
+#include "replacement_protection_fences.h"
 
 #include <array>
 #include <cassert>
+#include <type_traits>
 
 using namespace Linura::HyprlandDisplay;
 
@@ -138,12 +140,125 @@ void lostCurrentLifetimesStayLost()
         assert(!chain.available());
     }
 }
+std::string rootInvocation(unsigned value)
+{
+    const auto suffix = std::to_string(value);
+    return "00000000-0000-0000-0000-" + std::string(12 - suffix.size(), '0') + suffix;
+}
+
+void separateReplacementProtection()
+{
+    // Real socket/lifetime mechanics with fixture invocation IDs. The native
+    // production adapter still has to attest the supervised Root and kernel
+    // peer; this cannot qualify replacement admission or compositor recovery.
+    static_assert(!std::is_convertible_v<ReplacementProtectionFences &, StartupFence &>);
+    StartupFence original, absent;
+    ReplacementProtectionFences replacements;
+    assert(replacements.phase() == 0 && replacements.retainedCount() == 0);
+    assert(replacements.invocation().empty() && replacements.descriptor() == -1);
+    assert(!replacements.authenticatesGrantPeer(-1));
+    std::array<int, 2> lease{}, next{}, overlap{};
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, lease.data()) == 0);
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, next.data()) == 0);
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, overlap.data()) == 0);
+    assert(original.retain(lease[0], true));
+    assert(!replacements.retain(absent, next[0], rootInvocation(1)));
+    assert(!replacements.retain(original, next[0], rootInvocation(1)));
+    assert(replacements.retainedCount() == 0);
+    assert(close(lease[1]) == 0);
+    assert(original.phase() == 3 && !original.guardAlive());
+    for (const auto &invalid :
+         {std::string{}, rootInvocation(0), std::string(36, 'a'),
+          std::string("a0000000-0000-0000-0000-00000000000A"),
+          std::string("00000000_0000-0000-0000-000000000001"), rootInvocation(1) + "\n"}) {
+        assert(!replacements.retain(original, next[0], invalid));
+        assert(replacements.retainedCount() == 0);
+    }
+    assert(replacements.retain(original, next[0], rootInvocation(1)));
+    assert(replacements.available() && replacements.phase() == 1);
+    assert(replacements.invocation() == rootInvocation(1) && replacements.descriptor() == next[0]);
+    assert(replacements.retainedCount() == 1);
+    assert(!original.ordinaryAllowed() && !original.recoveryAvailable());
+    assert(original.phase() == 3);
+    assert(!original.retain(overlap[0], true)); // No reset/reconnect of the old fence.
+    assert(!replacements.retain(original, overlap[0], rootInvocation(2)));
+    assert(replacements.retainedCount() == 1);
+    const bool rootPeer = getuid() == 0 && getgid() == 0;
+    assert(replacements.authenticatesGrantPeer(overlap[0]) == rootPeer);
+    assert(!original.authenticatesGrantPeer(overlap[0]));
+    assert(close(next[1]) == 0);
+    assert(!replacements.available() && replacements.phase() == 3);
+    assert(!replacements.retain(original, overlap[0], rootInvocation(1)));
+    assert(replacements.retain(original, overlap[0], rootInvocation(2)));
+    assert(replacements.retainedCount() == 2 && replacements.available());
+    assert(write(overlap[1], "unexpected", 10) == 10);
+    assert(!replacements.available());
+    // Even draining an unexpected byte cannot undo the terminal loss.
+    std::array<char, 10> bytes{};
+    assert(read(overlap[0], bytes.data(), bytes.size()) == 10);
+    assert(!replacements.available());
+    assert(close(overlap[1]) == 0);
+    assert(original.phase() == 3 && !original.ordinaryAllowed());
+}
+
+void failedReplacementReceiveStaysSpent()
+{
+    StartupFence original;
+    ReplacementProtectionFences replacements;
+    std::array<int, 2> lease{}, next{};
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, lease.data()) == 0);
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, next.data()) == 0);
+    assert(original.retain(lease[0], false));
+    assert(close(lease[1]) == 0 && original.phase() == 3);
+    assert(!replacements.retain(original, -1, rootInvocation(1)));
+    assert(replacements.retainedCount() == 1 && replacements.phase() == 3);
+    assert(!replacements.retain(original, next[0], rootInvocation(1)));
+    const int regular = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    assert(regular >= 0);
+    assert(!replacements.retain(original, regular, rootInvocation(2)));
+    assert(close(regular) == 0);
+    assert(replacements.retainedCount() == 2 && !replacements.available());
+    assert(fcntl(next[0], F_SETFD, 0) == 0);
+    assert(!replacements.retain(original, next[0], rootInvocation(3)));
+    assert(fcntl(next[0], F_SETFD, FD_CLOEXEC) == 0);
+    assert(!replacements.retain(original, next[0], rootInvocation(3)));
+    assert(replacements.retain(original, next[0], rootInvocation(4)));
+    replacements.invalidateCurrent();
+    assert(!replacements.available());
+    assert(!replacements.retain(original, -1, rootInvocation(4)));
+    assert(replacements.retainedCount() == 4 && original.phase() == 3);
+    assert(close(next[1]) == 0);
+}
+
+void replacementProtectionDoesNotEvictHistoryAtCapacity()
+{
+    StartupFence original;
+    ReplacementProtectionFences replacements;
+    std::array<int, 2> lease{};
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, lease.data()) == 0);
+    assert(original.retain(lease[0], false));
+    assert(close(lease[1]) == 0 && original.phase() == 3);
+    for (unsigned index = 1; index <= ReplacementProtectionFences::Maximum; ++index) {
+        std::array<int, 2> next{};
+        assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, next.data()) == 0);
+        assert(replacements.retain(original, next[0], rootInvocation(index)));
+        assert(replacements.retainedCount() == index && replacements.available());
+        assert(close(next[1]) == 0 && !replacements.available());
+        assert(original.phase() == 3);
+    }
+    assert(!replacements.retain(original, -1, rootInvocation(33)));
+    assert(!replacements.retain(original, -1, rootInvocation(1)));
+    assert(replacements.retainedCount() == ReplacementProtectionFences::Maximum);
+}
 } // namespace
 
 int main()
 {
     repeatedCurrentLifetimes();
     lostCurrentLifetimesStayLost();
+    separateReplacementProtection();
+    failedReplacementReceiveStaysSpent();
+    replacementProtectionDoesNotEvictHistoryAtCapacity();
     StartupFence absent;
     assert(!absent.guardAlive() && !absent.ordinaryAllowed());
     assert(!absent.authenticatesGrantPeer(-1) && !absent.recoveryAvailable());

@@ -1543,3 +1543,45 @@ KMS/source facts are joined only by Control. Actual reference retirement and
 bounded authenticated archival cleanup remain unfinished; no generic privileged
 cleanup or history-to-authority path is introduced. Public display mutations
 remain Unsupported.
+
+
+### Replacement kept-intent protection comparison
+
+A persisted Keep/release record, matching geometry or a freshly supervised Root
+identifier cannot establish a native protective or ownership lifetime. Kept
+adoption planning additionally requires an independent canonical native-owner
+lease observation. Original startup comparison is retained only after actual
+kernel-peer-checked lease transfer; a reconnect cannot recreate it. Root-only
+replacement requires a separate live protective lease while the original startup
+fence remains lost. The private native read accepts only the authenticated Control
+service, matches the actual supervised Root and current session/source, rechecks
+native state and both clocks, and performs no admission or effect. Its adapter
+rejects unexpected senders/signatures, oversized/unknown fields, aliases, malformed
+identities, source drift and elapsed aggregate deadlines before projection into
+ObservationEnvelope. Control matches that evidence to independently observed Root,
+layout, logind and S17 coverage, preserving every contributor's original expiry.
+Missing native protection fails closed; Root identity alone never supplies it.
+
+Protective bootstrap is an internal native maintenance transition, excluded
+during approvals and pending display, unlock or power transitions. It reserves a
+bounded attempt before contacting each actual Root invocation, pins that exact peer through contact and revalidates after
+receipt and native transfer. Denial, lost replies, partial transfer and exhaustion cannot
+cause retries, eviction or reuse of the original lease. A returned ordinary
+startup lease is refused, and the compositor retains the original lost fence.
+This protection cannot be promoted into replacement ownership or presentation.
+
+This read-only integration grants no native adoption, protected approval, current
+ownership, shared-reference retirement or archive/deletion authority. Those require
+the separate canonical managed prepare/revalidation, actual purpose-bound native
+lifetime and independent completion. Full reference-graph preimages and closure
+remain required before any retirement; signed graph/provenance digests are not a
+replacement for that analysis. Production display mutations stay unsupported.
+
+The kept-adoption handoff compares its reviewed protection epoch and basis
+against a fresh native observation before claiming the predecessor. Generic or
+unbound historical administrator proof cannot create a handoff. The claim and
+full reviewed request are authenticated again around the durable spend. Loss of
+a reply or a write can leave a blocking claim. Neither the same request nor a
+different request for the same predecessor can restart dispatch from that
+claim. Root and compositor redemption and independent completion remain
+separate implementation and qualification requirements.

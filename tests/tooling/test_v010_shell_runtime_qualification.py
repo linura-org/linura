@@ -988,6 +988,31 @@ class V010ShellRuntimeQualificationTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("virtio-gpu-pci", result.stderr)
 
+    def test_s21_headless_profile_cannot_drop_disposal_resource_or_transport_guards(
+        self,
+    ) -> None:
+        for marker in (
+            '[[ "$acceleration" == kvm && -n "$qmp_socket" && "$persistent" -eq 0 &&',
+            '"$memory" == 6144 && "$cpus" == 4 ]]',
+            'timeout --kill-after=1s 2s "$qemu" -display help',
+            'if [[ "$mode" != s21-display && -n "$display_bus_socket" ]]; then',
+            'check-socket "$display_bus_socket"',
+            'display_args=(-display "dbus,addr=unix:path=$display_bus_socket,gl=off")',
+        ):
+            with self.subTest(marker=marker), tempfile.TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir)
+                self._copy_fixture(root)
+                launcher = root / "qualification/v010/shell-runtime/start-vm.sh"
+                text = launcher.read_text(encoding="utf-8")
+                self.assertIn(marker, text)
+                launcher.write_text(
+                    text.replace(marker, "removed-s21-profile-guard", 1),
+                    encoding="utf-8",
+                )
+                result = self._run(root)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("bounded persistence contract", result.stderr)
+
     def test_vm_launcher_cannot_drift_qualification_nic_binding(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

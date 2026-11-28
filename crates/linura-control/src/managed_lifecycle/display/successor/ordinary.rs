@@ -21,6 +21,15 @@ fn claim_key(kind: &str, key: &str) -> Result<RequestId, ManagedLifecycleError> 
     .map_err(|_| invalid())
 }
 
+// Both replacement adoption and same-invocation Apply must acquire the
+// same write-once predecessor slot. The purpose-specific values differ and
+// cannot be interpreted as each other's continuation material.
+pub(in crate::managed_lifecycle::display) fn ordinary_successor_owner_key(
+    predecessor: &RequestId,
+) -> Result<RequestId, ManagedLifecycleError> {
+    claim_key("owner", predecessor.as_str())
+}
+
 fn record_fields(bytes: &[u8]) -> Result<Vec<String>, ManagedLifecycleError> {
     if bytes.is_empty() || bytes.len() > 4096 {
         return Err(invalid());
@@ -105,7 +114,7 @@ impl DisplayOrdinarySuccessorContext {
             self.claim(
                 principal,
                 request,
-                claim_key("owner", self.terminal.request_id.as_str())?,
+                ordinary_successor_owner_key(&self.terminal.request_id)?,
             )?,
             self.claim(
                 principal,

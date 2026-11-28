@@ -331,6 +331,52 @@ pub fn display_ordinary_release_effect_for_payload(
     .map_err(|e| e.to_string())
 }
 
+/// Content-bound replacement-adoption description, never a current observation,
+/// approval or native lifetime. Complete material must independently survive
+/// Control's historical/current join and canonical managed prepare/revalidation.
+/// Its digest cannot stand in for the full material at the bounded receiver.
+pub fn display_kept_adoption_effect(material: &str) -> Result<EffectDescriptor, String> {
+    let decoded = linura_core::DisplayKeptAdoptionMaterial::decode(material)
+        .map_err(|error| error.to_string())?;
+    let resource = decoded
+        .scope()
+        .and_then(|scope| scope.resource_id())
+        .map_err(|error| error.to_string())?;
+    let digest = hash_parts(
+        b"linura.display.kept-adoption-intent.v1",
+        &[material.as_bytes()],
+    );
+    display_kept_adoption_effect_for_payload(
+        &resource,
+        &format!("LNKA-SHA256:1:{}", digest.to_hex()),
+    )
+}
+
+/// Reconstruct only a canonical plan's non-executable correlation. A valid
+/// scope and digest do not authenticate old Keep, actual Root replacement,
+/// current native protection or permission to detach any shared reference.
+pub fn display_kept_adoption_effect_for_payload(
+    resource: &ResourceId,
+    payload: &str,
+) -> Result<EffectDescriptor, String> {
+    linura_core::DisplayKeptAdoptionScope::from_resource(resource)
+        .map_err(|error| error.to_string())?;
+    let raw = payload
+        .strip_prefix("LNKA-SHA256:1:")
+        .ok_or("kept adoption intent digest domain differs")?;
+    let digest = ComponentDigest::parse_hex(raw).map_err(|error| error.to_string())?;
+    if digest.to_hex() != raw || raw == "0".repeat(64) {
+        return Err("kept adoption intent digest is not canonical and nonzero".into());
+    }
+    EffectDescriptor::new(
+        ProviderId::new("hyprland").map_err(|error| error.to_string())?,
+        resource.clone(),
+        "adopt-kept-display-layout",
+        payload.as_bytes().to_vec(),
+    )
+    .map_err(|error| error.to_string())
+}
+
 impl EffectDescriptor {
     pub fn new(
         provider: ProviderId,
@@ -585,6 +631,97 @@ mod tests {
         );
         assert!(ComponentDigest::parse_hex("00").is_err());
         assert!(ComponentDigest::parse_hex(&"g".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn kept_adoption_binds_complete_material_and_cannot_reuse_an_old_effect_binding() {
+        for fixture in [
+            include_str!("../../linura-core/src/display_recovery/fixtures/kept-adoption-root.txt"),
+            include_str!(
+                "../../linura-core/src/display_recovery/fixtures/kept-adoption-compositor.txt"
+            ),
+        ] {
+            // Synthetic comparison fixtures, never current native/Root proof.
+            let text = fixture.strip_suffix('\n').unwrap_or_else(|| unreachable!());
+            let material = id(linura_core::DisplayKeptAdoptionMaterial::decode(text));
+            let adoption = id(display_kept_adoption_effect(text));
+            assert_eq!(adoption.provider.as_str(), "hyprland");
+            assert_eq!(adoption.operation, "adopt-kept-display-layout");
+            assert_eq!(adoption.resource, id(id(material.scope()).resource_id()));
+            assert!(adoption.canonical_payload.starts_with(b"LNKA-SHA256:1:"));
+            assert!(adoption.canonical_payload.len() < MAX_EFFECT_PAYLOAD_BYTES);
+            let payload =
+                std::str::from_utf8(&adoption.canonical_payload).unwrap_or_else(|_| unreachable!());
+            assert_eq!(
+                id(display_kept_adoption_effect_for_payload(
+                    &adoption.resource,
+                    payload
+                )),
+                adoption
+            );
+            let binding = id(ExecutionBinding::new(
+                "transaction:kept-adoption-comparison",
+                0,
+                1,
+                digest(1),
+                digest(2),
+                &adoption,
+            ));
+            assert!(binding.validate_for(&adoption).is_ok());
+            let layout = id(display_layout_effect(material.current_text()));
+            let release = id(display_ordinary_release_effect(material.release_text()));
+            for other in [&layout, &release] {
+                assert_ne!(adoption.digest(), other.digest());
+                assert!(binding.validate_for(other).is_err());
+            }
+            assert!(display_layout_effect(text).is_err());
+            assert!(display_restoration_effect(text).is_err());
+            assert!(display_ordinary_release_effect(text).is_err());
+            assert!(display_kept_adoption_effect(material.release_text()).is_err());
+            let changed_root = text.replace(
+                "77777777-7777-4777-8777-777777777777",
+                "88888888-8888-4888-8888-888888888888",
+            );
+            assert_ne!(changed_root, text);
+            let changed_lineage = text.replacen(&"a".repeat(64), &"c".repeat(64), 1);
+            for changed in [changed_root, changed_lineage] {
+                let other = id(display_kept_adoption_effect(&changed));
+                assert_eq!(other.resource, adoption.resource);
+                assert_ne!(other.digest(), adoption.digest());
+                assert!(binding.validate_for(&other).is_err());
+            }
+            for raw in [
+                "0".repeat(64),
+                "A".repeat(64),
+                "a".repeat(63),
+                "g".repeat(64),
+            ] {
+                assert!(
+                    display_kept_adoption_effect_for_payload(
+                        &adoption.resource,
+                        &format!("LNKA-SHA256:1:{raw}")
+                    )
+                    .is_err()
+                );
+            }
+            for prefix in [
+                "LNDI-SHA256:1:",
+                "LNOR-SHA256:1:",
+                "LNRI-SHA256:1:",
+                "LNKA-SHA256:2:",
+            ] {
+                assert!(
+                    display_kept_adoption_effect_for_payload(
+                        &adoption.resource,
+                        &format!("{prefix}{}", "a".repeat(64))
+                    )
+                    .is_err()
+                );
+            }
+            for resource in [&layout.resource, &release.resource] {
+                assert!(display_kept_adoption_effect_for_payload(resource, payload).is_err());
+            }
+        }
     }
 
     #[test]

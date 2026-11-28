@@ -210,6 +210,7 @@ impl NativeCompletionPrepared {
 
     /// Exclusive preparation, never idempotent effect delivery. An old exact
     /// record, corrupt bytes or an ambiguous write all exclude another port call.
+    /// The caller must read back the record with its ancestry before dispatch.
     pub(crate) fn retain_once(
         &self,
         journal: &mut dyn ApprovedRequestJournal,
@@ -221,8 +222,7 @@ impl NativeCompletionPrepared {
             self.canonical.clone(),
         )
         .map_err(|_| invalid())?;
-        journal.retain(&retained).map_err(|_| invalid())?;
-        self.require_readback(journal)
+        journal.retain(&retained).map_err(|_| invalid())
     }
 
     pub(crate) fn require_readback(

@@ -2,7 +2,12 @@
 //! policy and durable authority engine. None of these data records are reusable
 //! executor credentials. Existing requests are always reconciled without apply.
 use super::*;
+mod kept_adoption;
 use crate::display_recovery_journal::{Phase, Record};
+pub use kept_adoption::{
+    AuthorizedKeptDisplayAdoption, KeptDisplayAdoptionAuthorizer, KeptDisplayAdoptionHandoff,
+    KeptDisplayAdoptionPort, KeptDisplayAdoptionRequest, KeptDisplayAdoptionReview,
+};
 use linura_core::DisplayLayoutMaterial;
 use linura_observation::{ObservationAuthority, ObservationEnvelope, ObservedValue};
 

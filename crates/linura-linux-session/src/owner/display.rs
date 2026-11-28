@@ -46,6 +46,7 @@ mod current_commit;
 mod final_retirement;
 mod finalization;
 mod handoff;
+mod kept_protection;
 mod original;
 mod prepared;
 mod presentation;

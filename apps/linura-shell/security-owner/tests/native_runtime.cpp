@@ -555,6 +555,7 @@ int main(int argc, char **argv)
         assert(NativeRuntime::staticMetaObject.indexOfMethod(method) == -1);
     assert(NativeRuntime::staticMetaObject.indexOfMethod("retainedVerifiedRelease()") == -1);
     assert(NativeRuntime::staticMetaObject.indexOfMethod("observeDisplayAttempt()") == -1);
+    assert(NativeRuntime::staticMetaObject.indexOfMethod("observeKeptDisplayProtection()") == -1);
     assert(NativeRuntime::staticMetaObject.indexOfMethod("observeOriginalDisplayPresentation()") ==
            -1);
     assert(NativeRuntime::staticMetaObject.indexOfMethod("observeNativeDisplayHandoff()") == -1);
@@ -604,7 +605,7 @@ int main(int argc, char **argv)
         if (xml.name() == QLatin1String("annotation"))
             annotations++;
     }
-    assert(!xml.hasError() && methods == 45 && signals == 1 && annotations == 3);
+    assert(!xml.hasError() && methods == 46 && signals == 1 && annotations == 3);
     assert(introspection.contains(QStringLiteral("DispatchPreparedSuccessorDisplay")));
     for (const char *method :
          {"ArmDisplayApproval", "DisplayApprovalReady", "ConsumeDisplayApproval",
@@ -627,6 +628,7 @@ int main(int argc, char **argv)
     assert(introspection.contains(QStringLiteral("ObserveNativeDisplayHandoff")));
     assert(introspection.contains(QStringLiteral("ObserveOrdinaryDisplayHandoff")));
     assert(introspection.contains(QStringLiteral("ObserveOrdinaryDisplayCurrent")));
+    assert(introspection.contains(QStringLiteral("ObserveKeptDisplayProtection")));
     assert(introspection.contains(QStringLiteral("ObserveNativeDisplayCurrent")));
     assert(introspection.contains(QStringLiteral("RetainedVerifiedRelease")));
     assert(introspection.contains(QStringLiteral("(sssssssu)")) &&

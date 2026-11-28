@@ -642,6 +642,82 @@ bool NativeDisplayConnection::admitStartup(int lease, bool ordinary, quint32 gua
     const auto fresh = sample();
     return fresh && fresh->compositor == compositor && fresh->startupPhase == (ordinary ? 1U : 2U);
 }
+std::optional<NativeReplacementProtectionSample> NativeDisplayConnection::replacementProtection()
+{
+    if (!impl_->healthy || !impl_->manager)
+        return std::nullopt;
+    struct Capture final
+    {
+        NativeReplacementProtectionSample sample;
+        bool received = false, invalid = false;
+    } capture;
+    auto *status = linura_display_manager_v1_get_replacement_protection(impl_->manager);
+    if (!status)
+        return std::nullopt;
+    static const linura_display_replacement_protection_v1_listener listener{
+        [](void *data, linura_display_replacement_protection_v1 *, const char *root, uint32_t phase,
+           uint32_t unixHi, uint32_t unixLo, uint32_t bootHi, uint32_t bootLo) {
+            auto &result = *static_cast<Capture *>(data);
+            try {
+                if (result.received || result.invalid || !root || strnlen(root, 37) > 36 ||
+                    (phase != 0 && phase != 1 && phase != 3)) {
+                    result.invalid = true;
+                    return;
+                }
+                const QString identity = QString::fromLatin1(root);
+                const auto uuid = QUuid::fromString(identity);
+                if (phase == 0 ? !identity.isEmpty()
+                               : uuid.isNull() || uuid.toString(QUuid::WithoutBraces) != identity) {
+                    result.invalid = true;
+                    return;
+                }
+                result.sample = {identity, phase, joined(unixHi, unixLo), joined(bootHi, bootLo)};
+                result.received = true;
+            } catch (...) {
+                result.invalid = true;
+            }
+        },
+        [](void *data, linura_display_replacement_protection_v1 *) {
+            static_cast<Capture *>(data)->invalid = true;
+        }};
+    const bool listened =
+        linura_display_replacement_protection_v1_add_listener(status, &listener, &capture) == 0;
+    const bool synchronized = listened && impl_->sync();
+    linura_display_replacement_protection_v1_destroy(status);
+    const auto wall = milliseconds(CLOCK_REALTIME), boot = milliseconds(CLOCK_BOOTTIME);
+    const auto &sample = capture.sample;
+    if (!synchronized || !capture.received || capture.invalid || !wall || !boot ||
+        sample.sampledUnixMs == 0 || sample.sampledBootMs == 0 || *wall < sample.sampledUnixMs ||
+        *boot < sample.sampledBootMs || *wall - sample.sampledUnixMs >= 2000 ||
+        *boot - sample.sampledBootMs >= 2000)
+        return std::nullopt;
+    return sample;
+}
+
+bool NativeDisplayConnection::admitReplacementProtection(int lease, quint32 guardPid,
+                                                         const QString &root,
+                                                         const QString &compositor)
+{
+    const auto uuid = QUuid::fromString(root);
+    if (!impl_->healthy || !impl_->manager || lease < 0 || guardPid == 0 || !impl_->capture ||
+        impl_->capture->sample.startupPhase != 3 ||
+        compositor != impl_->capture->sample.compositor || uuid.isNull() ||
+        uuid.toString(QUuid::WithoutBraces) != root)
+        return false;
+    const auto before = replacementProtection();
+    if (!before || before->phase == 1 || before->rootInvocation == root)
+        return false;
+    linura_display_manager_v1_admit_replacement_protection(impl_->manager, lease, guardPid,
+                                                           root.toLatin1().constData(),
+                                                           compositor.toLatin1().constData());
+    if (!impl_->sync())
+        return false; // The descriptor may be consumed. No transparent retry.
+    const auto fresh = replacementProtection();
+    const auto original = sample();
+    return fresh && fresh->phase == 1 && fresh->rootInvocation == root && original &&
+           original->startupPhase == 3 && original->compositor == compositor;
+}
+
 std::optional<quint32> NativeDisplayConnection::apply(
     const NativeDisplayCorrelation &bound, const NativeDisplayLayout &baseline,
     const NativeDisplayLayout &desired, linura_protected_display_interaction_v1 *protection)

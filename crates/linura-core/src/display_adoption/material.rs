@@ -35,6 +35,7 @@ pub struct DisplayKeptAdoptionMaterial<'a> {
     release: DisplayOrdinaryReleaseMaterial<'a>,
     release_text: &'a str,
     current: DisplayLayoutMaterial<'a>,
+    current_text: &'a str,
     mapping: DisplayKeptAdoptionMapping,
 }
 impl<'a> DisplayKeptAdoptionMaterial<'a> {
@@ -70,7 +71,8 @@ impl<'a> DisplayKeptAdoptionMaterial<'a> {
         if release.outcome() != DisplayOrdinaryReleaseOutcome::Keep {
             return Err(invalid());
         }
-        let current = DisplayLayoutMaterial::decode(field(&mut rest, MAX_DISPLAY_INTENT_BYTES)?)?;
+        let current_text = field(&mut rest, MAX_DISPLAY_INTENT_BYTES)?;
+        let current = DisplayLayoutMaterial::decode(current_text)?;
         let pairs = field(&mut rest, 16 * 84)?;
         if !rest.is_empty() {
             return Err(invalid());
@@ -118,6 +120,7 @@ impl<'a> DisplayKeptAdoptionMaterial<'a> {
             release,
             release_text,
             current,
+            current_text,
             mapping,
         })
     }
@@ -249,6 +252,12 @@ impl<'a> DisplayKeptAdoptionMaterial<'a> {
     #[must_use]
     pub const fn current(&self) -> &DisplayLayoutMaterial<'a> {
         &self.current
+    }
+    /// Exact bounded current candidate preimage, never native validation or
+    /// execution authority. Receivers must rederive and independently verify it.
+    #[must_use]
+    pub const fn current_text(&self) -> &str {
+        self.current_text
     }
     #[must_use]
     pub const fn mapping(&self) -> &DisplayKeptAdoptionMapping {

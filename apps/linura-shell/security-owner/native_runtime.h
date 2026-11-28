@@ -73,6 +73,7 @@ class NativeRuntime final : public QObject
                                         const NativeLockIdentity &identity, bool secure);
     [[nodiscard]] std::optional<NativeObservedLockState> observe(const QDBusMessage &received);
     [[nodiscard]] std::optional<NativeDisplaySample> observeDisplay(const QDBusMessage &received);
+    [[nodiscard]] std::optional<QString> observeKeptDisplayProtection(const QDBusMessage &received);
     [[nodiscard]] std::optional<NativeDisplaySample>
     observePreparedDisplay(const QDBusMessage &received);
     [[nodiscard]] std::optional<QString>

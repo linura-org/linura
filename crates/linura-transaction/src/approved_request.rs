@@ -9,6 +9,8 @@ use crate::{ContentDigest, TransactionStoreError};
 
 pub const MAX_RETAINED_REQUEST_BYTES: usize = 256 * 1024;
 pub const RETAINED_REQUEST_FORMAT: u32 = 1;
+pub const MAX_RETAINED_INVENTORY_RECORDS: usize = 4096;
+pub const MAX_RETAINED_INVENTORY_BYTES: usize = 32 * 1024 * 1024;
 
 /// Synchronous read lifetime only: no approval, execution or writer handle.
 /// Implementations may hold an authenticated storage snapshot until drop.
@@ -100,6 +102,25 @@ pub trait ApprovedRequestJournal: Debug + Send {
     ) -> Result<RetainedRequest, TransactionStoreError>;
     fn integrity_check(&self) -> Result<(), TransactionStoreError>;
 
+    /// All retained rows, across principals and purposes, in one authenticated
+    /// read snapshot. Authenticate both each row and membership of the complete
+    /// set. Include orphan proposals/claims and unknown namespaces;
+    /// filtering only transactions would conceal references after failed
+    /// preparation. Capacity exhaustion must return an error, never a prefix.
+    ///
+    /// These remain opaque historical bytes. Control must interpret the entire
+    /// selected closure, join independently checked transaction/graph/native
+    /// ownership and obtain fresh managed authorization before any retirement.
+    /// A snapshot cannot prove current external state or authorize deletion.
+    /// Backends without this mechanism explicitly refuse; absence is not empty.
+    fn retained_inventory(
+        &self,
+        _max_records: usize,
+        _max_bytes: usize,
+    ) -> Result<Vec<RetainedRequest>, TransactionStoreError> {
+        Err(TransactionStoreError::AuthorityRejected)
+    }
+
     /// Validate all history before one synchronous group of authenticated
     /// loads. The default preserves individual load validation; an adapter may
     /// instead hold a checked read transaction, without caching record values.
@@ -108,5 +129,34 @@ pub trait ApprovedRequestJournal: Debug + Send {
     ) -> Result<Box<dyn ApprovedRequestReadScope + '_>, TransactionStoreError> {
         self.integrity_check()?;
         Ok(Box::new(IndividuallyCheckedReads))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[derive(Debug)]
+    struct WithoutInventory;
+    impl ApprovedRequestJournal for WithoutInventory {
+        fn retain(&mut self, _: &RetainedRequest) -> Result<(), TransactionStoreError> {
+            Err(TransactionStoreError::AuthorityRejected)
+        }
+        fn load(
+            &self,
+            _: &PrincipalId,
+            _: &RequestId,
+        ) -> Result<RetainedRequest, TransactionStoreError> {
+            Err(TransactionStoreError::NotFound)
+        }
+        fn integrity_check(&self) -> Result<(), TransactionStoreError> {
+            Ok(())
+        }
+    }
+    #[test]
+    fn unavailable_inventory_is_not_an_empty_reference_set() {
+        assert_eq!(
+            WithoutInventory.retained_inventory(32, 16384),
+            Err(TransactionStoreError::AuthorityRejected)
+        );
     }
 }

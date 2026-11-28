@@ -275,6 +275,7 @@ class TrackedFormatsTests(unittest.TestCase):
         for path in [
             "crates/linura-persistence-sqlite/src/protective_lock_settings_schema.sql",
             "crates/linura-persistence-sqlite/src/request_journal_schema.sql",
+            "crates/linura-persistence-sqlite/src/request_inventory_schema.sql",
         ]:
             with self.subTest(path=path):
                 self.assertEqual(

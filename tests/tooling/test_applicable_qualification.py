@@ -243,6 +243,24 @@ class ApplicableQualificationTests(unittest.TestCase):
                 required = set(aq.required_gate_ids(contract, [path]))
                 self.assertEqual(required, mandatory)
 
+    def test_private_s21_qualification_transport_retains_all_authority_and_native_routes(
+        self,
+    ):
+        contract = aq.load_contract(ROOT)
+        gates = set(
+            aq.required_gate_ids(
+                contract, ["interfaces/dbus/org.linura.S21Qualification1.xml"]
+            )
+        )
+        self.assertTrue(
+            {
+                "control1-plan-preview",
+                "v06-managed-lifecycle",
+                "v09-qualification",
+                "v010-workstation",
+            }.issubset(gates)
+        )
+
     def test_routing_matrix_is_native_only_but_still_routing_authority(self):
         contract = aq.load_contract(ROOT)
         path = "contracts/qualification-gate-matrix.toml"

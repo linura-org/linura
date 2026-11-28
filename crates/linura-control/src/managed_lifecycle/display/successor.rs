@@ -3,6 +3,7 @@
 use super::*;
 mod ordinary;
 mod ownership;
+pub(super) use ordinary::ordinary_successor_owner_key;
 impl<S: TransactionStore> ManagedLifecycleControl<S> {
     pub(super) fn successor_for_request(
         &self,

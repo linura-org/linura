@@ -130,6 +130,16 @@ EXPECTED_LOCAL_OPERATIONS = {
     }
 }
 EXPECTED_REGISTERED_OPERATIONS = {
+    "managed-display-kept-adoption": {
+        "operation_id": "operation:display.layout.adopt-kept",
+        "class": "managed-external-effect",
+        "risk_floor": "security-sensitive",
+        "risk_floor_rule_id": "operation-registry.managed-display-kept-adoption.risk-floor",
+        "provider": "hyprland-recovery",
+        "observation_capability": "display.kept-adoption.observe",
+        "resource_prefix": "display:adopt-kept:",
+        "change_keys": ["adopt_kept"],
+    },
     "managed-display-ordinary-release": {
         "operation_id": "operation:display.layout.release-ordinary",
         "class": "managed-external-effect",

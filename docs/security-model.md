@@ -1303,3 +1303,72 @@ independent native target; both signed lineage and physical state are checked
 again after publication. Neither correlation reconstructs execution authority,
 admits a replacement Root/compositor, retires shared references or permits
 checkpoint removal.
+
+Replacement kept-adoption planning re-authenticates the complete principal-bound
+signed Keep and release history and derives the full material from separately
+fresh native baseline and supervised Root generation. Its private scoped context
+cannot be supplied by clients or reconstructed from an earlier plan. Control joins
+independent current display, session and S17 coverage, rechecks the same Root
+generation, narrows all original evidence deadlines, and reloads authenticated retained
+request and completion records after probing. Equal geometry still describes a new ownership effect.
+The operation is separately registered as SecuritySensitive ManagedExternalEffect
+and binds the complete material through LNKA-SHA256:1. Planning grants no effect,
+native admission, reference retirement or deletion permission. Supervised Root
+identity does not establish protection or a live grant; those remain separate
+requirements of the future prepared native adoption handoff.
+
+Control's kept-adoption handoff requires its own protected administrator
+interaction over the exact canonical review and full material. After approval
+it retains that reviewed material, takes fresh observations, and compares
+the unchanged predecessor, replacement protection basis and security epoch,
+policy, and complete desired effect. Adoption and ordinary succession use the
+same immutable predecessor slot with distinct purpose-specific claim content.
+The slot excludes a second operation, including after ambiguous storage or
+transport results. Control spends the canonical handoff before exposing its
+one-use request to the dedicated native port. A reply leaves the signed
+transaction indeterminate. History and the handoff receipt supply no native
+ownership, completion, or permission to detach the predecessor.
+
+After actual original Root lease loss, native maintenance may transfer a distinct
+protective-only lease from the newly supervised Root. It excludes the original
+Root invocation and reserves each new invocation before contact, retaining at
+most 32 attempted invocations without retry or eviction. The same freshly attested peer is pinned through contact and revalidated after
+receipt/transfer; Root and the compositor separately enforce native peer and
+lifetime exclusion. Unknown state and overlapping protected interactions refuse;
+the entire attempt is bounded by the existing two-second native deadline.
+Ordinary-startup responses cannot be substituted. No original fence is reset and
+no observation endpoint triggers admission. This transport protection supplies
+no approval, adopted ownership, ordinary presentation, reference retirement or
+permission to remove historical records.
+
+New approved-request journals authenticate the full ordered set of retained
+row tags as well as each row. The journal updates the set seal and appended row
+in one durable SQLite transaction. Inventory reads verify both inside one
+bounded snapshot, across principals and purposes, including orphan records.
+An append refuses an invalid prior seal. Version 1 journals preserve existing
+request and recovery reads but cannot establish complete membership from their
+row tags. They refuse inventory requests. A set seal authenticates membership
+in the protected database snapshot. Establishing current reference closure
+still requires authenticated graph and provenance preimages and independently
+verified live ownership. Full database rollback remains a protected filesystem
+recovery boundary.
+
+## Private S21 disposable-guest continuation transport
+
+The explicitly enabled `s21-display-qualification` build may register the private
+`org.linura.S21Qualification1` adapter in the actual supervised Authority process
+only after its exact-source, executable, boot and immutable disposable-guest guard
+passes. It is absent from default product builds and ineligible environments.
+The guard establishes test-environment eligibility; it supplies no principal,
+approval, effect grant or native lifetime. Each call rechecks eligibility and
+uses the existing authenticated D-Bus sender resolver. Closed bounded stage and
+request identifiers select existing ordinary Control transitions. The release
+still requires its own real protected administrator approval, canonical managed
+plan, durable preparation/revalidation and independently sampled native facts.
+Later stages require the existing original live review and one-use state; retained
+records or transport replies cannot recreate it. Busy/poisoned handlers refuse.
+No caller-selected executable, provider, executor or principal is accepted.
+Replies acknowledge steps only and cannot satisfy qualification acceptance.
+The real compositor runner, independent case verifier and complete mutation,
+recovery, fault and timing evidence remain required and are not established by
+this transport or its component tests. Production display mutation stays disabled.

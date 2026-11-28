@@ -33,6 +33,10 @@ pub(crate) const MANAGED_DISPLAY_FINALIZATION_OPERATION_ID: &str =
     "operation:display.layout.finalize-original";
 pub(crate) const MANAGED_DISPLAY_FINALIZATION_RISK_FLOOR_RULE_ID: &str =
     "operation-registry.managed-display-finalization.risk-floor";
+pub(crate) const MANAGED_DISPLAY_KEPT_ADOPTION_OPERATION_ID: &str =
+    "operation:display.layout.adopt-kept";
+pub(crate) const MANAGED_DISPLAY_KEPT_ADOPTION_RISK_FLOOR_RULE_ID: &str =
+    "operation-registry.managed-display-kept-adoption.risk-floor";
 pub(crate) const MANAGED_DISPLAY_LAYOUT_RISK_FLOOR_RULE_ID: &str =
     "operation-registry.managed-display-layout.risk-floor";
 pub const MANAGED_SESSION_LOCK_PROVIDER: &str = "session-locker";
@@ -189,6 +193,17 @@ pub(crate) fn trusted_builtin_operation_registry()
             CapabilityId::new(linura_observation::DISPLAY_ORDINARY_ORIGINAL_CAPABILITY)?,
             "display:ordinary-release:",
             vec!["release_ordinary".into()],
+        )?),
+    )?)?;
+    registry.register(OperationDescriptor::try_new(
+        OperationId::new(MANAGED_DISPLAY_KEPT_ADOPTION_OPERATION_ID)?,
+        OperationClass::ManagedExternalEffect,
+        Some(RiskClass::SecuritySensitive),
+        Some(OperationEffectBinding::try_new(
+            ProviderId::new(linura_observation::DISPLAY_RECOVERY_PROVIDER)?,
+            CapabilityId::new(crate::display_kept_adoption_plan::CAPABILITY)?,
+            "display:adopt-kept:",
+            vec!["adopt_kept".into()],
         )?),
     )?)?;
     for (_, operation, prefix, _, risk) in SESSION_TRANSITION_ROUTES {
@@ -410,7 +425,30 @@ mod tests {
         // Builtin registrations include the S21 managed display operation.
         // Keep verifying the legacy systemd binding below; never drop it.
         // Ordinary terminal release adds one separate purpose with its own full binding.
-        assert_eq!(registry.len(), 11);
+        // Replacement adoption adds a distinct managed ownership operation.
+        assert_eq!(registry.len(), 12);
+        let adoption = registry
+            .descriptor(
+                &OperationId::new(MANAGED_DISPLAY_KEPT_ADOPTION_OPERATION_ID)
+                    .unwrap_or_else(|e| unreachable!("{e}")),
+            )
+            .unwrap_or_else(|| unreachable!("kept adoption missing"));
+        assert_eq!(adoption.class(), OperationClass::ManagedExternalEffect);
+        assert_eq!(adoption.risk_floor(), Some(RiskClass::SecuritySensitive));
+        let effect = adoption
+            .effect_binding()
+            .unwrap_or_else(|| unreachable!("adoption binding missing"));
+        assert_eq!(
+            effect.provider().as_str(),
+            linura_observation::DISPLAY_RECOVERY_PROVIDER
+        );
+        assert_eq!(
+            effect.observation_capability().as_str(),
+            crate::display_kept_adoption_plan::CAPABILITY
+        );
+        assert_eq!(effect.resource_prefix(), "display:adopt-kept:");
+        assert_eq!(effect.change_keys().len(), 1);
+        assert!(effect.change_keys().contains("adopt_kept"));
         let display = registry
             .descriptor(
                 &OperationId::new(MANAGED_DISPLAY_LAYOUT_OPERATION_ID)

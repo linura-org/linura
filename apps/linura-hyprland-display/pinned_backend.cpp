@@ -11,6 +11,7 @@
 #include "native_output_commit_history.h"
 #include "linura-display-integration-build.h"
 #include "startup_fence.h"
+#include "replacement_protection_fences.h"
 #include "original_restoration_grant.h"
 #include "original_finalization_grant.h"
 #include "original_native_release_grant.h"
@@ -46,6 +47,8 @@ static_assert(std::string_view(GIT_COMMIT_HASH) == UpstreamCommit,
 namespace {
 StartupFence startupFence;
 wl_event_source *startupEvents = nullptr;
+ReplacementProtectionFences replacementProtection;
+wl_event_source *replacementProtectionEvents = nullptr;
 std::optional<std::int32_t> integer(double value, std::int32_t minimum, std::int32_t maximum)
 {
     if (!std::isfinite(value) || value < minimum || value > maximum || value != std::round(value))
@@ -1338,6 +1341,43 @@ void initialize(wl_display &display, wl_event_loop &loop)
                     startupFence.invalidate();
                 startupAdmissionChanged();
                 return true; // Ownership transferred, even if event setup failed.
+            },
+            [] {
+                return std::pair{replacementProtection.phase(), replacementProtection.invocation()};
+            },
+            [](int descriptor, std::uint32_t guardPid, const std::string &root) {
+                ucred peer{};
+                socklen_t size = sizeof(peer);
+                if (getsockopt(descriptor, SOL_SOCKET, SO_PEERCRED, &peer, &size) != 0 ||
+                    size != sizeof(peer) || peer.uid != 0 || peer.gid != 0 || peer.pid <= 0 ||
+                    static_cast<std::uint32_t>(peer.pid) != guardPid ||
+                    !replacementProtection.retain(startupFence, descriptor, root))
+                    return false;
+                if (replacementProtectionEvents) {
+                    wl_event_source_remove(replacementProtectionEvents);
+                    replacementProtectionEvents = nullptr;
+                }
+                replacementProtectionEvents = wl_event_loop_add_fd(
+                    g_pCompositor->m_wlEventLoop, descriptor, WL_EVENT_READABLE,
+                    [](int, uint32_t, void *) {
+                        replacementProtection.invalidateCurrent();
+                        startupAdmissionChanged();
+                        if (replacementProtectionEvents) {
+                            auto *source = replacementProtectionEvents;
+                            replacementProtectionEvents = nullptr;
+                            wl_event_source_remove(source);
+                        }
+                        if (g_pHyprRenderer && State::monitorState())
+                            for (const auto &monitor : State::monitorState()->allMonitors())
+                                if (monitor)
+                                    g_pHyprRenderer->damageMonitor(monitor);
+                        return 0;
+                    },
+                    nullptr);
+                if (!replacementProtectionEvents)
+                    replacementProtection.invalidateCurrent();
+                startupAdmissionChanged();
+                return true; // Exact FD retained even if event setup failed.
             }},
         NativeOriginalRestorationPort{restoreOriginalNative, originalNativeStatus,
                                       [] { return backend->originalPresentation(); },
@@ -1349,6 +1389,11 @@ void initialize(wl_display &display, wl_event_loop &loop)
 void shutdown()
 {
     startupFence.invalidate();
+    replacementProtection.invalidateCurrent();
+    if (replacementProtectionEvents) {
+        wl_event_source_remove(replacementProtectionEvents);
+        replacementProtectionEvents = nullptr;
+    }
     if (startupEvents) {
         wl_event_source_remove(startupEvents);
         startupEvents = nullptr;

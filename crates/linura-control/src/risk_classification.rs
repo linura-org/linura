@@ -196,6 +196,29 @@ impl RiskPolicy {
 
 pub(crate) fn classify_plan_risk(plan: &ReconciliationPlan) -> RiskClassification {
     if plan.provider.as_str() == linura_observation::DISPLAY_RECOVERY_PROVIDER {
+        if plan.observation_capability.as_str() == crate::display_kept_adoption_plan::CAPABILITY {
+            let valid = matches!(plan.changes.as_slice(), [change]
+                if change.key == "adopt_kept"
+                    && linura_provider_sdk::display_kept_adoption_effect_for_payload(
+                        &plan.resource, &change.desired,
+                    ).is_ok());
+            return RiskPolicy {
+                revision: "risk-policy:v0.10:display-kept-adoption:1",
+                rules: if valid {
+                    vec![RiskRule {
+                        id: "hyprland.kept-adoption.security-sensitive",
+                        provider: linura_observation::DISPLAY_RECOVERY_PROVIDER,
+                        capability: crate::display_kept_adoption_plan::CAPABILITY,
+                        resource_prefix: "display:adopt-kept:",
+                        change_keys: &["adopt_kept"],
+                        risk: RiskClass::SecuritySensitive,
+                    }]
+                } else {
+                    vec![]
+                },
+            }
+            .classify(plan);
+        }
         if plan.observation_capability.as_str()
             == linura_observation::DISPLAY_ORDINARY_ORIGINAL_CAPABILITY
         {
@@ -400,6 +423,62 @@ mod tests {
                 &observation,
             )
             .unwrap_or_else(|error| unreachable!("{error}"))
+    }
+
+    #[test]
+    fn kept_adoption_requires_exact_scope_digest_and_security_sensitive_risk() {
+        let text =
+            include_str!("../../linura-core/src/display_recovery/fixtures/kept-adoption-root.txt")
+                .trim_end();
+        let effect = linura_provider_sdk::display_kept_adoption_effect(text)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let mut plan = canonical_plan("systemd:unit:test.service");
+        plan.provider = ProviderId::new(linura_observation::DISPLAY_RECOVERY_PROVIDER)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        plan.resource = effect.resource;
+        plan.observation_capability =
+            CapabilityId::new(crate::display_kept_adoption_plan::CAPABILITY)
+                .unwrap_or_else(|e| unreachable!("{e}"));
+        plan.changes[0].key = "adopt_kept".into();
+        plan.changes[0].desired =
+            String::from_utf8(effect.canonical_payload).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(
+            matches!(classify_plan_risk(&plan), RiskClassification::Classified {
+            risk: RiskClass::SecuritySensitive, revision: "risk-policy:v0.10:display-kept-adoption:1", ref rule_ids,
+        } if rule_ids == &["hyprland.kept-adoption.security-sensitive"])
+        );
+        for fault in 0..7 {
+            let mut other = plan.clone();
+            match fault {
+                0 => other.changes[0].key = "layout".into(),
+                1 => other.changes[0].desired = "LNKA-SHA256:1:".into(),
+                2 => other.changes[0].desired = format!("LNKA-SHA256:1:{}", "0".repeat(64)),
+                3 => other.changes[0].desired = other.changes[0].desired.replace("LNKA", "LNOR"),
+                4 => {
+                    other.resource = ResourceId::new("display:adopt-kept:current")
+                        .unwrap_or_else(|e| unreachable!("{e}"))
+                }
+                5 => {
+                    other.observation_capability = CapabilityId::new(
+                        linura_observation::DISPLAY_ORIGINAL_PROTECTION_CAPABILITY,
+                    )
+                    .unwrap_or_else(|e| unreachable!("{e}"))
+                }
+                _ => other.changes.push(other.changes[0].clone()),
+            }
+            assert!(
+                matches!(
+                    classify_plan_risk(&other),
+                    RiskClassification::Unclassified { .. }
+                ),
+                "{fault}"
+            );
+        }
+        plan.prospective_risk = RiskClass::Destructive;
+        assert!(matches!(
+            classify_plan_risk(&plan),
+            RiskClassification::DowngradeRejected { .. }
+        ));
     }
 
     #[test]

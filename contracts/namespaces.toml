@@ -489,3 +489,15 @@ source = "executors/linura-executor-session/src/display_protection_service.rs"
 path_token = "PATH"
 object_token = "service"
 interface = "org.linura.DisplayProtection1"
+
+[[identifier]]
+id = "org.linura.S21Qualification1"
+kind = "dbus-interface"
+status = "active"
+object_path = "/org/linura/S21Qualification1"
+
+[[dbus_registration]]
+source = "crates/linura-dbus/src/authority/qualification.rs"
+path_token = "S21_QUALIFICATION_OBJECT_PATH"
+object_token = "service"
+interface = "org.linura.S21Qualification1"

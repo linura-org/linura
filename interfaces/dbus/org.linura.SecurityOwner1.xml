@@ -117,6 +117,9 @@
     <method name="ObservePreparedDisplay">
       <arg name="observation" type="((ssstssb)ss)" direction="out"/>
     </method>
+    <method name="ObserveKeptDisplayProtection">
+      <arg name="facts" type="s" direction="out"/>
+    </method>
     <!-- Read-only; independently supervised Control only. Fresh private KMS and
          immutable post-write hardware frame facts. Never release authority. -->
     <method name="ObserveOriginalDisplayPresentation">

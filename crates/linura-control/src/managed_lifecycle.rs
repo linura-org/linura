@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod display;
 pub use display::{
-    AuthorizedDisplayApplication, AuthorizedDisplayContinuation,
+    AuthorizedDisplayApplication, AuthorizedDisplayContinuation, AuthorizedKeptDisplayAdoption,
     AuthorizedOrdinaryDisplayCompletion, AuthorizedOrdinaryDisplayCurrentCommit,
     AuthorizedOrdinaryDisplayFinalRetirement, AuthorizedOrdinaryDisplayNativePowerRetirement,
     AuthorizedOrdinaryDisplayRelease, AuthorizedOrdinaryDisplayRootPowerRetirement,
@@ -17,8 +17,10 @@ pub use display::{
     AuthorizedOriginalDisplayRootPowerRetirement, DISPLAY_CONFIRMATION_WINDOW_MS,
     DisplayAttemptQuery, DisplayContinuationAction, DisplayDecisionAuthorizer,
     DisplayDecisionChallenge, DisplaySuccessorPredecessor, DisplayTransactionPort,
-    DisplayVerificationTarget, IndependentDisplayVerifier, OrdinaryDisplayCommittedAdoption,
-    OrdinaryDisplayCompletionPort, OrdinaryDisplayCompletionReceipt, OrdinaryDisplayCurrentCommit,
+    DisplayVerificationTarget, IndependentDisplayVerifier, KeptDisplayAdoptionAuthorizer,
+    KeptDisplayAdoptionHandoff, KeptDisplayAdoptionPort, KeptDisplayAdoptionRequest,
+    KeptDisplayAdoptionReview, OrdinaryDisplayCommittedAdoption, OrdinaryDisplayCompletionPort,
+    OrdinaryDisplayCompletionReceipt, OrdinaryDisplayCurrentCommit,
     OrdinaryDisplayCurrentCommitPort, OrdinaryDisplayCurrentInspection,
     OrdinaryDisplayFinalRetirementPort, OrdinaryDisplayFinalRetirementVerification,
     OrdinaryDisplayHandoffInspection, OrdinaryDisplayHandoffVerification,
@@ -95,6 +97,7 @@ const TRANSITION_REQUEST_PREFIX: &str = "request:v010:session-transition:";
 const DISPLAY_REQUEST_PREFIX: &str = "request:v010:display-layout:";
 const DISPLAY_RESTORATION_REQUEST_PREFIX: &str = "request:v010:display-restoration:";
 const DISPLAY_ORDINARY_RELEASE_REQUEST_PREFIX: &str = "request:v010:display-ordinary-release:";
+const DISPLAY_KEPT_ADOPTION_REQUEST_PREFIX: &str = "request:v010:display-kept-adoption:";
 const DISPLAY_FINALIZATION_REQUEST_PREFIX: &str = "request:v010:display-finalization:";
 const MAX_OPERATION_ID_BYTES: usize = 64;
 const MAX_POST_DISPATCH_VERIFY_ATTEMPTS: usize = 64;
@@ -515,6 +518,8 @@ pub fn managed_request_id(
         DISPLAY_RESTORATION_REQUEST_PREFIX
     } else if is_display_ordinary_release_request(request) {
         DISPLAY_ORDINARY_RELEASE_REQUEST_PREFIX
+    } else if is_display_kept_adoption_request(request) {
+        DISPLAY_KEPT_ADOPTION_REQUEST_PREFIX
     } else if is_display_finalization_request(request) {
         DISPLAY_FINALIZATION_REQUEST_PREFIX
     } else {
@@ -2031,6 +2036,16 @@ fn registered_route(
     resource: &ResourceId,
 ) -> Result<(&'static str, &'static str), ManagedLifecycleError> {
     if provider == linura_observation::DISPLAY_RECOVERY_PROVIDER
+        && capability == crate::display_kept_adoption_plan::CAPABILITY
+    {
+        linura_core::DisplayKeptAdoptionScope::from_resource(resource)
+            .map_err(|e| ManagedLifecycleError::UnsupportedEffect(e.to_string()))?;
+        return Ok((
+            crate::operation_registry::MANAGED_DISPLAY_KEPT_ADOPTION_OPERATION_ID,
+            crate::operation_registry::MANAGED_DISPLAY_KEPT_ADOPTION_RISK_FLOOR_RULE_ID,
+        ));
+    }
+    if provider == linura_observation::DISPLAY_RECOVERY_PROVIDER
         && capability == linura_observation::DISPLAY_ORDINARY_ORIGINAL_CAPABILITY
     {
         linura_core::DisplayOrdinaryReleaseScope::from_resource(resource)
@@ -2126,7 +2141,7 @@ fn required_approval_for_request(
     match (request.provider.as_str(), key.as_str(), value.as_str()) {
         (
             linura_observation::DISPLAY_RECOVERY_PROVIDER,
-            "restore_original" | "finalize_original" | "release_ordinary",
+            "restore_original" | "finalize_original" | "release_ordinary" | "adopt_kept",
             _,
         ) => Ok(ApprovalClass::Administrator),
         (linura_observation::DISPLAY_PROVIDER, "layout", _) => Ok(ApprovalClass::Administrator),
@@ -2176,6 +2191,10 @@ fn effect_from_candidate(
     let change = &subject.changes()[0];
     let expected_key = if subject.provider().as_str()
         == linura_observation::DISPLAY_RECOVERY_PROVIDER
+        && subject.capability().as_str() == crate::display_kept_adoption_plan::CAPABILITY
+    {
+        "adopt_kept"
+    } else if subject.provider().as_str() == linura_observation::DISPLAY_RECOVERY_PROVIDER
         && subject.capability().as_str() == linura_observation::DISPLAY_ORDINARY_ORIGINAL_CAPABILITY
     {
         "release_ordinary"
@@ -2220,6 +2239,17 @@ fn effect_from_parts(
             return Err(ManagedLifecycleError::UnsupportedEffect(
                 "original restoration requires one complete material".into(),
             ));
+        }
+        if capability == crate::display_kept_adoption_plan::CAPABILITY {
+            return linura_provider_sdk::display_kept_adoption_effect_for_payload(
+                &resource,
+                desired_state.get("adopt_kept").ok_or_else(|| {
+                    ManagedLifecycleError::UnsupportedEffect(
+                        "kept adoption intent is absent".into(),
+                    )
+                })?,
+            )
+            .map_err(ManagedLifecycleError::UnsupportedEffect);
         }
         if capability == linura_observation::DISPLAY_ORDINARY_ORIGINAL_CAPABILITY {
             return linura_provider_sdk::display_ordinary_release_effect_for_payload(
@@ -2434,6 +2464,8 @@ fn validate_request_identity(
         DISPLAY_RESTORATION_REQUEST_PREFIX
     } else if is_display_ordinary_release_request(request) {
         DISPLAY_ORDINARY_RELEASE_REQUEST_PREFIX
+    } else if is_display_kept_adoption_request(request) {
+        DISPLAY_KEPT_ADOPTION_REQUEST_PREFIX
     } else if is_display_finalization_request(request) {
         DISPLAY_FINALIZATION_REQUEST_PREFIX
     } else {
@@ -2468,6 +2500,82 @@ fn is_display_ordinary_release_request(request: &PlanDesiredStateRequest) -> boo
     request.provider.as_str() == linura_observation::DISPLAY_RECOVERY_PROVIDER
         && request.observation_capability.as_str()
             == linura_observation::DISPLAY_ORDINARY_ORIGINAL_CAPABILITY
+}
+fn is_display_kept_adoption_request(request: &PlanDesiredStateRequest) -> bool {
+    request.provider.as_str() == linura_observation::DISPLAY_RECOVERY_PROVIDER
+        && request.observation_capability.as_str() == crate::display_kept_adoption_plan::CAPABILITY
+}
+
+#[cfg(test)]
+mod kept_adoption_identity_tests {
+    use super::*;
+    fn value<T, E: Debug>(result: Result<T, E>) -> T {
+        result.unwrap_or_else(|e| unreachable!("{e:?}"))
+    }
+    #[test]
+    fn adoption_creation_validation_and_effect_use_the_same_separate_identity() {
+        let text =
+            include_str!("../../linura-core/src/display_recovery/fixtures/kept-adoption-root.txt")
+                .trim_end();
+        let effect = value(linura_provider_sdk::display_kept_adoption_effect(text));
+        let mut request = PlanDesiredStateRequest {
+            request_id: value(RequestId::new(
+                "request:v010:display-kept-adoption:new-owner",
+            )),
+            provider: value(ProviderId::new(
+                linura_observation::DISPLAY_RECOVERY_PROVIDER,
+            )),
+            observation_capability: value(linura_core::CapabilityId::new(
+                crate::display_kept_adoption_plan::CAPABILITY,
+            )),
+            resource: effect.resource.clone(),
+            desired_state: BTreeMap::from([(
+                "adopt_kept".into(),
+                value(String::from_utf8(effect.canonical_payload.clone())),
+            )]),
+            reason: linura_core::SemanticReason {
+                summary: "Adopt kept intent".into(),
+                intent_ids: vec![],
+                requirement_ids: vec![],
+                capability_ids: vec![value(linura_core::CapabilityId::new(
+                    crate::display_kept_adoption_plan::CAPABILITY,
+                ))],
+            },
+        };
+        assert_eq!(
+            value(managed_request_id("new-owner", &request)),
+            request.request_id
+        );
+        value(validate_request_identity(&request));
+        assert_eq!(value(effect_from_request(&request)), effect);
+        assert_eq!(
+            value(required_approval_for_request(&request)),
+            ApprovalClass::Administrator
+        );
+        for prefix in [
+            MANAGED_REQUEST_PREFIX,
+            DISPLAY_REQUEST_PREFIX,
+            DISPLAY_RESTORATION_REQUEST_PREFIX,
+            DISPLAY_FINALIZATION_REQUEST_PREFIX,
+            DISPLAY_ORDINARY_RELEASE_REQUEST_PREFIX,
+        ] {
+            request.request_id = value(RequestId::new(format!("{prefix}new-owner")));
+            assert!(validate_request_identity(&request).is_err());
+        }
+        request.request_id = value(RequestId::new(
+            "request:v010:display-kept-adoption:new-owner",
+        ));
+        for capability in [
+            linura_observation::DISPLAY_OUTPUTS_CAPABILITY,
+            linura_observation::DISPLAY_ORIGINAL_PROTECTION_CAPABILITY,
+            linura_observation::DISPLAY_ORIGINAL_FINALIZATION_CAPABILITY,
+            linura_observation::DISPLAY_ORDINARY_ORIGINAL_CAPABILITY,
+        ] {
+            request.observation_capability = value(linura_core::CapabilityId::new(capability));
+            assert!(effect_from_request(&request).is_err());
+            assert!(validate_request_identity(&request).is_err());
+        }
+    }
 }
 fn is_display_finalization_request(request: &PlanDesiredStateRequest) -> bool {
     request.provider.as_str() == linura_observation::DISPLAY_RECOVERY_PROVIDER

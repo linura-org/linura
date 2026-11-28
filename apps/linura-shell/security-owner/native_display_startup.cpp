@@ -1,5 +1,6 @@
 #include "native_display_startup.h"
 #include "native_display_startup_reply.h"
+#include "native_replacement_protection.h"
 #include "native_display_connection.h"
 #include "native_wayland_lock.h"
 #include "peer_guard.h"
@@ -11,6 +12,7 @@
 #include <QDBusMetaType>
 #include <QDBusUnixFileDescriptor>
 #include <QElapsedTimer>
+#include <QUuid>
 #include <array>
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -141,27 +143,71 @@ std::optional<QString> installedNativeImage()
 }
 } // namespace
 
-NativeDisplayStartupAdmission admitNativeDisplayStartup(PeerGuard &peers,
-                                                        const NativeSessionBinding &binding,
-                                                        NativeWaylandLock &backend)
+namespace {
+enum class AdmissionPurpose { Startup, ReplacementProtection };
+NativeDisplayStartupAdmission
+admitProtection(PeerGuard &peers, const NativeSessionBinding &binding, NativeWaylandLock &backend,
+                AdmissionPurpose purpose, NativePeerIdentity *admittedRoot = nullptr,
+                NativeReplacementProtectionAttempts *attempts = nullptr,
+                const NativePeerIdentity *originalRoot = nullptr)
 {
+    if (admittedRoot)
+        *admittedRoot = {};
+    const bool replacement = purpose == AdmissionPurpose::ReplacementProtection;
     if (!backend.displayStartupRequired())
-        return NativeDisplayStartupAdmission::Ready; // Preserve S17 on a compositor that never
-                                                     // advertised S21.
+        return replacement ? NativeDisplayStartupAdmission::NativeSample
+                           : NativeDisplayStartupAdmission::Ready;
     const auto sample = backend.displayStartupSample();
     if (!sample)
         return NativeDisplayStartupAdmission::NativeSample;
     if (inspectNativeSession(peers.nativeConnection(), backend.actualDisplayFd()) != binding)
         return NativeDisplayStartupAdmission::Session;
-    if (sample->startupPhase != 0)
+    if (replacement && sample->startupPhase != 3)
+        return NativeDisplayStartupAdmission::NativeSample;
+    if (!replacement && sample->startupPhase != 0)
         return NativeDisplayStartupAdmission::Ready; // Observe existing admission/loss; never
                                                      // replace its lease.
-    const auto image = installedNativeImage();
-    if (!image)
-        return NativeDisplayStartupAdmission::NativeImage;
     const auto guard = peers.namedPeer(NativePeerPurpose::DisplayProtection);
     if (!guard)
         return NativeDisplayStartupAdmission::OriginalGuard;
+    // Bind retry exclusion and the fixed unique-owner call to this actual
+    // freshly attested peer. Never rediscover a different Root after reserve.
+    // Reserve before image I/O or contacting Root's admission endpoint.
+    if (replacement &&
+        (!attempts ||
+         (originalRoot && originalRoot->serviceInvocation == guard->serviceInvocation) ||
+         !attempts->reserve(*guard)))
+        return NativeDisplayStartupAdmission::GuardChanged;
+    QString replacementRoot;
+    if (replacement) {
+        const auto bytes = QByteArray::fromHex(guard->serviceInvocation.toLatin1());
+        if (guard->serviceInvocation.size() != 32 || bytes.size() != 16 ||
+            QString::fromLatin1(bytes.toHex()) != guard->serviceInvocation)
+            return NativeDisplayStartupAdmission::OriginalGuard;
+        const auto invocation = QUuid::fromRfc4122(bytes);
+        if (invocation.isNull())
+            return NativeDisplayStartupAdmission::OriginalGuard;
+        replacementRoot = invocation.toString(QUuid::WithoutBraces);
+        const auto current = backend.replacementDisplayProtection();
+        if (!current)
+            return NativeDisplayStartupAdmission::NativeSample;
+        if (current->phase == 1) {
+            // Read actual current protection, never resend a lost transfer or
+            // treat this as a review, Apply, Keep or reference-retirement grant.
+            if (current->rootInvocation != replacementRoot ||
+                !peers.stillCurrent(NativePeerPurpose::DisplayProtection, *guard))
+                return NativeDisplayStartupAdmission::GuardChanged;
+            return inspectNativeSession(peers.nativeConnection(), backend.actualDisplayFd()) ==
+                           binding
+                       ? NativeDisplayStartupAdmission::Ready
+                       : NativeDisplayStartupAdmission::SessionChanged;
+        }
+        if (current->rootInvocation == replacementRoot)
+            return NativeDisplayStartupAdmission::NativeTransfer;
+    }
+    const auto image = installedNativeImage();
+    if (!image)
+        return NativeDisplayStartupAdmission::NativeImage;
     qDBusRegisterMetaType<StartupDetail::Transfer>();
     const StartupDetail::Transfer transfer{binding.lock.resource,
                                            binding.compositorPid,
@@ -199,14 +245,47 @@ NativeDisplayStartupAdmission admitNativeDisplayStartup(PeerGuard &peers,
     case NativeDisplayStartupReplyFault::KernelPeer:
         return NativeDisplayStartupAdmission::KernelPeer;
     }
+    if (replacement && reply.arguments()[1].toBool())
+        return NativeDisplayStartupAdmission::GuardReply; // No ordinary lease substitution.
     if (!peers.stillCurrent(NativePeerPurpose::DisplayProtection, *guard))
         return NativeDisplayStartupAdmission::GuardChanged;
     if (inspectNativeSession(peers.nativeConnection(), backend.actualDisplayFd()) != binding)
         return NativeDisplayStartupAdmission::SessionChanged;
     const auto lease = reply.arguments()[0].value<QDBusUnixFileDescriptor>();
-    if (!backend.admitDisplayStartup(lease.fileDescriptor(), reply.arguments()[1].toBool(),
-                                     guard->pid, sample->compositor))
+    const bool transferred =
+        replacement
+            ? backend.admitReplacementDisplayProtection(lease.fileDescriptor(), guard->pid,
+                                                        replacementRoot, sample->compositor)
+            : backend.admitDisplayStartup(lease.fileDescriptor(), reply.arguments()[1].toBool(),
+                                          guard->pid, sample->compositor);
+    if (!transferred)
         return NativeDisplayStartupAdmission::NativeTransfer;
+    if (replacement || admittedRoot) {
+        if (!peers.stillCurrent(NativePeerPurpose::DisplayProtection, *guard))
+            return NativeDisplayStartupAdmission::GuardChanged;
+        if (inspectNativeSession(peers.nativeConnection(), backend.actualDisplayFd()) != binding)
+            return NativeDisplayStartupAdmission::SessionChanged;
+    }
+    // Only a genuine successful transfer can retain this comparison identity.
+    // Reconnects, lost admission, records and a fresh named-peer lookup cannot
+    // reconstruct the association with the actual original kernel lease.
+    if (admittedRoot)
+        *admittedRoot = *guard;
     return NativeDisplayStartupAdmission::Ready;
+}
+} // namespace
+NativeDisplayStartupAdmission admitNativeDisplayStartup(PeerGuard &peers,
+                                                        const NativeSessionBinding &binding,
+                                                        NativeWaylandLock &backend,
+                                                        NativePeerIdentity *admittedRoot)
+{
+    return admitProtection(peers, binding, backend, AdmissionPurpose::Startup, admittedRoot);
+}
+NativeDisplayStartupAdmission admitNativeReplacementDisplayProtection(
+    PeerGuard &peers, const NativeSessionBinding &binding, NativeWaylandLock &backend,
+    NativeReplacementProtectionAttempts &attempts, const NativePeerIdentity *originalRoot)
+{
+    return admitProtection(peers, binding, backend, AdmissionPurpose::ReplacementProtection,
+                           nullptr, &attempts, originalRoot);
 }
 } // namespace Linura::SecurityOwner

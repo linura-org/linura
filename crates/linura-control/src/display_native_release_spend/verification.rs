@@ -324,29 +324,31 @@ impl NativeHandoffVerified {
         &self,
         journal: &mut dyn ApprovedRequestJournal,
     ) -> Result<Self, ManagedLifecycleError> {
-        journal.integrity_check().map_err(|_| invalid())?;
         let principal = &self.principal;
         let key = Self::key(&self.request)?;
-        match journal.load(principal, &key) {
-            Err(TransactionStoreError::NotFound) => {
-                journal
-                    .retain(
-                        &RetainedRequest::new(
-                            principal.clone(),
-                            key.clone(),
-                            self.canonical.clone(),
-                        )
-                        .map_err(|_| invalid())?,
-                    )
-                    .map_err(|_| invalid())?;
+        {
+            let _checked = journal.checked_read_scope().map_err(|_| invalid())?;
+            match journal.load(principal, &key) {
+                Ok(existing) => return self.compare_record(&existing, &key),
+                Err(TransactionStoreError::NotFound) => (),
+                Err(_) => return Err(invalid()),
             }
-            Ok(_) => (),
-            Err(_) => return Err(invalid()),
         }
-        journal.integrity_check().map_err(|_| invalid())?;
+        let record = RetainedRequest::new(principal.clone(), key.clone(), self.canonical.clone())
+            .map_err(|_| invalid())?;
+        journal.retain(&record).map_err(|_| invalid())?;
+        let _checked = journal.checked_read_scope().map_err(|_| invalid())?;
         let retained = journal.load(principal, &key).map_err(|_| invalid())?;
-        if retained.principal() != principal
-            || retained.request_id() != &key
+        self.compare_record(&retained, &key)
+    }
+
+    fn compare_record(
+        &self,
+        retained: &RetainedRequest,
+        key: &RequestId,
+    ) -> Result<Self, ManagedLifecycleError> {
+        if retained.principal() != &self.principal
+            || retained.request_id() != key
             || retained.canonical().len() > MAX_BYTES
         {
             return Err(invalid());

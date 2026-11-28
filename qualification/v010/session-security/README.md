@@ -523,3 +523,28 @@ so a call timeout can be distinguished from an unsupported-interface denial and
 localized without publishing addresses, native prompt text or authentication
 responses. The original per-call, aggregate and fixture deadlines and all
 acceptance assertions remain unchanged.
+## Disposable S21 display authority
+
+Build the separate `linura-authorityd` artifact with
+`--features s21-display-qualification` and embed the clean checkout's full SHA
+using `LINURA_S21_QUALIFICATION_SOURCE_SHA`. Use the pinned release build
+envelope and keep the feature's build target separate from product binaries.
+In the dedicated S21 guest, stage that executable as
+`/opt/linura-s21-authority/linura-authorityd`. Stage the following record as
+`/opt/linura-s21-authority/binding.txt` with both values replaced by the
+runner's verified source and artifact digests. Both files and their ancestry
+must be root owned and immutable to other users.
+
+```text
+LNS21QA:1
+source_sha=<exact 40-character SHA>
+authority_sha256=<exact executable SHA-256>
+```
+
+Use `provision-native-session.py --s21-display` after staging the source,
+compositor candidate and standard S17 binaries. Provisioning replaces the
+stopped service's binary with the verified S21 artifact, checks the installed
+bytes, and publishes an eligibility marker bound to the guest's current boot.
+The actual supervised process must then expose the private closed D-Bus
+interface. This is deployment readiness. Level A display results still
+require the real mutation and recovery cases and their independent postconditions.

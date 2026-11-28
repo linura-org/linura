@@ -1,0 +1,636 @@
+//! Actual Control/SQLite planning with explicitly simulated native facts.
+//! These cases are not compositor-effect or qualified performance evidence.
+use super::*;
+use linura_core::{DisplayKeptAdoptionMapping, DisplayProtectionInvocationId};
+use linura_observation::{
+    DISPLAY_KEPT_PROTECTION_CAPABILITY, DISPLAY_PROTECTION_GENERATION_CAPABILITY,
+    DISPLAY_RECOVERY_PROVIDER, DisplayKeptProtectionBasis, DisplayKeptProtectionFacts,
+    DisplayObservationFacts, DisplayProtectionGenerationFacts,
+};
+use linura_transaction::{TransactionState, TransactionStore};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+#[derive(Debug)]
+struct Sample {
+    template: ObservationEnvelope,
+    lease: Option<ObservationEnvelope>,
+    sequence: AtomicU64,
+    reads: Arc<AtomicUsize>,
+    fault: u8,
+    changed_epoch: Arc<AtomicBool>,
+}
+impl Observer for Sample {
+    fn observer_id(&self) -> ProviderId {
+        self.template.provider.clone()
+    }
+    fn observation_capabilities(&self) -> Vec<Capability> {
+        std::iter::once(&self.template)
+            .chain(self.lease.iter())
+            .map(|template| Capability {
+                id: template.capability.clone(),
+                provider: Some(self.observer_id()),
+                support: SupportLevel::Supported,
+                reason: None,
+            })
+            .collect()
+    }
+    fn supports_observation(&self, capability: &CapabilityId) -> bool {
+        capability == &self.template.capability
+            || self
+                .lease
+                .as_ref()
+                .is_some_and(|sample| &sample.capability == capability)
+    }
+    fn resources(&self) -> Result<Vec<ResourceId>, ProviderError> {
+        Ok(std::iter::once(&self.template)
+            .chain(self.lease.iter())
+            .map(|template| template.resource.clone())
+            .collect())
+    }
+    fn health(&self) -> ProviderHealth {
+        ProviderHealth {
+            provider: self.observer_id(),
+            availability: ProviderAvailability::Available,
+            reason: None,
+        }
+    }
+    fn observe_authoritative(
+        &self,
+        resource: &ResourceId,
+        capability: &CapabilityId,
+    ) -> Result<ObservationEnvelope, ProviderError> {
+        let template = if capability.as_str() == DISPLAY_KEPT_PROTECTION_CAPABILITY {
+            self.lease
+                .as_ref()
+                .unwrap_or_else(|| unreachable!("missing simulated lease"))
+        } else {
+            &self.template
+        };
+        assert_eq!(resource, &template.resource);
+        assert_eq!(capability, &template.capability);
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut sample = template.clone();
+        sample.sequence = sequence;
+        sample.observed_at_unix_ms = now_unix_ms();
+        sample.valid_for_ms = 2000;
+        match (self.fault, sample.provider.as_str()) {
+            (1, DISPLAY_RECOVERY_PROVIDER) if sequence >= 3 => {
+                sample.attributes.insert(
+                    "protection_invocation".into(),
+                    ObservedValue::Text("88888888-8888-4888-8888-888888888888".into()),
+                );
+            }
+            (2, DISPLAY_RECOVERY_PROVIDER) if sequence >= 3 => sample.sequence = 1,
+            (3, "logind") => {
+                sample
+                    .attributes
+                    .insert("active".into(), ObservedValue::Bool(false));
+            }
+            (4, "session-locker") => {
+                sample.attributes.insert(
+                    "display_topology".into(),
+                    ObservedValue::Text("display:foreign".into()),
+                );
+            }
+            (5, "hyprland") => sample.authority = ObservationAuthority::SyntheticTest,
+            (6, DISPLAY_RECOVERY_PROVIDER) => sample.observed_at_unix_ms -= 2000,
+            (7, DISPLAY_RECOVERY_PROVIDER) if sequence >= 3 => {
+                sample
+                    .attributes
+                    .insert("sampled_boot_ms".into(), ObservedValue::U64(1));
+            }
+            (8, DISPLAY_RECOVERY_PROVIDER) => {
+                return Err(ProviderError::Unavailable("simulated service loss".into()));
+            }
+            (9, "hyprland") if sequence >= 2 => {
+                sample
+                    .attributes
+                    .insert("output.0.x".into(), ObservedValue::I64(999));
+            }
+            _ => {}
+        }
+        if capability.as_str() == DISPLAY_KEPT_PROTECTION_CAPABILITY {
+            if self.changed_epoch.load(Ordering::Relaxed) {
+                sample
+                    .attributes
+                    .insert("security_epoch".into(), ObservedValue::U64(8));
+            }
+            match self.fault {
+                16 => {
+                    return Err(ProviderError::Unavailable(
+                        "simulated actual lease absent".into(),
+                    ));
+                }
+                17 => {
+                    let old = s17_managed_lock::lock_id();
+                    let changed = value(linura_core::SessionLockId::new(
+                        old.epoch().clone(),
+                        value(linura_core::SecurityOwnerInvocationId::new(
+                            "88888888-8888-4888-8888-888888888888",
+                        )),
+                        old.generation(),
+                    ));
+                    sample.attributes.insert(
+                        "lock".into(),
+                        ObservedValue::Text(value(changed.resource_id()).as_str().into()),
+                    );
+                }
+                18 => {
+                    sample
+                        .attributes
+                        .insert("sampled_boot_ms".into(), ObservedValue::U64(99));
+                }
+                19 => {
+                    sample
+                        .attributes
+                        .insert("sampled_boot_ms".into(), ObservedValue::U64(101));
+                }
+                10 => {
+                    sample.attributes.insert(
+                        "protection_invocation".into(),
+                        ObservedValue::Text("88888888-8888-4888-8888-888888888888".into()),
+                    );
+                }
+                11 => {
+                    sample.attributes.insert(
+                        "protection_basis".into(),
+                        ObservedValue::Text("ordinary".into()),
+                    );
+                }
+                12 => {
+                    sample
+                        .attributes
+                        .insert("source_guard".into(), ObservedValue::Text("f".repeat(64)));
+                }
+                13 => sample.authority = ObservationAuthority::SyntheticTest,
+                14 => sample.observed_at_unix_ms -= 2000,
+                15 => {
+                    sample.attributes.insert(
+                        "protection_basis".into(),
+                        ObservedValue::Text("startup-recovery".into()),
+                    );
+                }
+                _ => {}
+            }
+        }
+        Ok(sample)
+    }
+}
+
+#[derive(Debug)]
+struct AdoptionApproval {
+    // Denial, historical/unbound receipt, native drift during interaction,
+    // or a newly consumed proof for the exact canonical challenge.
+    fault: u8,
+    calls: AtomicUsize,
+    changed_epoch: Arc<AtomicBool>,
+}
+impl linura_control::KeptDisplayAdoptionAuthorizer for AdoptionApproval {
+    fn authorize_kept_adoption(
+        &self,
+        review: &linura_control::KeptDisplayAdoptionReview,
+    ) -> Result<TrustedHumanApproval, String> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let challenge = review.challenge();
+        assert_eq!(
+            challenge.approval_class(),
+            linura_control::ManagedApprovalClass::Administrator
+        );
+        match self.fault {
+            1 => return Err("simulated protected rejection".into()),
+            2 => {
+                return Ok(TrustedHumanApproval::from_privileged_local_boundary(
+                    challenge.principal().clone(),
+                ));
+            }
+            3 => self.changed_epoch.store(true, Ordering::Relaxed),
+            _ => (),
+        }
+        Ok(TrustedHumanApproval::from_authorized_challenge(
+            challenge.principal().clone(),
+            challenge,
+        ))
+    }
+}
+
+#[derive(Debug)]
+struct AdoptionPort<'a> {
+    machine: &'a Mutex<Machine>,
+    calls: usize,
+    dispatch: Option<String>,
+}
+impl linura_control::KeptDisplayAdoptionPort for AdoptionPort<'_> {
+    fn dispatch_kept_adoption(
+        &mut self,
+        request: linura_control::AuthorizedKeptDisplayAdoption,
+    ) -> Result<ExecutionOutcome, String> {
+        self.calls += 1;
+        let (authorized, material, expires) = request.into_executor_request();
+        assert_eq!(
+            authorized.effect(),
+            &value(linura_provider_sdk::display_kept_adoption_effect(&material))
+        );
+        assert!(now_unix_ms() < expires);
+        self.dispatch = Some(authorized.binding().dispatch_digest.to_hex());
+        let machine = self.machine.lock().unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(machine.checked_history_reads, 0);
+        assert!(machine.journal_keys.iter().any(|(_, key)| {
+            key.as_str()
+                .starts_with("request:v010:display-ordinary-successor-owner:")
+        }));
+        // A lost acknowledgement must leave a spent, indeterminate handoff.
+        Err("simulated lost native reply".into())
+    }
+}
+
+fn verify_adoption_dispatch(
+    mut control: ManagedLifecycleControl<SqliteTransactionStore>,
+    database: &Path,
+    machine: &Arc<Mutex<Machine>>,
+    input: &linura_control::KeptDisplayAdoptionRequest,
+    changed_epoch: &Arc<AtomicBool>,
+) {
+    let mut port = AdoptionPort {
+        machine,
+        calls: 0,
+        dispatch: None,
+    };
+    for fault in 1..=3 {
+        let approval = AdoptionApproval {
+            fault,
+            calls: AtomicUsize::new(0),
+            changed_epoch: Arc::clone(changed_epoch),
+        };
+        assert!(
+            control
+                .begin_kept_display_adoption(
+                    principal(),
+                    actor(true),
+                    input.clone(),
+                    &approval,
+                    &mut port
+                )
+                .is_err()
+        );
+        assert_eq!(approval.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(port.calls, 0);
+        assert!(
+            !machine
+                .lock()
+                .unwrap_or_else(|e| unreachable!("{e}"))
+                .journal_keys
+                .iter()
+                .any(|(_, key)| key
+                    .as_str()
+                    .starts_with("request:v010:display-ordinary-successor-owner:"))
+        );
+        changed_epoch.store(false, Ordering::Relaxed);
+    }
+    let approval = AdoptionApproval {
+        fault: 0,
+        calls: AtomicUsize::new(0),
+        changed_epoch: Arc::clone(changed_epoch),
+    };
+    let handoff = value(control.begin_kept_display_adoption(
+        principal(),
+        actor(true),
+        input.clone(),
+        &approval,
+        &mut port,
+    ));
+    assert_eq!(port.calls, 1);
+    assert_eq!(port.dispatch.as_ref(), Some(&handoff.dispatch_digest));
+    let (_, verifier) = authority_material();
+    let store = value(SqliteTransactionStore::open(
+        database,
+        verifier,
+        value(SqliteIntegrityKey::new(fixture_key(5))),
+    ));
+    assert_eq!(
+        value(store.snapshot(&handoff.transaction_id)).state,
+        TransactionState::Indeterminate
+    );
+    let mut rival = input.clone();
+    rival.operation_id = "competing-kept-adoption".into();
+    for replay in [input.clone(), rival] {
+        assert!(
+            control
+                .begin_kept_display_adoption(principal(), actor(true), replay, &approval, &mut port)
+                .is_err()
+        );
+    }
+    assert_eq!(port.calls, 1);
+    assert_eq!(approval.calls.load(Ordering::Relaxed), 1);
+    drop(control);
+    drop(store);
+    let restarted = open(database, machine, 0);
+    assert_eq!(
+        value(restarted.inspect_kept_display_adoption_handoff(&principal(), &handoff.request_id)),
+        handoff,
+    );
+    assert!(
+        restarted
+            .inspect_kept_display_adoption_handoff(
+                &value(AuthenticatedPrincipal::new("unix:uid:1001")),
+                &handoff.request_id
+            )
+            .is_err()
+    );
+    machine
+        .lock()
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .ordinary_retained_history_fault =
+        Some(("request:v010:display-kept-adoption-material:", true));
+    assert!(
+        restarted
+            .inspect_kept_display_adoption_handoff(&principal(), &handoff.request_id)
+            .is_err()
+    );
+    machine
+        .lock()
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .ordinary_retained_history_fault = None;
+}
+
+fn fork_retained_fixture(database: &Path) -> TestDatabase {
+    // This test owns every writer to these databases and calls this between
+    // operations on the same thread. Preserve any committed WAL pages and let
+    // SQLite rebuild its shared-memory index in the separate fixture.
+    let fork = TestDatabase::new();
+    for extension in ["sqlite3", "requests.sqlite3"] {
+        let source = database.with_extension(extension);
+        let target = fork.path().with_extension(extension);
+        value(std::fs::copy(source, target));
+        let source_wal = database.with_extension(format!("{extension}-wal"));
+        if source_wal.is_file() {
+            value(std::fs::copy(
+                source_wal,
+                fork.path().with_extension(format!("{extension}-wal")),
+            ));
+        }
+    }
+    fork
+}
+
+pub(super) fn verify(
+    database: &Path,
+    machine: &Arc<Mutex<Machine>>,
+    release: &RequestId,
+    adopted: &linura_control::OrdinaryDisplayCommittedAdoption,
+) {
+    let calls = {
+        let m = machine.lock().unwrap_or_else(|_| unreachable!());
+        (
+            m.applies,
+            m.decisions,
+            m.ordinary_release_calls,
+            m.ordinary_final_calls,
+        )
+    };
+    for root_only in [false, true] {
+        let (_, _, old_inventory, caps) = layouts();
+        let (mapping, baseline, capabilities) = if root_only {
+            let mapping = value(DisplayKeptAdoptionMapping::new(
+                old_inventory.clone(),
+                old_inventory.clone(),
+                old_inventory
+                    .outputs()
+                    .iter()
+                    .cloned()
+                    .zip(old_inventory.outputs().iter().cloned())
+                    .collect(),
+            ));
+            // Equal geometry still requires a new managed ownership lifetime.
+            (mapping, layouts().1, caps)
+        } else {
+            let (mapping, baseline, capabilities, _, _) = replacement_candidate_fixture();
+            (mapping, baseline, capabilities)
+        };
+        let inventory = mapping.current();
+        let mut display = s17_managed_lock::session_observation(1);
+        display.provider = value(ProviderId::new("hyprland"));
+        display.capability = value(CapabilityId::new("display.outputs.observe"));
+        display.resource = value(inventory.topology().resource_id());
+        let metadata = inventory
+            .outputs()
+            .iter()
+            .map(|output| {
+                (
+                    output.clone(),
+                    value(DisplayRecoveryMetadata::new(
+                        root_only,
+                        "a".repeat(64),
+                        "b".repeat(64),
+                    )),
+                )
+            })
+            .collect();
+        display.attributes = value(display_recovery_observation_attributes(
+            inventory,
+            &capabilities,
+            &baseline,
+            &inventory.outputs().iter().cloned().collect(),
+            &metadata,
+        ));
+        let generation = value(DisplayProtectionGenerationFacts::new(
+            inventory.topology().session().boot().clone(),
+            value(DisplayProtectionInvocationId::new(
+                "77777777-7777-4777-8777-777777777777",
+            )),
+            100,
+        ));
+        let mut protection = display.clone();
+        protection.provider = value(ProviderId::new(DISPLAY_RECOVERY_PROVIDER));
+        protection.capability = value(CapabilityId::new(DISPLAY_PROTECTION_GENERATION_CAPABILITY));
+        protection.resource = value(DisplayProtectionGenerationFacts::resource(
+            generation.boot(),
+        ));
+        protection.attributes = generation.attributes();
+        let mut coverage = s17_managed_lock::lock_observation(false, 1);
+        coverage.capability = value(CapabilityId::new(
+            linura_observation::DISPLAY_COVERAGE_CAPABILITY,
+        ));
+        coverage.attributes.extend([
+            (
+                "display_topology".into(),
+                ObservedValue::Text(display.resource.as_str().into()),
+            ),
+            (
+                "observed_outputs".into(),
+                ObservedValue::Text(
+                    inventory
+                        .outputs()
+                        .iter()
+                        .map(|o| format!("{}:{}", o.handle(), o.generation()))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ),
+            ),
+            ("covered_outputs".into(), ObservedValue::Text(String::new())),
+        ]);
+        let mut lease = display.clone();
+        let at = now_unix_ms();
+        lease.observed_at_unix_ms = at;
+        lease.valid_for_ms = 2000;
+        let current = value(DisplayObservationFacts::from_envelope(
+            &lease,
+            inventory.topology(),
+            at,
+        ));
+        let guard = value(linura_provider_sdk::display_baseline_guard(&current));
+        let leased = value(DisplayKeptProtectionFacts::new(
+            inventory.topology().clone(),
+            s17_managed_lock::lock_id(),
+            generation.invocation().clone(),
+            if root_only {
+                DisplayKeptProtectionBasis::ReplacementRecovery
+            } else {
+                DisplayKeptProtectionBasis::StartupRecovery
+            },
+            guard.to_hex(),
+            7,
+            100,
+        ));
+        lease.provider = value(ProviderId::new("session-locker"));
+        lease.capability = value(CapabilityId::new(DISPLAY_KEPT_PROTECTION_CAPABILITY));
+        lease.resource = value(DisplayKeptProtectionFacts::resource(inventory.topology()));
+        lease.attributes = leased.attributes();
+        let input = linura_control::KeptDisplayAdoptionRequest {
+            operation_id: "new-kept-lifetime".into(),
+            release_request: release.clone(),
+            mapping,
+            lock: s17_managed_lock::lock_id(),
+            reason: adopted.original_request().reason.clone(),
+        };
+        for fault in (0..=14).chain(root_only.then_some(15)).chain(16..=19) {
+            let reads = Arc::new(AtomicUsize::new(0));
+            let changed_epoch = Arc::new(AtomicBool::new(false));
+            let mut coordinator = ObservationCoordinator::new();
+            for template in [
+                display.clone(),
+                protection.clone(),
+                coverage.clone(),
+                s17_managed_lock::session_observation(1),
+            ] {
+                let current_lease =
+                    (template.provider.as_str() == "session-locker").then(|| lease.clone());
+                value(coordinator.register_observer(Box::new(Sample {
+                    template,
+                    lease: current_lease,
+                    sequence: AtomicU64::new(0),
+                    reads: Arc::clone(&reads),
+                    fault,
+                    changed_epoch: Arc::clone(&changed_epoch),
+                })));
+            }
+            // Replacement and same-invocation succession are mutually
+            // exclusive. Exercise them against alternate copies of the same
+            // authenticated predecessor, including the exact ownership slot.
+            let fork = (root_only && fault == 0 && adopted.kept_intent_material().is_some())
+                .then(|| fork_retained_fixture(database));
+            let fork_machine = Arc::new(Mutex::new(Machine::default()));
+            let (case_database, case_machine) = fork
+                .as_ref()
+                .map_or((database, machine), |fork| (fork.path(), &fork_machine));
+            let mut control = open_with_previews(
+                case_database,
+                case_machine,
+                0,
+                PlanPreviewControl::new(coordinator),
+            );
+            for (principal, actor) in [
+                (
+                    value(AuthenticatedPrincipal::new("unix:uid:1001")),
+                    actor(true),
+                ),
+                (principal(), actor(false)),
+            ] {
+                assert!(
+                    control
+                        .plan_kept_display_adoption(principal, actor, input.clone())
+                        .is_err()
+                );
+                assert_eq!(reads.load(Ordering::Relaxed), 0);
+            }
+            let result =
+                control.review_kept_display_adoption(principal(), actor(true), input.clone());
+            if adopted.kept_intent_material().is_none() {
+                assert!(
+                    result.is_err(),
+                    "Revert/expiry cannot enter kept-adoption planning"
+                );
+                assert_eq!(reads.load(Ordering::Relaxed), 0);
+                break;
+            }
+            if fault == 0 {
+                let review = value(result);
+                let plan = review.plan();
+                assert_eq!(plan.status.as_str(), "change-proposed");
+                assert!(!plan.execution_authorized());
+                assert_eq!(plan.changes.len(), 1);
+                assert_eq!(plan.changes[0].key, "adopt_kept");
+                assert!(plan.changes[0].desired.starts_with("LNKA-SHA256:1:"));
+                assert_eq!(
+                    plan.observation_capability.as_str(),
+                    "display.kept-adoption.observe"
+                );
+                assert!(plan.resource.as_str().starts_with("display:adopt-kept:"));
+                assert_eq!(plan.reason.intent_ids, input.reason.intent_ids);
+                assert_eq!(plan.reason.requirement_ids, input.reason.requirement_ids);
+                assert_eq!(plan.reason.capability_ids, input.reason.capability_ids);
+                let challenge = review.challenge();
+                assert_eq!(challenge.principal().as_str(), principal().as_str());
+                assert_eq!(challenge.plan_id(), &plan.id);
+                assert_eq!(challenge.request_id().as_str(), plan.id.as_str());
+                assert_eq!(challenge.resource(), &plan.resource);
+                assert_eq!(challenge.change_key(), "adopt_kept");
+                assert_eq!(
+                    challenge.approval_class(),
+                    linura_control::ManagedApprovalClass::Administrator
+                );
+                let effect = value(linura_provider_sdk::display_kept_adoption_effect(
+                    review.material(),
+                ));
+                assert_eq!(effect.resource, plan.resource);
+                assert_eq!(
+                    effect.canonical_payload,
+                    challenge.desired_value().as_bytes()
+                );
+                assert_eq!(challenge.desired_value(), plan.changes[0].desired);
+                // A new call proves the bounded context was retired; neither
+                // this plan nor the historical receipt establishes a grant.
+                assert!(
+                    control
+                        .plan_kept_display_adoption(principal(), actor(true), input.clone())
+                        .is_ok()
+                );
+                if root_only {
+                    verify_adoption_dispatch(
+                        control,
+                        case_database,
+                        case_machine,
+                        &input,
+                        &changed_epoch,
+                    );
+                }
+            } else {
+                assert!(
+                    result.is_err(),
+                    "kept-adoption fault {fault}, Root-only={root_only}"
+                );
+            }
+        }
+    }
+    let m = machine.lock().unwrap_or_else(|_| unreachable!());
+    assert_eq!(
+        (
+            m.applies,
+            m.decisions,
+            m.ordinary_release_calls,
+            m.ordinary_final_calls
+        ),
+        calls
+    );
+    assert_eq!(m.checked_history_reads, 0);
+}

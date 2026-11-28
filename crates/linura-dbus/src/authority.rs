@@ -122,7 +122,29 @@ pub struct Authority1SessionContext {
     pub actor: Actor,
 }
 
+#[cfg(feature = "s21-display-qualification")]
+mod qualification;
+#[cfg(feature = "s21-display-qualification")]
+pub use qualification::S21QualificationStep;
+
 pub trait Authority1Handler: Send + 'static {
+    /// Test-environment eligibility only. Product compositions never register
+    /// the separate private qualification interface.
+    #[cfg(feature = "s21-display-qualification")]
+    fn s21_qualification_ready(&self) -> bool {
+        false
+    }
+    #[cfg(feature = "s21-display-qualification")]
+    fn s21_qualification_step(
+        &mut self,
+        _context: Authority1SessionContext,
+        _step: S21QualificationStep,
+        _request: linura_core::RequestId,
+        _operation: String,
+    ) -> Result<String, String> {
+        Err("S21 qualification is unavailable in this authority composition".into())
+    }
+
     fn own_display_snapshot(
         &mut self,
         _context: Authority1SessionContext,
@@ -1019,6 +1041,7 @@ fn receipt_wire(receipt: ManagedMutationReceipt) -> AuthorityReceiptWire {
     )
 }
 
+#[cfg(test)]
 fn authority1_service(
     handler: impl Authority1Handler,
 ) -> ContractAnnotatedInterface<Authority1Service> {
@@ -1051,7 +1074,10 @@ pub fn serve_authority1(
             "Authority1 connection does not own its canonical name",
         ));
     }
-    let service = authority1_service(handler);
+    let authority = Authority1Service::new(handler);
+    #[cfg(feature = "s21-display-qualification")]
+    qualification::register(&connection, &authority)?;
+    let service = ContractAnnotatedInterface::new(authority, &AUTHORITY_CONTRACT_ANNOTATIONS);
     connection
         .object_server()
         .at(AUTHORITY_OBJECT_PATH, service)?;
@@ -1066,7 +1092,7 @@ mod tests {
     use zbus::object_server::Interface;
 
     #[derive(Debug)]
-    struct NeverCalled;
+    pub(super) struct NeverCalled;
 
     impl Authority1Handler for NeverCalled {
         fn own_native_sleep_gate_status(

@@ -348,19 +348,30 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             None,
         )?;
         self.append_display_record(&reserved, principal_id.clone(), None)?;
-        if Record::load(
-            self.display_journal()?,
-            &principal_id,
-            retained.digest(),
-            Phase::Reserved,
-        )?
-        .as_ref()
-            != Some(&reserved)
         {
-            return Err(invalid_original());
+            // Compare the readback, original terminal history and ownership
+            // claim in one checked snapshot. Drop it before the durable CAS.
+            let checked = self.checked_display_history()?;
+            if Record::load(
+                checked.journal,
+                &principal_id,
+                retained.digest(),
+                Phase::Reserved,
+            )?
+            .as_ref()
+                != Some(&reserved)
+            {
+                return Err(invalid_original());
+            }
+            self.require_ordinary_terminal_history_checked(
+                &checked,
+                &principal,
+                fresh.request(),
+                fresh.original_snapshot(),
+                fresh.eligibility(),
+            )?;
+            intent.require_claim(checked.journal, &principal_id, &request)?;
         }
-        self.require_ordinary_release_history(&principal, &fresh)?;
-        intent.require_claim(self.display_journal()?, &principal_id, &request)?;
         let permit = self.handoff_registered_managed(&principal, &mut prepared)?;
         let authorization = authorized_effect(effect, permit)?;
         let dispatch = authorization.binding().dispatch_digest.to_hex();
@@ -375,23 +386,31 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             None,
         )?;
         self.append_display_record(&dispatched, principal_id.clone(), Some(&reserved))?;
-        if Record::load(
-            self.display_journal()?,
-            &principal_id,
-            retained.digest(),
-            Phase::Dispatched,
-        )?
-        .as_ref()
-            != Some(&dispatched)
         {
-            return Err(invalid_original());
+            let checked = self.checked_display_history()?;
+            if Record::load(
+                checked.journal,
+                &principal_id,
+                retained.digest(),
+                Phase::Dispatched,
+            )?
+            .as_ref()
+                != Some(&dispatched)
+            {
+                return Err(invalid_original());
+            }
+            intent.require_claim(checked.journal, &principal_id, &request)?;
+            if OrdinaryReleaseIntent::load(checked.journal, &principal_id, &request)? != intent {
+                return Err(invalid_original());
+            }
+            self.require_ordinary_terminal_history_checked(
+                &checked,
+                &principal,
+                fresh.request(),
+                fresh.original_snapshot(),
+                fresh.eligibility(),
+            )?;
         }
-        intent.require_claim(self.display_journal()?, &principal_id, &request)?;
-        if OrdinaryReleaseIntent::load(self.display_journal()?, &principal_id, &request)? != intent
-        {
-            return Err(invalid_original());
-        }
-        self.require_ordinary_release_history(&principal, &fresh)?;
         prepared
             .display_checkpoint_observation()
             .require_current(now_ms()?)

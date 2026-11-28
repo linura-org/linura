@@ -510,6 +510,12 @@ class OperationSemanticsContractTests(unittest.TestCase):
                 "release_ordinary",
                 "display:ordinary-release:",
             ),
+            (
+                "kept-adoption",
+                "display.kept-adoption.observe",
+                "adopt_kept",
+                "display:adopt-kept:",
+            ),
         ):
             for field, replacement in (
                 (

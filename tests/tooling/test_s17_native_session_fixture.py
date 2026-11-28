@@ -40,6 +40,59 @@ same_uid_runner = load("run-same-uid-probes")
 
 
 class S17NativeSessionFixtureTests(unittest.TestCase):
+    def test_s21_authority_installer_requires_exact_artifact_and_boot(self):
+        source = "a" * 40
+        boot = "11112222-1234-4567-89ab-0123456789ab"
+        binary = b"qualification component fixture"
+        digest = hashlib.sha256(binary).hexdigest()
+        manifest = f"LNS21QA:1\nsource_sha={source}\nauthority_sha256={digest}\n"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inputs = root / "candidate"
+            inputs.mkdir()
+            (inputs / "linura-authorityd").write_bytes(binary)
+            record = inputs / "binding.txt"
+            authority = root / "linura-authorityd"
+            authority.write_bytes(b"default authority fixture")
+            boot_file = root / "boot_id"
+            boot_file.write_text(boot + "\n", encoding="ascii")
+            marker = root / "s21-display-qualification"
+            with (
+                patch.object(provision, "require_disposable_guest"),
+                patch.object(provision, "require_root_file"),
+                patch.object(provision, "S21_AUTHORITY_INPUTS", inputs),
+                patch.object(provision, "AUTHORITY", authority),
+                patch.object(provision, "BOOT_ID", boot_file),
+                patch.object(provision, "S21_AUTHORITY_MARKER", marker),
+                patch.object(
+                    provision, "command", return_value="MainPID=17\nActiveState=active"
+                ) as systemd,
+            ):
+                for bad in (
+                    manifest.replace(source, "b" * 40),
+                    manifest.replace(digest, "c" * 64),
+                    manifest + "other=true\n",
+                    manifest,
+                ):
+                    record.write_text(bad, encoding="ascii")
+                    with self.assertRaises(RuntimeError):
+                        provision.install_s21_authority(display_build, source)
+                    self.assertFalse(marker.exists())
+                    self.assertEqual(
+                        authority.read_bytes(), b"default authority fixture"
+                    )
+                systemd.return_value = "MainPID=0\nActiveState=inactive"
+                provision.install_s21_authority(display_build, source)
+                self.assertEqual(authority.read_bytes(), binary)
+                self.assertEqual(stat.S_IMODE(authority.stat().st_mode), 0o755)
+                self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o644)
+                self.assertEqual(
+                    marker.read_text(encoding="ascii"),
+                    f"LNS21Q:1\nsource_sha={source}\nboot_id={boot}\nauthority_sha256={digest}\n",
+                )
+                with self.assertRaisesRegex(RuntimeError, "must be fresh"):
+                    provision.install_s21_authority(display_build, source)
+
     def test_compositor_secure_entry_requires_kernel_flag_and_complete_credential_drop(
         self,
     ):

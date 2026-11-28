@@ -68,6 +68,8 @@ on:
       - "tools/check_v010_shell_runtime_qualification.py"
       - "tools/verify_tray_keyboard.py"
       - "tests/tooling/test_native_keyboard.py"
+      - "tests/tooling/test_s21_display_console.py"
+      - "tests/tooling/test_s21_drm_connectors.py"
       - "tools/workstation_acceptance.py"
       - "tools/development_workspace.py"
       - "tools/development_storage.py"
@@ -141,6 +143,7 @@ on:
       - "packaging/arch/**"
       - "packaging/dbus-1/system.d/org.linura.SecurityOwner1.conf"
       - "interfaces/dbus/org.linura.DisplayProtection1.xml"
+      - "interfaces/dbus/org.linura.S21Qualification1.xml"
       - "packaging/dbus-1/system.d/org.linura.DisplayProtection1.conf"
       - "packaging/systemd/system/linura-display-protection.service"
       - "packaging/systemd/system/linura-executor-session.service"
@@ -339,6 +342,7 @@ jobs:
             tests.tooling.test_v010_workstation_qualification \
             tests.tooling.test_native_keyboard \
             tests.tooling.test_v010_shell_runtime_qualification \
+            tests.tooling.test_s21_drm_connectors \
             tests.tooling.test_workstation_acceptance \
             tests.tooling.test_workstation_q11_runner
 

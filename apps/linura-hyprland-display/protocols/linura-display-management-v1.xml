@@ -33,6 +33,40 @@
       <arg name="guard_pid" type="uint"/>
       <arg name="compositor_instance" type="string"/>
     </request>
+    <request name="admit_replacement_protection">
+      <description summary="retain separate protection after Root loss">
+        Freshly attested protected owner only. The actual new supervised Root
+        must independently admit this live compositor and transfer a protective
+        socket. The old startup fence stays permanently lost. No ordinary scene,
+        output write, review, approval, restoration or retirement follows from
+        this transfer. A supplied invocation is comparison only.
+      </description>
+      <arg name="lease" type="fd"/>
+      <arg name="guard_pid" type="uint"/>
+      <arg name="root_invocation" type="string"/>
+      <arg name="compositor_instance" type="string"/>
+    </request>
+    <request name="get_replacement_protection">
+      <arg name="status" type="new_id" interface="linura_display_replacement_protection_v1"/>
+    </request>
+  </interface>
+  <interface name="linura_display_replacement_protection_v1" version="1">
+    <description summary="fresh read-only replacement protection comparison">
+      One state or unavailable event. Phase zero is absent, one is protective
+      only, three is lost/spent. This is not admission, physical layout evidence,
+      human review, prepared authority or permission to retire an old reference.
+      The original native clocks bound the sample independently of its reader.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <event name="state">
+      <arg name="root_invocation" type="string"/>
+      <arg name="phase" type="uint"/>
+      <arg name="sampled_unix_hi" type="uint"/>
+      <arg name="sampled_unix_lo" type="uint"/>
+      <arg name="sampled_boot_hi" type="uint"/>
+      <arg name="sampled_boot_lo" type="uint"/>
+    </event>
+    <event name="unavailable"/>
   </interface>
   <interface name="linura_display_snapshot_v1" version="1">
     <description summary="one immutable, bounded native sample">

@@ -20,6 +20,7 @@ mod authority_clock;
 mod display_checkpoint;
 mod display_finalization_intent;
 mod display_finalization_plan;
+mod display_kept_adoption_plan;
 mod display_native_release_reservation;
 mod display_native_release_spend;
 mod display_ordinary_release_intent;
@@ -87,7 +88,7 @@ pub use durable_authority::{
 };
 pub use managed_lifecycle::{
     AuthorizedDisplayApplication, AuthorizedDisplayContinuation, AuthorizedEffect,
-    AuthorizedEffectExecutor, AuthorizedOrdinaryDisplayCompletion,
+    AuthorizedEffectExecutor, AuthorizedKeptDisplayAdoption, AuthorizedOrdinaryDisplayCompletion,
     AuthorizedOrdinaryDisplayCurrentCommit, AuthorizedOrdinaryDisplayFinalRetirement,
     AuthorizedOrdinaryDisplayNativePowerRetirement, AuthorizedOrdinaryDisplayRelease,
     AuthorizedOrdinaryDisplayRootPowerRetirement, AuthorizedOriginalDisplayCompletion,
@@ -99,8 +100,10 @@ pub use managed_lifecycle::{
     DisplayAttemptQuery, DisplayContinuationAction, DisplayDecisionAuthorizer,
     DisplayDecisionChallenge, DisplaySuccessorPredecessor, DisplayTransactionPort,
     DisplayVerificationTarget, IndependentDisplayVerifier, IndependentManagedVerifier,
-    MANAGED_SYSTEMD_CAPABILITY, MANAGED_SYSTEMD_INTENT_ORIGIN, MANAGED_SYSTEMD_OPERATION,
-    MANAGED_SYSTEMD_PROVIDER, MANAGED_SYSTEMD_REGISTERED_OPERATION_ID, MANAGED_SYSTEMD_UNIT_PREFIX,
+    KeptDisplayAdoptionAuthorizer, KeptDisplayAdoptionHandoff, KeptDisplayAdoptionPort,
+    KeptDisplayAdoptionRequest, KeptDisplayAdoptionReview, MANAGED_SYSTEMD_CAPABILITY,
+    MANAGED_SYSTEMD_INTENT_ORIGIN, MANAGED_SYSTEMD_OPERATION, MANAGED_SYSTEMD_PROVIDER,
+    MANAGED_SYSTEMD_REGISTERED_OPERATION_ID, MANAGED_SYSTEMD_UNIT_PREFIX,
     ManagedApprovalAuthorizer, ManagedApprovalChallenge, ManagedApprovalClass,
     ManagedLifecycleControl, ManagedLifecycleError, ManagedMutationReceipt,
     OrdinaryDisplayCommittedAdoption, OrdinaryDisplayCompletionPort,

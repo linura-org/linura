@@ -185,6 +185,15 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         request_id: &RequestId,
     ) -> Result<RetainedOrdinaryDisplayKeptIntent, ManagedLifecycleError> {
         let checked = self.checked_display_history()?;
+        self.retained_ordinary_display_kept_intent_checked(&checked, &principal, request_id)
+    }
+
+    pub(in crate::managed_lifecycle::display) fn retained_ordinary_display_kept_intent_checked(
+        &self,
+        checked: &CheckedDisplayHistoryRead<'_>,
+        principal: &AuthenticatedPrincipal,
+        request_id: &RequestId,
+    ) -> Result<RetainedOrdinaryDisplayKeptIntent, ManagedLifecycleError> {
         let pid = PrincipalId::new(principal.as_str()).map_err(|_| invalid_original())?;
         let row = self
             .display_journal()?
@@ -216,16 +225,15 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         {
             return Err(invalid_original());
         }
-        let original =
-            checked.original_request(&principal, &ordinary.lineage().original_request)?;
+        let original = checked.original_request(principal, &ordinary.lineage().original_request)?;
         let history =
-            self.ordinary_release_history_checked(&checked, &principal, &original.request_id)?;
+            self.ordinary_release_history_checked(checked, principal, &original.request_id)?;
         let original_material = self
             .authority
-            .display_committed_material(&principal, &original)?;
+            .display_committed_material(principal, &original)?;
         let release_material = self
             .authority
-            .display_committed_material(&principal, &release)?;
+            .display_committed_material(principal, &release)?;
         let l = ordinary.lineage();
         if original != history.request
             || original_material.snapshot != history.snapshot
@@ -271,8 +279,8 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             return Err(invalid_original());
         }
         let semantics = self.ordinary_adopted_semantics_checked(
-            &checked,
-            &principal,
+            checked,
+            principal,
             &release,
             original_intent.desired(),
         )?;
@@ -291,7 +299,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         let adopted = load(Kind::Adopted)?;
         let state = load(Kind::AdoptedState)?;
         let snapshot = &release_material.snapshot;
-        let receipt = self.ordinary_release_receipt(&principal, &release)?;
+        let receipt = self.ordinary_release_receipt(principal, &release)?;
         let now = now_ms()?;
         // These times are historical ordering constraints. Expired evidence is
         // not renewed or returned as a current observation by this API.

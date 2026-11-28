@@ -7,6 +7,7 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <utility>
 #include <sys/types.h>
 
 struct wl_display;
@@ -26,6 +27,9 @@ struct NativeStartupPort final
     // Takes ownership only on success; all callers are independently admitted
     // protected-owner processes, never ordinary Wayland clients.
     std::function<bool(int, bool, std::uint32_t)> admit;
+    // Separate protective purpose; its phase cannot admit an old operation.
+    std::function<std::pair<unsigned, std::string>()> replacement;
+    std::function<bool(int, std::uint32_t, const std::string &)> admitReplacement;
 };
 
 struct NativeOriginalRestorationPort final

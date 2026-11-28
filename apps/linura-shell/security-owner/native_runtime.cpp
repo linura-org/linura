@@ -1,6 +1,7 @@
 #include "native_runtime.h"
 #include "native_display_restoration.h"
 #include "native_display_startup.h"
+#include "native_replacement_protection.h"
 #include "authentication_agent.h"
 #include "native_deadline.h"
 #include "native_endpoint.h"
@@ -26,10 +27,14 @@
 #include <QThread>
 #include <QTimer>
 #include <QUuid>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QScopedValueRollback>
 #include <wayland-client.h>
 #include <chrono>
 #include <cstddef>
 #include <utility>
+#include <limits>
 #include <sys/prctl.h>
 #include <unistd.h>
 
@@ -68,6 +73,10 @@ class NativeRuntime::Impl final
     bool displayRecoveryNotice = false;
     std::optional<NativePeerIdentity> approvalPeer;
     std::optional<NativeApprovalScope> approvalScope;
+    // Comparison captured only by an actual original startup lease transfer.
+    // It is never reloaded from retained history or rebuilt after reconnect.
+    std::optional<NativePeerIdentity> startupDisplayRoot;
+    NativeReplacementProtectionAttempts replacementProtectionAttempts;
     quint64 approvalInputGeneration = 0;
     quint64 approvalProofGeneration = 0;
     NativeTransitionFence transitionFence;
@@ -185,6 +194,42 @@ class NativeRuntime::Impl final
                 backend->secureCoverage() || backend->lockConfirmationVisible() ||
                 (display && display->fenced() && backend->protectedInputFocused())));
     }
+    void maintainReplacementProtection()
+    {
+        correctThread();
+        // Internal transport bootstrap only. Never run inside an approval,
+        // pending dispatch, unlock or power transition, and never invoke it
+        // from an observation endpoint. It neither changes a layout nor
+        // acquires current/ordinary presentation ownership.
+        if (!initialized || inCall || !backend || !peers || !binding || !protocol ||
+            approvalScope || approvalPeer || unlockRequestPending || unlockRequestLock ||
+            transitionRequest || transitionFence.active() || sleepFence.active() ||
+            displayRetiring || (display && display->fenced()) || !authentication ||
+            authentication->authenticationPending() || authentication->confirmationPending() ||
+            backend->lockConfirmationVisible() ||
+            backend->requestedSecure() != backend->secureCoverage() ||
+            !backend->displayStartupRequired())
+            return;
+        const auto lockPhase = protocol->inspect();
+        if (lockPhase != LockMechanism::State::Ready && lockPhase != LockMechanism::State::Secure)
+            return;
+        QScopedValueRollback<bool> callGuard(inCall, true);
+        NativeDeadline deadline(std::chrono::milliseconds(2000),
+                                NativeDeadline::Stage::DisplayDispatch);
+        const auto native = backend->displayStartupSample();
+        if (!native || !native->fenced || native->startupPhase != 3)
+            return;
+        const auto replacement = backend->replacementDisplayProtection();
+        if (!replacement || replacement->phase == 1 || !currentSession())
+            return;
+        // Reserve even on refusal/uncertainty; no automatic retry or capacity
+        // eviction. Admission binds reservation/contact to one freshly attested
+        // Root and independently revalidates after receipt and native transfer.
+        // The compositor keeps the original startup phase lost on every path.
+        (void)admitNativeReplacementDisplayProtection(
+            *peers, *binding, *backend, replacementProtectionAttempts,
+            startupDisplayRoot ? &*startupDisplayRoot : nullptr);
+    }
 };
 
 NativeRuntime::NativeRuntime() : impl_(std::make_unique<Impl>(*this)) {}
@@ -300,7 +345,9 @@ bool NativeRuntime::initialize(NativeStartup startup)
             }) ||
         !impl_->backend->initialize())
         return runtimeUnavailable("linura-security-owner: runtime/protected-input\n");
-    switch (admitNativeDisplayStartup(*impl_->peers, *impl_->binding, *impl_->backend)) {
+    NativePeerIdentity admittedDisplayRoot;
+    switch (admitNativeDisplayStartup(*impl_->peers, *impl_->binding, *impl_->backend,
+                                      &admittedDisplayRoot)) {
     case NativeDisplayStartupAdmission::Ready:
         break;
     case NativeDisplayStartupAdmission::NativeSample:
@@ -324,6 +371,8 @@ bool NativeRuntime::initialize(NativeStartup startup)
     default:
         return runtimeUnavailable("linura-security-owner: startup/unknown\n");
     }
+    if (!admittedDisplayRoot.serviceInvocation.isEmpty())
+        impl_->startupDisplayRoot = admittedDisplayRoot;
     impl_->protocol = std::make_unique<NativeLockProtocol>(*impl_->backend, impl_->binding->lock);
     if (!impl_->protocol->bound())
         return runtimeUnavailable("linura-security-owner: runtime/protocol-identity\n");
@@ -410,6 +459,7 @@ bool NativeRuntime::initialize(NativeStartup startup)
             failClosed();
         if (impl_->display)
             impl_->display->revalidateOrigin();
+        impl_->maintainReplacementProtection();
         if (impl_->sleepFence.active())
             recoverNativeSleepEntry();
         impl_->publishAssistiveMetadata();
@@ -1010,6 +1060,100 @@ std::optional<NativeObservedLockState> NativeRuntime::observe(const QDBusMessage
 std::optional<NativeDisplaySample> NativeRuntime::observeDisplay(const QDBusMessage &received)
 {
     return displaySample(received, NativePeerPurpose::ControlApproval);
+}
+
+std::optional<QString> NativeRuntime::observeKeptDisplayProtection(const QDBusMessage &received)
+{
+    NativeDeadline deadline(std::chrono::milliseconds(2000),
+                            NativeDeadline::Stage::DisplayDispatch);
+    const auto clock = NativeDisplayClock::sample();
+    const auto caller = impl_->caller(received, NativePeerPurpose::ControlApproval);
+    if (!clock || !caller || !impl_->binding)
+        return std::nullopt;
+    const auto root = impl_->peers->namedPeer(NativePeerPurpose::DisplayProtection);
+    if (!root || root->serviceInvocation.size() != 32)
+        return std::nullopt;
+    const auto bytes = QByteArray::fromHex(root->serviceInvocation.toLatin1());
+    if (bytes.size() != 16 || QString::fromLatin1(bytes.toHex()) != root->serviceInvocation)
+        return std::nullopt;
+    const auto uuid = QUuid::fromRfc4122(bytes);
+    if (uuid.isNull())
+        return std::nullopt;
+    const auto invocation = uuid.toString(QUuid::WithoutBraces);
+    const auto native = impl_->backend->displayStartupSample();
+    if (!native || !native->fenced || native->securityEpoch == 0 ||
+        native->securityEpoch == std::numeric_limits<quint64>::max() ||
+        native->sampledUnixMs < clock->unixMs || native->sampledBootMs < clock->bootMs ||
+        native->compositor != impl_->backend->displayInvocation())
+        return std::nullopt;
+    QString basis;
+    if (native->startupPhase == 2 && impl_->startupDisplayRoot &&
+        *impl_->startupDisplayRoot == *root) {
+        basis = QStringLiteral("startup-recovery");
+    } else if (native->startupPhase == 3) {
+        const auto replacement = impl_->backend->replacementDisplayProtection();
+        if (!replacement || replacement->phase != 1 || replacement->rootInvocation != invocation ||
+            replacement->sampledUnixMs < clock->unixMs ||
+            replacement->sampledBootMs < clock->bootMs)
+            return std::nullopt;
+        basis = QStringLiteral("replacement-recovery");
+    } else {
+        return std::nullopt; // Ordinary/current/lost admission is not protective proof.
+    }
+    const auto independent = impl_->backend->observeDisplayTopology();
+    const auto current = impl_->backend->displayStartupSample();
+    if (!independent || !current || !current->fenced ||
+        current->startupPhase != native->startupPhase ||
+        current->securityEpoch != native->securityEpoch ||
+        current->compositor != native->compositor ||
+        current->sampledUnixMs < native->sampledUnixMs ||
+        current->sampledBootMs < native->sampledBootMs ||
+        current->topology.generation != native->topology.generation || !impl_->currentSession() ||
+        !impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, *caller) ||
+        !impl_->peers->stillCurrent(NativePeerPurpose::DisplayProtection, *root))
+        return std::nullopt;
+    const auto &lock = identity();
+    auto layout = native->current;
+    layout.topology = QStringLiteral("display:topology:%1:%2:%3:%4:%5:%6:%7")
+                          .arg(lock.boot)
+                          .arg(lock.uid)
+                          .arg(lock.session)
+                          .arg(lock.createdMonotonicUs)
+                          .arg(impl_->binding->seat)
+                          .arg(native->compositor)
+                          .arg(native->topology.generation);
+    const auto guard = native->topology.baselineGuard(layout.encode());
+    if (!guard || independent->baselineGuard(layout.encode()) != guard ||
+        current->topology.baselineGuard(layout.encode()) != guard ||
+        !layout.matchesGeometry(*independent) || !layout.matchesGeometry(current->topology))
+        return std::nullopt;
+    if (basis == QLatin1String("replacement-recovery")) {
+        const auto finalProtection = impl_->backend->replacementDisplayProtection();
+        if (!finalProtection || finalProtection->phase != 1 ||
+            finalProtection->rootInvocation != invocation ||
+            finalProtection->sampledUnixMs < current->sampledUnixMs ||
+            finalProtection->sampledBootMs < current->sampledBootMs)
+            return std::nullopt;
+    }
+    const auto completed = NativeDisplayClock::sample();
+    if (!completed || completed->unixMs < clock->unixMs || completed->bootMs < clock->bootMs ||
+        completed->unixMs - clock->unixMs >= 2000 || completed->bootMs - clock->bootMs >= 2000)
+        return std::nullopt;
+    // The first producer clocks bound this entire read; serializing a reply
+    // does not renew them. No admission, review, effect or retry occurs here.
+    const QJsonObject facts{
+        {QStringLiteral("schema"), 1},
+        {QStringLiteral("topology"), layout.topology},
+        {QStringLiteral("lock"), lock.resource},
+        {QStringLiteral("root_invocation"), invocation},
+        {QStringLiteral("basis"), basis},
+        {QStringLiteral("source_guard"), *guard},
+        {QStringLiteral("security_epoch"), QString::number(native->securityEpoch)},
+        {QStringLiteral("sampled_unix_ms"), QString::number(clock->unixMs)},
+        {QStringLiteral("sampled_boot_ms"), QString::number(clock->bootMs)},
+    };
+    const auto encoded = QJsonDocument(facts).toJson(QJsonDocument::Compact);
+    return encoded.size() <= 2048 ? std::optional{QString::fromUtf8(encoded)} : std::nullopt;
 }
 
 std::optional<NativeDisplaySample>

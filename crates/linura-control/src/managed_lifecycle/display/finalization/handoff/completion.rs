@@ -195,6 +195,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         preparation.retain_once(self.request_journal.as_deref_mut().ok_or_else(invalid)?)?;
         {
             let checked = self.checked_display_history()?;
+            preparation.require_readback(checked.journal)?;
             if self.terminal_context_from_checked(&principal, terminal_request, &checked)?
                 != *terminal
                 || self.native_handoff_anchors(&principal_id, terminal)? != *anchors
@@ -203,10 +204,6 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             }
         }
         self.revalidate_completion_review(&principal, terminal, &review)?;
-        // Policy and durable readbacks consume the original budget too. Check
-        // AFTER them, immediately before the sole adapter call, including a
-        // backward wall-clock transition since preparation.
-        preparation.require_current(now_ms()?)?;
         let intent = preparation.digest();
         // Move the ORIGINAL live review forward before dispatch. An absent
         // acknowledgement cannot reconstruct authority or repeat completion;
@@ -218,6 +215,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         self.check_display_review_capacity(review.retained_bytes)?;
         self.display_reviews
             .insert(terminal.snapshot.transaction_id.clone(), review);
+        // Policy and durable readbacks consume the original budget too. Check
+        // immediately before the sole adapter call, including a backward
+        // wall-clock transition since preparation.
+        preparation.require_current(now_ms()?)?;
         port.dispatch_completion(AuthorizedOriginalDisplayCompletion {
             material: terminal.intent.material().into(),
             terminal: terminal.snapshot.clone(),
@@ -235,7 +236,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         })?;
         {
             let checked = self.checked_display_history()?;
-            preparation.require_readback(self.display_journal()?)?;
+            preparation.require_readback(checked.journal)?;
             if self.terminal_context_from_checked(&principal, terminal_request, &checked)?
                 != *terminal
                 || self.native_handoff_anchors(&principal_id, terminal)? != *anchors

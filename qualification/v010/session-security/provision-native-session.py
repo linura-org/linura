@@ -9,9 +9,11 @@ The existing shell-runtime cases keep their own fixture and must still pass.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -19,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import BinaryIO
 
 
 SOURCE_ROOT = Path("/opt/linura-source")
@@ -27,6 +30,11 @@ CANDIDATE_ROOT = Path("/opt/linura-s21-candidate")
 SOURCE_SHA_FILE = Path("/etc/linura-qualification/s21-source-sha")
 OWNER_BUILD_HEADER = Path("/etc/linura-qualification/s21-owner-build.h")
 COMPOSITOR = Path("/usr/bin/Hyprland")
+AUTHORITY = Path("/usr/lib/linura/linura-authorityd")
+S21_AUTHORITY_INPUTS = Path("/opt/linura-s21-authority")
+S21_AUTHORITY_MARKER = Path("/etc/linura-qualification/s21-display-qualification")
+S21_AUTHORITY_MAX_BYTES = 512 * 1024 * 1024
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 
 
 def command(*args: str) -> str:
@@ -227,9 +235,92 @@ def inspect_display_candidate(compositor_pid: int) -> dict:
     }
 
 
-def provision() -> None:
+def install_s21_authority(candidate, source_sha: str) -> None:
+    """Use an explicitly staged qualification executable on this guest boot."""
     require_disposable_guest()
-    display_candidate()
+    from tools.arch_qualification_package_inputs import publish_fresh
+
+    image = S21_AUTHORITY_INPUTS / "linura-authorityd"
+    binding = S21_AUTHORITY_INPUTS / "binding.txt"
+    for path in (image, binding, AUTHORITY):
+        require_root_file(path)
+    manifest = candidate.read_bounded(binding, 256).decode("ascii")
+    match = re.fullmatch(
+        r"LNS21QA:1\nsource_sha=([0-9a-f]{40})\nauthority_sha256=([0-9a-f]{64})\n",
+        manifest,
+    )
+    if (
+        match is None
+        or match[1] != source_sha
+        or int(match[1], 16) == 0
+        or int(match[2], 16) == 0
+    ):
+        raise RuntimeError("S21 authority artifact is bound to another source")
+    if S21_AUTHORITY_MARKER.exists() or S21_AUTHORITY_MARKER.is_symlink():
+        raise RuntimeError("S21 authority marker must be fresh")
+    # The kernel's procfs boot file has no regular file size.
+    with BOOT_ID.open("rb") as native:
+        boot = native.read(65)
+    if (
+        re.fullmatch(
+            rb"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\n",
+            boot,
+        )
+        is None
+        or boot == b"00000000-0000-0000-0000-000000000000\n"
+    ):
+        raise RuntimeError("S21 authority installation requires a native boot identity")
+    with tempfile.TemporaryDirectory(
+        prefix=".linura-s21-authority-", dir=AUTHORITY.parent
+    ) as directory:
+        staged = Path(directory) / AUTHORITY.name
+        digest, size = candidate.artifacts._bind_file(
+            image, staged, max_size=S21_AUTHORITY_MAX_BYTES
+        )
+        if digest != match[2] or size == 0:
+            raise RuntimeError("S21 authority executable digest differs")
+        with staged.open("rb") as output:
+            os.fchmod(output.fileno(), 0o755)
+            os.fsync(output.fileno())
+        state = command(
+            "/usr/bin/systemctl",
+            "show",
+            "--property=ActiveState,MainPID",
+            "linura-authorityd.service",
+        ).splitlines()
+        if sorted(state) != ["ActiveState=inactive", "MainPID=0"]:
+            raise RuntimeError("S21 authority installation requires a stopped service")
+        os.replace(staged, AUTHORITY)
+        directory_fd = os.open(
+            AUTHORITY.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        )
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    require_root_file(AUTHORITY)
+    if candidate.artifacts._bind_file(AUTHORITY, max_size=S21_AUTHORITY_MAX_BYTES) != (
+        digest,
+        size,
+    ):
+        raise RuntimeError("S21 authority installation readback differs")
+    marker = (
+        f"LNS21Q:1\nsource_sha={source_sha}\nboot_id={boot.decode('ascii')}"
+        f"authority_sha256={digest}\n"
+    ).encode("ascii")
+
+    def write_marker(output: BinaryIO) -> None:
+        output.write(marker)
+        os.fchmod(output.fileno(), 0o644)
+
+    publish_fresh(
+        S21_AUTHORITY_MARKER, 512, hashlib.sha256(marker).hexdigest(), write_marker
+    )
+
+
+def provision(*, s21_display: bool = False) -> None:
+    require_disposable_guest()
+    candidate, candidate_metadata = display_candidate()
     # Reuse the actual image asset graph instead of a looser qualification-only
     # runtime. Build outputs are installed afresh; never cached as substrate.
     image = load_image_module()
@@ -377,15 +468,46 @@ def provision() -> None:
         stdout=subprocess.DEVNULL,
     )
     subprocess.run(["systemctl", "restart", "polkit.service"], check=True, timeout=15)
+    if s21_display:
+        install_s21_authority(candidate, candidate_metadata["source_sha"])
     subprocess.run(
         ["systemctl", "start", "linura-authorityd.service"], check=True, timeout=30
     )
+    if s21_display:
+        # The actual supervised process must expose the closed guest interface
+        # after checking its own executing image and boot. Introspection is a
+        # readiness assertion and cannot establish a display effect.
+        description = command(
+            "/usr/bin/busctl",
+            "--system",
+            "--no-pager",
+            "--no-legend",
+            "--timeout=2s",
+            "introspect",
+            "org.linura.Authority1",
+            "/org/linura/S21Qualification1",
+            "org.linura.S21Qualification1",
+        )
+        methods = [
+            row.split()[:4]
+            for row in description.splitlines()
+            if row.split()[1:2] == ["method"]
+        ]
+        if methods != [[".Step", "method", "sss", "ss"]]:
+            raise RuntimeError(
+                "the deployed S21 qualification authority is unavailable"
+            )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()  # No caller-selected user, source path or command.
-    provision()
+    parser.add_argument(
+        "--s21-display",
+        action="store_true",
+        help="use the staged exact-source S21 authority in this disposable guest",
+    )
+    arguments = parser.parse_args()
+    provision(s21_display=arguments.s21_display)
 
 
 if __name__ == "__main__":
