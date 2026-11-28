@@ -811,8 +811,6 @@ REVIEWED_STEP_CONDITIONS = {
         "Stop disposable guest": "${{ always() && steps.toolchain_data.outcome == 'success' }}",
         "Collect QEMU diagnostics": "${{ always() && steps.toolchain_data.outcome == 'success' }}",
         "Upload unqualified v0.10 shell diagnostics": "${{ failure() && steps.toolchain_data.outcome == 'success' }}",
-        "Run the S21 kernel connector case in a separate KVM guest": "${{ inputs.s21_kernel_hotplug }}",
-        "Retain independent S21 kernel connector observations": "${{ inputs.s21_kernel_hotplug }}",
     },
     ("v010-reusable", "display-build"): {
         "Upload S21 compositor build diagnostics": "${{ always() && steps.toolchain_data.outcome == 'success' }}",
@@ -3642,6 +3640,30 @@ def check(root: Path = ROOT) -> list[str]:
         )
     display_build = section(reusable_jobs, "display-build", 2) or ""
     native_runtime = section(reusable_jobs, "runtime", 2) or ""
+    kernel_hotplug = section(reusable_jobs, "kernel-hotplug", 2) or ""
+    require(
+        re.findall(r"(?m)^    if: (.+)$", kernel_hotplug)
+        == [
+            "${{ github.event_name == 'workflow_dispatch' && inputs.s21_kernel_hotplug }}"
+        ]
+        and re.findall(r"(?m)^    needs: (.+)$", kernel_hotplug) == ["substrate"]
+        and specialized_exact_source_checkout(
+            kernel_hotplug, 4, "ref: ${{ inputs.source_sha || github.sha }}"
+        )
+        and executable_run_block(
+            workflow_step(
+                kernel_hotplug, 4, "name", "Assert exact source for S21 kernel hotplug"
+            ),
+            4,
+        )[:3]
+        == (
+            "set -euo pipefail",
+            '[[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]',
+            'test "$(git rev-parse HEAD)" = "$SOURCE_SHA"',
+        )
+        and "-attempt-${{ github.run_attempt }}-unqualified" in kernel_hotplug,
+        "v0.10 S21 kernel connector diagnostics must bind manual dispatch, exact source and unqualified artifact scope",
+    )
     require(
         re.findall(r"(?m)^    needs: (.+)$", native_runtime)
         == ["[substrate, display-build]"],
@@ -3750,6 +3772,11 @@ def check(root: Path = ROOT) -> list[str]:
         ("v09-adversarial-security.yml", "exact-guest", "generic-vm"),
         ("v010-shell-runtime-qualification.yml", "substrate", "arch-hyprland-runtime"),
         ("v010-shell-runtime-qualification.yml", "runtime", "arch-hyprland-runtime"),
+        (
+            "v010-shell-runtime-qualification.yml",
+            "kernel-hotplug",
+            "arch-hyprland-runtime",
+        ),
         (
             "v010-shell-runtime-qualification.yml",
             "display-build",

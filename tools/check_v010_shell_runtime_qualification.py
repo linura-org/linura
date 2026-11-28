@@ -753,6 +753,17 @@ def validate(root: Path) -> list[str]:
             failures.append(
                 "prepared runtime cache key must bind substrate contract and builder"
             )
+    hotplug_restore = workflow_step_block(
+        workflow, "Restore Arch image for S21 kernel hotplug"
+    )
+    if (
+        "linura-v010-prepared-v1-" not in hotplug_restore
+        or prepared_hash not in hotplug_restore
+        or "fail-on-cache-miss: true" not in hotplug_restore
+    ):
+        failures.append(
+            "S21 kernel hotplug must use the verified Arch substrate cache key"
+        )
 
     save_block = workflow_step_block(workflow, "Save prepared runtime substrate")
     if "cache-primary-key" not in save_block:

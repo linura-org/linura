@@ -1493,20 +1493,89 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-      - name: Run the S21 kernel connector case in a separate KVM guest
-        if: ${{ inputs.s21_kernel_hotplug }}
+  kernel-hotplug:
+    name: S21 kernel connector case on disposable KVM
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.s21_kernel_hotplug }}
+    needs: substrate
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ inputs.source_sha || github.sha }}
+
+      - name: Load repository toolchain contract
+        id: toolchain_data
         run: |
           set -euo pipefail
-          sudo apt-get install -y --no-install-recommends dbus-daemon qemu-system-modules-opengl
+          toolchain_values="$(python3 -I -S tools/check_toolchain_env.py --values tools/codex/versions.env)"
+          read -r ACTIONLINT_SHA256 ACTIONLINT_VERSION CARGO_AUDIT_VERSION HOST_ARCH HOST_OS PYTHON_MAJOR_MINOR PYTHON_PIP_VERSION PYTHON_RELEASE RUFF_VERSION RUSTUP_INIT_SHA256 RUSTUP_VERSION RUST_VERSION <<<"$toolchain_values"
+          : "${ACTIONLINT_SHA256:?}" "${ACTIONLINT_VERSION:?}" "${CARGO_AUDIT_VERSION:?}" "${HOST_ARCH:?}" "${HOST_OS:?}" "${PYTHON_MAJOR_MINOR:?}" "${PYTHON_PIP_VERSION:?}" "${PYTHON_RELEASE:?}" "${RUFF_VERSION:?}" "${RUSTUP_INIT_SHA256:?}" "${RUSTUP_VERSION:?}" "${RUST_VERSION:?}"
+
+      - name: Prepare guarded qualification storage
+        env:
+          LINURA_STORAGE_ROOT: ${{ vars.LINURA_STORAGE_ROOT }}
+          LINURA_STORAGE_ID: ${{ vars.LINURA_STORAGE_ID }}
+        run: bash scripts/prepare_qualification_storage.sh arch-hyprland-runtime
+
+      - name: Assert exact source for S21 kernel hotplug
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          python3 tools/check_v010_shell_runtime_qualification.py
+
+      - name: Restore Arch image for S21 kernel hotplug
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.LINURA_VM_BASE_DIR }}/arch-v010-shell-prepared.qcow2
+            ${{ env.LINURA_VM_BASE_DIR }}/arch-v010-shell-prepared.qcow2.sha256
+            ${{ env.LINURA_VM_BASE_DIR }}/arch-v010-shell-prepared.json
+          key: linura-v010-prepared-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('contracts/v010-shell-runtime-substrate.toml', 'qualification/v010/shell-runtime/prepare-substrate.sh', 'tools/arch_qualification_package_inputs.py', 'contracts/s21-hyprland-build-environment.toml', 'tools/hyprland_display_environment.py') }}
+          fail-on-cache-miss: true
+
+      - name: Install disposable KVM display dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cloud-image-utils dbus-daemon openssh-client qemu-system-x86 qemu-system-modules-opengl qemu-utils
+          [[ -c /dev/kvm ]]
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 0600 /dev/kvm
+          test "$(stat -c '%u:%g:%a:%F' /dev/kvm)" = "$(id -u):$(id -g):600:character special file"
+          [[ -r /dev/kvm && -w /dev/kvm ]]
+
+      - name: Run the S21 kernel connector case in a separate KVM guest
+        run: |
+          set -euo pipefail
+          umask 077
+          for name in arch-v010-shell-prepared.qcow2 arch-v010-shell-prepared.qcow2.sha256 arch-v010-shell-prepared.json; do
+            cached="$LINURA_VM_BASE_DIR/$name"
+            destination="$LINURA_VM_DIR/$name"
+            [[ -f "$cached" && ! -L "$cached" ]]
+            test "$(stat -c %h "$cached")" = 1
+            test "$(stat -c %d "$cached")" = "$(stat -c %d "$LINURA_VM_BASE_DIR")"
+            [[ ! -e "$destination" && ! -L "$destination" ]]
+            cp -- "$cached" "$destination"
+          done
+          export PREPARED_IMAGE="$LINURA_VM_DIR/arch-v010-shell-prepared.qcow2"
+          PREPARED_IMAGE_SHA256="$(python3 qualification/v010/shell-runtime/verify-substrate.py \
+            "$SUBSTRATE_CONTRACT" qualification/v010/shell-runtime/prepare-substrate.sh \
+            "$PREPARED_IMAGE" "$LINURA_VM_DIR/arch-v010-shell-prepared.json")"
+          test "$PREPARED_IMAGE_SHA256" = "$(cut -d' ' -f1 "$PREPARED_IMAGE.sha256")"
+          export PREPARED_IMAGE_SHA256
           report="$LINURA_WORK_DIR/s21-kernel-connector-case.json"
           timeout --kill-after=5s 600s bash qualification/v010/session-security/qualify-s21-drm.sh > "$report"
           test -s "$report"
 
-      - name: Retain independent S21 kernel connector observations
-        if: ${{ inputs.s21_kernel_hotplug }}
+      - name: Retain unqualified S21 kernel connector observations
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linura-s21-kernel-hotplug-${{ inputs.source_sha || github.sha }}-attempt-${{ github.run_attempt }}
+          name: linura-s21-kernel-hotplug-${{ inputs.source_sha || github.sha }}-attempt-${{ github.run_attempt }}-unqualified
           path: ${{ env.LINURA_WORK_DIR }}/s21-kernel-connector-case.json
           if-no-files-found: error
           retention-days: 7
