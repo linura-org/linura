@@ -145,7 +145,7 @@ case "$mode:$display_backend" in
         # bus, TCP or an interactive display. SetUIInfo changes actual emulated
         # connector state; its reply is NOT independent guest DRM evidence.
         [[ "$acceleration" == kvm && -n "$qmp_socket" && "$persistent" -eq 0 &&
-        "$memory" == 6144 && "$cpus" == 4 ]] || {
+            "$memory" == 6144 && "$cpus" == 4 ]] || {
             echo "S21 display requires disposable KVM, QMP and the qualified resource profile" >&2
             exit 2
         }
