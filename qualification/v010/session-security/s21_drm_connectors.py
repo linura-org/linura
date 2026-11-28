@@ -342,8 +342,15 @@ def _after_hotplug(
 ) -> dict:
     old_state = _secondary_state(before)
     previous = before
+    pending = 0
+    event_advanced = False
     while time.monotonic() < deadline:
-        observed = observe(deadline)
+        try:
+            observed = observe(deadline)
+        except RuntimeError:
+            if time.monotonic() < deadline:
+                raise
+            break
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
@@ -369,9 +376,14 @@ def _after_hotplug(
             )
         if not waiting_for_event:
             return observed
+        pending += 1
+        event_advanced |= observed["uevent_sequence"] > before["uevent_sequence"]
         previous = observed
         time.sleep(min(0.01, remaining))
-    raise RuntimeError("S21 DRM hotplug verification exceeded its deadline")
+    event = "new event" if event_advanced else "no new event"
+    raise RuntimeError(
+        f"S21 DRM {old_state} to {state} expired with {pending} unchanged reads and {event}"
+    )
 
 
 def run_hotplug(
@@ -524,7 +536,10 @@ def _host_hotplug(args: argparse.Namespace) -> dict:
         _verify_samples([initial], args.source_sha, args.boot_id, (secondary,))
         if secondary == "disconnected":
             deadline = time.monotonic() + 2
-            console.change("connect-both", deadline)
+            # The primary is already independently confirmed connected. A
+            # second rapid scanout update could race the guest clearing the
+            # shared virtio display-event bit. Send just one config change.
+            console.change("reconnect-secondary", deadline)
             _after_hotplug(
                 observe, initial, "connected", deadline, args.source_sha, args.boot_id
             )

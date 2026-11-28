@@ -188,7 +188,7 @@ class DrmSampleTests(unittest.TestCase):
                 self.assertEqual(
                     native.change.call_args_list,
                     [
-                        call("connect-both", ANY),
+                        call("reconnect-secondary", ANY),
                         call("disconnect-secondary", ANY),
                         call("reconnect-secondary", ANY),
                     ],
