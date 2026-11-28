@@ -16,7 +16,9 @@ from typing import Callable
 SOURCE = Path("/opt/linura-source/qualification/v010/session-security")
 DRM = Path("/sys/class/drm")
 DEVICES = Path("/sys/devices")
+VIRTIO_PCI = Path("/sys/bus/pci/drivers/virtio-pci")
 VIRTIO_GPU = Path("/sys/bus/virtio/drivers/virtio_gpu")
+GPU_BDF = "0000:01:00.0"
 BOOT = Path("/proc/sys/kernel/random/boot_id")
 UEVENT = Path("/sys/kernel/uevent_seqnum")
 CONNECTOR = re.compile(r"(card(?:0|[1-9][0-9]{0,2}))-Virtual-([12])")
@@ -43,6 +45,35 @@ def number(raw: bytes, maximum: int) -> int:
     return int(raw)
 
 
+def require_virtio_gpu(card: Path) -> None:
+    # The virtio DRM device is parented by the PCI DMA device. The actual
+    # virtio_gpu driver binds its child, while the parent binds virtio-pci.
+    pci = (card / "device").resolve(strict=True)
+    if (
+        pci.name != GPU_BDF
+        or not pci.is_relative_to(DEVICES)
+        or card.parent != pci / "drm"
+        or (pci / "driver").resolve(strict=True) != VIRTIO_PCI
+        or read_field(pci / "vendor", 16) != b"0x1af4\n"
+        or read_field(pci / "device", 16) != b"0x1050\n"
+    ):
+        raise RuntimeError("S21 DRM card is not the pinned virtio PCI device")
+    children = []
+    with os.scandir(pci) as entries:
+        for index, entry in enumerate(entries):
+            if index >= 128:
+                raise RuntimeError("S21 DRM PCI device inventory exceeded its bound")
+            if re.fullmatch(r"virtio(?:0|[1-9][0-9]{0,3})", entry.name):
+                if not entry.is_dir(follow_symlinks=False):
+                    raise RuntimeError("S21 DRM virtio child is not a native device")
+                children.append(Path(entry.path))
+    if (
+        len(children) != 1
+        or (children[0] / "driver").resolve(strict=True) != VIRTIO_GPU
+    ):
+        raise RuntimeError("S21 DRM PCI device lacks its unique virtio GPU driver")
+
+
 def connector_rows() -> tuple[str, list[dict]]:
     names: list[str] = []
     with os.scandir(DRM) as entries:
@@ -65,9 +96,7 @@ def connector_rows() -> tuple[str, list[dict]]:
     card = (DRM / first[1]).resolve(strict=True)
     if not card.is_relative_to(DEVICES):
         raise RuntimeError("S21 DRM card is not a native kernel device")
-    driver = (card / "device/driver").resolve(strict=True)
-    if driver != VIRTIO_GPU:
-        raise RuntimeError("S21 DRM card is not bound to virtio_gpu")
+    require_virtio_gpu(card)
     identity = read_field(card / "dev", 16)
     if re.fullmatch(rb"226:(?:0|[1-9][0-9]{0,2})\n", identity) is None:
         raise RuntimeError("S21 DRM primary device identity is unsupported")
@@ -479,6 +508,12 @@ if __name__ == "__main__":
         if re.fullmatch(r"S21 (?:DRM|display|connector) [A-Za-z0-9 ,.-]{1,120}", label):
             raise SystemExit(label) from None
         raise SystemExit("S21 DRM observation or hotplug verification failed") from None
-    except (OSError, ValueError, RecursionError):
+    except OSError as error:
+        if error.errno is not None:
+            raise SystemExit(
+                f"S21 DRM native I/O refused with errno {error.errno}"
+            ) from None
+        raise SystemExit("S21 DRM native I/O refused") from None
+    except (ValueError, RecursionError):
         raise SystemExit("S21 DRM observation or hotplug verification failed") from None
     print(json.dumps(evidence, sort_keys=True))

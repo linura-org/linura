@@ -212,12 +212,20 @@ class DrmSampleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             devices = root / "devices"
-            card = devices / "virtio0/drm/card0"
+            pci = devices / "pci0000:00" / drm.GPU_BDF
+            card = pci / "drm/card0"
             card.mkdir(parents=True)
-            (card / "device").symlink_to(devices / "virtio0")
+            (card / "device").symlink_to(pci)
             driver = root / "virtio_gpu"
+            pci_driver = root / "virtio-pci"
             driver.mkdir()
-            (devices / "virtio0/driver").symlink_to(driver)
+            pci_driver.mkdir()
+            (pci / "driver").symlink_to(pci_driver)
+            (pci / "vendor").write_bytes(b"0x1af4\n")
+            (pci / "device").write_bytes(b"0x1050\n")
+            child = pci / "virtio0"
+            child.mkdir()
+            (child / "driver").symlink_to(driver)
             (card / "dev").write_bytes(b"226:0\n")
             drm_class = root / "drm"
             drm_class.mkdir()
@@ -236,12 +244,22 @@ class DrmSampleTests(unittest.TestCase):
             with (
                 patch.object(drm, "DRM", drm_class),
                 patch.object(drm, "DEVICES", devices),
+                patch.object(drm, "VIRTIO_PCI", pci_driver),
                 patch.object(drm, "VIRTIO_GPU", driver),
                 patch.object(
                     drm, "read_field", side_effect=lambda path, _: path.read_bytes()
                 ),
             ):
                 self.assertEqual(drm.connector_rows(), ("226:0", ROWS))
+                (pci / "device").write_bytes(b"0x1041\n")
+                with self.assertRaisesRegex(RuntimeError, "pinned virtio PCI device"):
+                    drm.connector_rows()
+                (pci / "device").write_bytes(b"0x1050\n")
+                other = pci / "virtio1"
+                other.mkdir()
+                with self.assertRaisesRegex(RuntimeError, "unique virtio GPU driver"):
+                    drm.connector_rows()
+                other.rmdir()
                 (card / "card0-Virtual-2/connector_id").write_bytes(b"40\n")
                 with self.assertRaisesRegex(RuntimeError, "identities overlap"):
                     drm.connector_rows()

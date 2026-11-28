@@ -133,6 +133,7 @@ boot_id="$(timeout --kill-after=1s 5s "${guest_ssh[@]}" 'cat /proc/sys/kernel/ra
 # own original-deadline before/after observations through the fixed observer.
 timeout --kill-after=1s 5s "${guest_ssh[@]}" \
     'sudo -n /usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/s21_drm_connectors.py' >/dev/null
+echo 'S21 DRM guest observer verified the initial inventory' >&2
 
 report="$(python3 -I -S qualification/v010/session-security/s21_drm_connectors.py hotplug \
     --display-bus-socket "$scratch/display.sock" --qemu-pid "$vm_pid" \
