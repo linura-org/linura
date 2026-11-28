@@ -345,7 +345,9 @@ class LauncherProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with console.PrivateDisplayBus(Path(directory)) as bus:
 
-                def execute(*, advertised_backend=True, **changes):
+                def execute(
+                    changes: dict[str, str] | None = None, *, advertised_backend=True
+                ):
                     values = {
                         "mode": "s21-display",
                         "display_backend": "dbus",
@@ -356,7 +358,7 @@ class LauncherProfileTests(unittest.TestCase):
                         "memory": "6144",
                         "cpus": "4",
                         "source_root": str(ROOT),
-                    } | changes
+                    } | (changes or {})
                     return subprocess.run(
                         [
                             "bash",
@@ -412,9 +414,13 @@ class LauncherProfileTests(unittest.TestCase):
                     {"mode": "interactive"},
                 ):
                     with self.subTest(changes=changes):
-                        self.assertNotEqual(execute(**changes).returncode, 0)
+                        self.assertNotEqual(execute(changes).returncode, 0)
                 automated = execute(
-                    mode="automated", display_backend="none", display_bus_socket=""
+                    {
+                        "mode": "automated",
+                        "display_backend": "none",
+                        "display_bus_socket": "",
+                    }
                 )
                 self.assertEqual(automated.returncode, 0, automated.stderr)
                 self.assertIn("-display\nnone\n", automated.stdout)
