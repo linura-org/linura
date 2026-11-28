@@ -548,3 +548,12 @@ bytes, and publishes an eligibility marker bound to the guest's current boot.
 The actual supervised process must then expose the private closed D-Bus
 interface. This is deployment readiness. Level A display results still
 require the real mutation and recovery cases and their independent postconditions.
+
+The shell-runtime workflow accepts `s21_kernel_hotplug=true` on manual dispatch.
+It runs the kernel connector case in a separate snapshot-only KVM guest using the
+verified Arch substrate. Its cloud-init seed pins a fresh SSH host identity and
+installs only the fixed read-only observer and its exact-source guard. The
+separate `linura-s21-kernel-hotplug` artifact binds the guest boot, source SHA,
+prepared image digest and three independent DRM observations. The case does
+not qualify compositor mutation, ownership, lock coverage or the complete
+Level A matrix.

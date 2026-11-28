@@ -161,6 +161,7 @@ SPECIALIZED = {
             "tests/tooling/test_native_keyboard.py",
             "qualification/v010/session-security/display_console.py",
             "qualification/v010/session-security/s21_drm_connectors.py",
+            "qualification/v010/session-security/qualify-s21-drm.sh",
             "tests/tooling/test_s21_display_console.py",
             "tests/tooling/test_s21_drm_connectors.py",
             ".github/workflows/v010-shell-runtime-qualification.yml",
@@ -810,6 +811,8 @@ REVIEWED_STEP_CONDITIONS = {
         "Stop disposable guest": "${{ always() && steps.toolchain_data.outcome == 'success' }}",
         "Collect QEMU diagnostics": "${{ always() && steps.toolchain_data.outcome == 'success' }}",
         "Upload unqualified v0.10 shell diagnostics": "${{ failure() && steps.toolchain_data.outcome == 'success' }}",
+        "Run the S21 kernel connector case in a separate KVM guest": "${{ inputs.s21_kernel_hotplug }}",
+        "Retain independent S21 kernel connector observations": "${{ inputs.s21_kernel_hotplug }}",
     },
     ("v010-reusable", "display-build"): {
         "Upload S21 compositor build diagnostics": "${{ always() && steps.toolchain_data.outcome == 'success' }}",
@@ -1289,6 +1292,7 @@ REVIEWED_SHELL_EXECUTION = {
     # recorder paths and callback helpers. Here-doc data is conservatively
     # included in the scan; the digest also binds those opaque bodies.
     "scripts/prepare_qualification_storage.sh": "4967e7217aeb4644fb645f47e1f47c4983785e4a134c146ab1dbea770bd55546",
+    "qualification/v010/session-security/qualify-s21-drm.sh": "a37fe7bf1c475c53fc31c18491825bbaa1408b62397d8b536cd759267467e283",
     "qualification/v010/shell-runtime/prepare-substrate.sh": "34d2eb1f7bca02a19bbc3683a94989d2385fd3f426feda4e01ca926693bb183f",
     "qualification/v010/shell-runtime/run-shell-runtime.sh": "69c489d06175c89840e38adbc80ecdbea7486d8ff6a955f3a68e1073c05d8755",
     "qualification/v010/shell-runtime/start-vm.sh": "09171a2fb4fdd53e289aa907a496493c2ec25f5630c2f995f2895f2c3799c3fe",

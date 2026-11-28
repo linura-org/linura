@@ -13,6 +13,11 @@ on:
         description: Exact source SHA to qualify; defaults to selected ref
         required: false
         type: string
+      s21_kernel_hotplug:
+        description: Run the separate S21 kernel connector case in a disposable KVM guest
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -1487,3 +1492,21 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
           compression-level: 0
+
+      - name: Run the S21 kernel connector case in a separate KVM guest
+        if: ${{ inputs.s21_kernel_hotplug }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends dbus-daemon qemu-system-modules-opengl
+          report="$LINURA_WORK_DIR/s21-kernel-connector-case.json"
+          timeout --kill-after=5s 600s bash qualification/v010/session-security/qualify-s21-drm.sh > "$report"
+          test -s "$report"
+
+      - name: Retain independent S21 kernel connector observations
+        if: ${{ inputs.s21_kernel_hotplug }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linura-s21-kernel-hotplug-${{ inputs.source_sha || github.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ env.LINURA_WORK_DIR }}/s21-kernel-connector-case.json
+          if-no-files-found: error
+          retention-days: 7
