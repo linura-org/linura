@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import struct
 import sys
 import time
 from typing import Callable
 
 SOURCE = Path("/opt/linura-source/qualification/v010/session-security")
 DRM = Path("/sys/class/drm")
+DRM_NODES = Path("/dev/dri")
 DEVICES = Path("/sys/devices")
 VIRTIO_PCI = Path("/sys/bus/pci/drivers/virtio-pci")
 VIRTIO_GPU = Path("/sys/bus/virtio/drivers/virtio_gpu")
@@ -23,6 +26,10 @@ BOOT = Path("/proc/sys/kernel/random/boot_id")
 UEVENT = Path("/sys/kernel/uevent_seqnum")
 CONNECTOR = re.compile(r"(card(?:0|[1-9][0-9]{0,2}))-Virtual-([12])")
 DEADLINE_NS = 2_000_000_000
+# Linux x86-64 DRM_IOWR ioctl for drm_mode_get_connector. All input pointers
+# and counts are zero, requesting detection without allocating mode arrays.
+GET_CONNECTOR = 0xC05064A7
+CONNECTOR_FIELDS = struct.Struct("=4I")
 
 
 def read_field(path: Path, limit: int) -> bytes:
@@ -74,7 +81,43 @@ def require_virtio_gpu(card: Path) -> None:
         raise RuntimeError("S21 DRM PCI device lacks its unique virtio GPU driver")
 
 
-def connector_rows() -> tuple[str, list[dict]]:
+def detect_connector(descriptor: int, connector: int, head: int) -> bytes:
+    request = bytearray(80)
+    CONNECTOR_FIELDS.pack_into(request, 48, connector, 0, 0, 0)
+    fcntl.ioctl(descriptor, GET_CONNECTOR, request, True)
+    actual_id, connector_type, type_id, connection = CONNECTOR_FIELDS.unpack_from(
+        request, 48
+    )
+    if actual_id != connector or connector_type != 15 or type_id != head + 1:
+        raise RuntimeError("S21 DRM queried connector identity differs")
+    if connection == 1:
+        return b"connected\n"
+    if connection == 2:
+        return b"disconnected\n"
+    raise RuntimeError("S21 DRM queried connector status is unknown")
+
+
+def detect_connectors(
+    card: Path, identity: bytes, connectors: list[int]
+) -> list[bytes]:
+    descriptor = os.open(
+        DRM_NODES / card.name,
+        os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+    )
+    try:
+        info = os.fstat(descriptor)
+        device = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}\n".encode("ascii")
+        if not stat.S_ISCHR(info.st_mode) or info.st_uid != 0 or device != identity:
+            raise RuntimeError("S21 DRM primary device node differs")
+        return [
+            detect_connector(descriptor, connector, head)
+            for head, connector in enumerate(connectors)
+        ]
+    finally:
+        os.close(descriptor)
+
+
+def connector_rows(*, detect: bool = False) -> tuple[str, list[dict]]:
     names: list[str] = []
     with os.scandir(DRM) as entries:
         for index, entry in enumerate(entries):
@@ -100,13 +143,24 @@ def connector_rows() -> tuple[str, list[dict]]:
     identity = read_field(card / "dev", 16)
     if re.fullmatch(rb"226:(?:0|[1-9][0-9]{0,2})\n", identity) is None:
         raise RuntimeError("S21 DRM primary device identity is unsupported")
-    rows = []
-    for head, name in enumerate(names):
+    paths = []
+    for name in names:
         directory = (DRM / name).resolve(strict=True)
         if directory.parent != card or directory.name != name:
             raise RuntimeError("S21 DRM connector belongs to a different card")
-        connector = number(read_field(directory / "connector_id", 12), 2**32 - 1)
-        status = read_field(directory / "status", 16)
+        paths.append(directory)
+    connectors = [
+        number(read_field(path / "connector_id", 12), 2**32 - 1) for path in paths
+    ]
+    if connectors[0] == connectors[1]:
+        raise RuntimeError("S21 DRM connector identities overlap")
+    statuses = (
+        detect_connectors(card, identity, connectors)
+        if detect
+        else [read_field(path / "status", 16) for path in paths]
+    )
+    rows = []
+    for head, (connector, status) in enumerate(zip(connectors, statuses, strict=True)):
         if status not in (b"connected\n", b"disconnected\n"):
             raise RuntimeError("S21 DRM connector status is unknown")
         rows.append(
@@ -116,8 +170,6 @@ def connector_rows() -> tuple[str, list[dict]]:
                 status=status.decode("ascii").rstrip(),
             )
         )
-    if rows[0]["connector_id"] == rows[1]["connector_id"]:
-        raise RuntimeError("S21 DRM connector identities overlap")
     return identity.decode("ascii").rstrip(), rows
 
 
@@ -136,8 +188,11 @@ def sample(source_sha: str) -> dict:
         or boot == b"00000000-0000-0000-0000-000000000000\n"
     ):
         raise RuntimeError("S21 DRM observation requires a native boot identity")
+    # Virtio can publish a DRM event before consumers refresh the connector's
+    # cached sysfs status. Query the actual connector through the kernel first,
+    # then require stable identity, status and event sequence in readback.
+    device, rows = connector_rows(detect=True)
     sequence = number(read_field(UEVENT, 24), 2**64 - 1)
-    device, rows = connector_rows()
     if (
         connector_rows() != (device, rows)
         or number(read_field(UEVENT, 24), 2**64 - 1) != sequence

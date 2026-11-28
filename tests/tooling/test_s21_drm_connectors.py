@@ -263,6 +263,7 @@ class DrmSampleTests(unittest.TestCase):
                 (card / "card0-Virtual-2/connector_id").write_bytes(b"40\n")
                 with self.assertRaisesRegex(RuntimeError, "identities overlap"):
                     drm.connector_rows()
+                (card / "card0-Virtual-2/connector_id").write_bytes(b"41\n")
                 (card / "card0-Virtual-2/status").write_bytes(b"unknown\n")
                 with self.assertRaisesRegex(RuntimeError, "status is unknown"):
                     drm.connector_rows()
@@ -270,14 +271,38 @@ class DrmSampleTests(unittest.TestCase):
     def test_exact_source_and_kernel_snapshot_receipt(self):
         with (
             patch.object(drm, "read_field", side_effect=[BOOT, b"70\n", b"70\n", BOOT]),
-            patch.object(drm, "connector_rows", return_value=("226:0", ROWS)),
+            patch.object(
+                drm, "connector_rows", return_value=("226:0", ROWS)
+            ) as read_rows,
         ):
             snapshot = drm.sample(SOURCE_SHA)
+        self.assertEqual(read_rows.call_args_list, [call(detect=True), call()])
         self.assertEqual(snapshot["claim"], "kernel-connector-connection-only")
         self.assertEqual(snapshot["source_sha"], SOURCE_SHA)
         self.assertEqual(snapshot["uevent_sequence"], 70)
         self.assertEqual(snapshot["connectors"], ROWS)
         self.assertGreater(snapshot["sampled_boot_ns"], 0)
+
+    def test_native_detection_queries_only_the_pinned_virtual_connector(self):
+        def reply(descriptor, operation, buffer, mutable):
+            self.assertEqual(descriptor, 12)
+            self.assertEqual(operation, 0xC05064A7)
+            self.assertTrue(mutable)
+            self.assertEqual(buffer, bytes(48) + b"\x29" + bytes(31))
+            drm.CONNECTOR_FIELDS.pack_into(buffer, 48, *fields)
+
+        for fields in ((41, 15, 2, 1), (41, 15, 2, 2)):
+            with patch.object(drm.fcntl, "ioctl", side_effect=reply):
+                expected = b"connected\n" if fields[3] == 1 else b"disconnected\n"
+                self.assertEqual(drm.detect_connector(12, 41, 1), expected)
+
+        for fields in ((40, 15, 2, 1), (41, 10, 2, 1), (41, 15, 1, 1), (41, 15, 2, 3)):
+            with (
+                self.subTest(fields=fields),
+                patch.object(drm.fcntl, "ioctl", side_effect=reply),
+                self.assertRaisesRegex(RuntimeError, "queried connector"),
+            ):
+                drm.detect_connector(12, 41, 1)
 
     def test_changed_kernel_generation_cannot_produce_a_sample(self):
         for name, fields, rows in [
