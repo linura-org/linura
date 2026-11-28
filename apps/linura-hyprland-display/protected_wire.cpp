@@ -184,9 +184,8 @@ class ProtectedWireEndpoint::Impl final
             wl_client_post_no_memory(client);
         }
     }
-    static void beginInteraction(wl_client *client, wl_resource *resource, std::uint32_t id,
-                                 const char *scope, std::uint32_t purpose, std::uint32_t high,
-                                 std::uint32_t low, std::uint32_t bootHigh, std::uint32_t bootLow)
+    static void publishInteraction(wl_client *client, wl_resource *resource, std::uint32_t id,
+                                   std::optional<ProtectedInteraction::Scope> scope)
     {
         auto &manager = object<Manager>(resource);
         try {
@@ -200,13 +199,49 @@ class ProtectedWireEndpoint::Impl final
                 return;
             }
             auto *created = wl_client_get_object(client, id);
-            if (digest(scope) && purpose <= 3 && joined(high, low) != 0 &&
-                joined(bootHigh, bootLow) != 0 && manager.owner.current(manager))
-                state->scene =
-                    manager.owner.begin({scope, static_cast<ProtectedInteraction::Purpose>(purpose),
-                                         joined(high, low), joined(bootHigh, bootLow)});
+            if (scope && manager.owner.current(manager))
+                state->scene = manager.owner.begin(*scope);
             if (!state->scene)
                 linura_protected_display_interaction_v1_send_denied(created);
+        } catch (...) {
+            wl_client_post_no_memory(client);
+        }
+    }
+    static void beginInteraction(wl_client *client, wl_resource *resource, std::uint32_t id,
+                                 const char *scope, std::uint32_t purpose, std::uint32_t high,
+                                 std::uint32_t low, std::uint32_t bootHigh, std::uint32_t bootLow)
+    {
+        try {
+            std::optional<ProtectedInteraction::Scope> requested;
+            if (digest(scope) && purpose <= 3 && joined(high, low) != 0 &&
+                joined(bootHigh, bootLow) != 0)
+                requested = ProtectedInteraction::Scope{
+                    scope, static_cast<ProtectedInteraction::Purpose>(purpose), joined(high, low),
+                    joined(bootHigh, bootLow)};
+            publishInteraction(client, resource, id, std::move(requested));
+        } catch (...) {
+            wl_client_post_no_memory(client);
+        }
+    }
+    static void beginKeptAdoption(wl_client *client, wl_resource *resource, std::uint32_t id,
+                                  const char *scope, const char *root, std::uint32_t basis,
+                                  std::uint32_t epochHi, std::uint32_t epochLo, std::uint32_t high,
+                                  std::uint32_t low, std::uint32_t bootHigh, std::uint32_t bootLow)
+    {
+        try {
+            std::optional<ProtectedInteraction::Scope> requested;
+            const auto epoch = joined(epochHi, epochLo);
+            if (digest(scope) && root && strnlen(root, 37) == 36 && instance(root) && basis <= 1 &&
+                epoch != 0 && epoch != std::numeric_limits<std::uint64_t>::max() &&
+                joined(high, low) != 0 && joined(bootHigh, bootLow) != 0)
+                requested = ProtectedInteraction::Scope{
+                    scope, ProtectedInteraction::Purpose::KeptAdoption, joined(high, low),
+                    joined(bootHigh, bootLow),
+                    KeptAdoptionReviewProtection{
+                        basis == 0 ? KeptAdoptionReviewProtection::Basis::StartupRecovery
+                                   : KeptAdoptionReviewProtection::Basis::ReplacementRecovery,
+                        root, epoch}};
+            publishInteraction(client, resource, id, std::move(requested));
         } catch (...) {
             wl_client_post_no_memory(client);
         }
@@ -652,7 +687,7 @@ class ProtectedWireEndpoint::Impl final
 };
 const struct linura_protected_display_manager_v1_interface ProtectedWireEndpoint::Impl::managerImpl
 {
-    destroy, beginInteraction
+    destroy, beginInteraction, beginKeptAdoption
 };
 const struct linura_protected_display_interaction_v1_interface
     ProtectedWireEndpoint::Impl::interactionImpl

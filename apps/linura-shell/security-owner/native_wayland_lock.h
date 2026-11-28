@@ -69,7 +69,7 @@ class NativeWaylandLock final : public NativeManagedLockBackend
     [[nodiscard]] std::optional<NativePinnedDisplaySample> displayStartupSample();
     [[nodiscard]] bool displayStartupRequired() const noexcept;
     [[nodiscard]] bool admitDisplayStartup(int lease, bool ordinaryAllowed, quint32 guardPid,
-                                           const QString &compositorInstance);
+                                           const QString &root, const QString &compositorInstance);
     [[nodiscard]] std::optional<NativeReplacementProtectionSample> replacementDisplayProtection();
     [[nodiscard]] bool admitReplacementDisplayProtection(int lease, quint32 guardPid,
                                                          const QString &rootInvocation,

@@ -969,7 +969,8 @@ WireServer::DisplaySupport::DisplaySupport(WireServer &server) : owner(server)
             return key == OutputKey{1, 1} ? std::optional<std::string>("DP-1") : std::nullopt;
         },
         admit,
-        NativeStartupPort{[] { return 1U; }, [](int, bool, std::uint32_t) { return false; },
+        NativeStartupPort{[] { return 1U; },
+                          [](int, bool, std::uint32_t, const std::string &) { return false; },
                           [] { return std::pair{0U, std::string{}}; },
                           [](int, std::uint32_t, const std::string &) { return false; }},
         NativeOriginalRestorationPort{

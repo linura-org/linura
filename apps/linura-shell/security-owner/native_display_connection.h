@@ -77,7 +77,7 @@ class NativeDisplayConnection final
     [[nodiscard]] bool advertised() const noexcept;
     [[nodiscard]] std::optional<NativePinnedDisplaySample> sample();
     [[nodiscard]] bool admitStartup(int lease, bool ordinaryAllowed, quint32 guardPid,
-                                    const QString &compositorInstance);
+                                    const QString &root, const QString &compositorInstance);
     [[nodiscard]] std::optional<NativeReplacementProtectionSample> replacementProtection();
     [[nodiscard]] bool admitReplacementProtection(int lease, quint32 guardPid,
                                                   const QString &rootInvocation,

@@ -178,23 +178,22 @@ admitProtection(PeerGuard &peers, const NativeSessionBinding &binding, NativeWay
          (originalRoot && originalRoot->serviceInvocation == guard->serviceInvocation) ||
          !attempts->reserve(*guard)))
         return NativeDisplayStartupAdmission::GuardChanged;
-    QString replacementRoot;
+    const auto bytes = QByteArray::fromHex(guard->serviceInvocation.toLatin1());
+    if (guard->serviceInvocation.size() != 32 || bytes.size() != 16 ||
+        QString::fromLatin1(bytes.toHex()) != guard->serviceInvocation)
+        return NativeDisplayStartupAdmission::OriginalGuard;
+    const auto invocation = QUuid::fromRfc4122(bytes);
+    if (invocation.isNull())
+        return NativeDisplayStartupAdmission::OriginalGuard;
+    const auto root = invocation.toString(QUuid::WithoutBraces);
     if (replacement) {
-        const auto bytes = QByteArray::fromHex(guard->serviceInvocation.toLatin1());
-        if (guard->serviceInvocation.size() != 32 || bytes.size() != 16 ||
-            QString::fromLatin1(bytes.toHex()) != guard->serviceInvocation)
-            return NativeDisplayStartupAdmission::OriginalGuard;
-        const auto invocation = QUuid::fromRfc4122(bytes);
-        if (invocation.isNull())
-            return NativeDisplayStartupAdmission::OriginalGuard;
-        replacementRoot = invocation.toString(QUuid::WithoutBraces);
         const auto current = backend.replacementDisplayProtection();
         if (!current)
             return NativeDisplayStartupAdmission::NativeSample;
         if (current->phase == 1) {
             // Read actual current protection, never resend a lost transfer or
             // treat this as a review, Apply, Keep or reference-retirement grant.
-            if (current->rootInvocation != replacementRoot ||
+            if (current->rootInvocation != root ||
                 !peers.stillCurrent(NativePeerPurpose::DisplayProtection, *guard))
                 return NativeDisplayStartupAdmission::GuardChanged;
             return inspectNativeSession(peers.nativeConnection(), backend.actualDisplayFd()) ==
@@ -202,7 +201,7 @@ admitProtection(PeerGuard &peers, const NativeSessionBinding &binding, NativeWay
                        ? NativeDisplayStartupAdmission::Ready
                        : NativeDisplayStartupAdmission::SessionChanged;
         }
-        if (current->rootInvocation == replacementRoot)
+        if (current->rootInvocation == root)
             return NativeDisplayStartupAdmission::NativeTransfer;
     }
     const auto image = installedNativeImage();
@@ -254,10 +253,10 @@ admitProtection(PeerGuard &peers, const NativeSessionBinding &binding, NativeWay
     const auto lease = reply.arguments()[0].value<QDBusUnixFileDescriptor>();
     const bool transferred =
         replacement
-            ? backend.admitReplacementDisplayProtection(lease.fileDescriptor(), guard->pid,
-                                                        replacementRoot, sample->compositor)
+            ? backend.admitReplacementDisplayProtection(lease.fileDescriptor(), guard->pid, root,
+                                                        sample->compositor)
             : backend.admitDisplayStartup(lease.fileDescriptor(), reply.arguments()[1].toBool(),
-                                          guard->pid, sample->compositor);
+                                          guard->pid, root, sample->compositor);
     if (!transferred)
         return NativeDisplayStartupAdmission::NativeTransfer;
     if (replacement || admittedRoot) {

@@ -14,12 +14,14 @@ struct NativeDisplayPromptScope final
         Revert = 2,
         Recovery = 3,
         Finalization = 4,
-        OrdinaryRelease = 5
+        OrdinaryRelease = 5,
+        KeptAdoption = 6
     };
     QString digest;
     Purpose purpose = Purpose::Apply;
     // Both original Control deadlines; never remapped at owner/native admission.
     quint64 deadlineUnixMs = 0, deadlineBootMs = 0;
+    QString keptRoot = {};
     [[nodiscard]] bool valid() const noexcept;
     bool operator==(const NativeDisplayPromptScope &) const = default;
 };

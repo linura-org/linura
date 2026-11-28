@@ -1,6 +1,7 @@
 #pragma once
 
 #include "startup_fence.h"
+#include "protected_interaction.h"
 
 #include <algorithm>
 #include <memory>
@@ -87,6 +88,20 @@ class ReplacementProtectionFences final
     [[nodiscard]] int descriptor() const noexcept
     {
         return entries_.empty() ? -1 : entries_.back()->protection.descriptor();
+    }
+    [[nodiscard]] bool permitsReview(const StartupFence &startup, const std::string &startupRoot,
+                                     std::uint64_t currentEpoch,
+                                     const KeptAdoptionReviewProtection &expected) const
+    {
+        if (currentEpoch != expected.securityEpoch || !validInvocation(expected.rootInvocation))
+            return false;
+        switch (expected.basis) {
+        case KeptAdoptionReviewProtection::Basis::StartupRecovery:
+            return startup.recoveryAvailable() && startupRoot == expected.rootInvocation;
+        case KeptAdoptionReviewProtection::Basis::ReplacementRecovery:
+            return startup.phase() == 3U && available() && invocation() == expected.rootInvocation;
+        }
+        return false;
     }
     void invalidateCurrent() noexcept
     {

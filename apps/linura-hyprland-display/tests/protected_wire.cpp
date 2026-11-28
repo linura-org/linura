@@ -39,6 +39,12 @@ class Scene final : public ProtectedScene
     {
         assert(scope.deadlineUnixMs == 10'000);
         assert(scope.deadlineBootMs == 0x123456789abcdef0ULL);
+        if (scope.purpose == ProtectedInteraction::Purpose::KeptAdoption) {
+            assert(scope.keptAdoption && scope.keptAdoption->rootInvocation == Instance);
+            assert(scope.keptAdoption->securityEpoch == 0x1122334455667788ULL);
+            assert(scope.keptAdoption->basis ==
+                   KeptAdoptionReviewProtection::Basis::ReplacementRecovery);
+        }
     }
     bool attach(OutputKey key, wl_resource *, Configure configure) override
     {
@@ -316,6 +322,19 @@ class Client final
             manager, digest ? digest : value.c_str(), purpose, 0, 10'000,
             static_cast<std::uint32_t>(deadlineBoot >> 32U),
             static_cast<std::uint32_t>(deadlineBoot));
+        listenInteraction();
+    }
+    void beginKeptAdoption(const char *root = Instance, std::uint32_t basis = 1,
+                           std::uint64_t epoch = 0x1122334455667788ULL)
+    {
+        const auto value = std::string(64, 'a');
+        interaction = linura_protected_display_manager_v1_begin_kept_adoption(
+            manager, value.c_str(), root, basis, static_cast<std::uint32_t>(epoch >> 32U),
+            static_cast<std::uint32_t>(epoch), 0, 10'000, 0x12345678, 0x9abcdef0);
+        listenInteraction();
+    }
+    void listenInteraction()
+    {
         static const linura_protected_display_interaction_v1_listener listener{
             [](void *data, linura_protected_display_interaction_v1 *, const char *instance,
                std::uint32_t hi, std::uint32_t lo, std::uint32_t epochHi, std::uint32_t epochLo,
@@ -476,6 +495,27 @@ int main()
         Harness h;
         Client c(h.descriptor);
         c.begin(nullptr, 4);
+        assert(c.denied == 1 && h.counts.begin == 0);
+    }
+    {
+        Harness h;
+        Client c(h.descriptor);
+        c.begin(nullptr, 6);
+        assert(c.denied == 1 && h.counts.begin == 0);
+    }
+    {
+        Harness h;
+        Client c(h.descriptor);
+        c.beginKeptAdoption();
+        c.status();
+        assert(c.denied == 0 && c.statuses == 1 && h.counts.begin == 1 &&
+               h.counts.purpose.load() == 6);
+    }
+    for (unsigned fault = 0; fault < 3; ++fault) {
+        Harness h;
+        Client c(h.descriptor);
+        c.beginKeptAdoption(fault == 0 ? "00000000-0000-0000-0000-000000000000" : Instance,
+                            fault == 1 ? 2 : 1, fault == 2 ? 0 : 0x1122334455667788ULL);
         assert(c.denied == 1 && h.counts.begin == 0);
     }
     {

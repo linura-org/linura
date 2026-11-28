@@ -8,13 +8,30 @@
 
 namespace Linura::HyprlandDisplay {
 
+struct KeptAdoptionReviewProtection final
+{
+    enum class Basis { StartupRecovery, ReplacementRecovery };
+    Basis basis;
+    std::string rootInvocation;
+    std::uint64_t securityEpoch;
+    bool operator==(const KeptAdoptionReviewProtection &) const = default;
+};
+
 // Private native presentation/input lifetime. This never authenticates a human,
 // approves a plan or grants an effect. The protected owner separately completes
 // its purpose-bound authentication and Control retains sole managed authority.
 class ProtectedInteraction final
 {
   public:
-    enum class Purpose { Apply, Keep, Revert, Recovery, Finalization, OrdinaryRelease };
+    enum class Purpose {
+        Apply,
+        Keep,
+        Revert,
+        Recovery,
+        Finalization,
+        OrdinaryRelease,
+        KeptAdoption
+    };
     enum class Phase { Arming, Ready, Consumed, Cancelled };
     static constexpr std::uint64_t MaximumWindowMs = 60'000;
     static constexpr std::uint64_t DecisionWindowMs = 15'000;
@@ -26,6 +43,7 @@ class ProtectedInteraction final
         // Original absolute Control bounds on this same boot. Native recipients
         // retain both; one clock's remaining budget cannot renew the other.
         std::uint64_t deadlineUnixMs = 0, deadlineBootMs = 0;
+        std::optional<KeptAdoptionReviewProtection> keptAdoption = std::nullopt;
         bool operator==(const Scope &) const = default;
     };
     ProtectedInteraction(const ProtectedInteraction &) = delete;

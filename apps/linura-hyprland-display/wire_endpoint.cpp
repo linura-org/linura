@@ -680,7 +680,8 @@ class WireEndpoint::Impl final
         object<Attempt>(resource).status();
     }
     static void admitStartup(wl_client *, wl_resource *resource, int32_t descriptor,
-                             uint32_t ordinary, uint32_t guardPid, const char *instance)
+                             uint32_t ordinary, uint32_t guardPid, const char *root,
+                             const char *instance)
     {
         bool transferred = false;
         try {
@@ -688,9 +689,10 @@ class WireEndpoint::Impl final
             auto &self = manager.owner;
             const auto fresh = self.admitOwner(manager.client->pid, manager.client->uid);
             if (manager.client->alive && fresh && *fresh == manager.client->invocation &&
-                ordinary <= 1 && guardPid != 0 && instance && strnlen(instance, 37) == 36 &&
-                self.identity.compositorInstance == instance)
-                transferred = self.startup.admit(descriptor, ordinary == 1, guardPid);
+                ordinary <= 1 && guardPid != 0 && root && strnlen(root, 37) == 36 &&
+                ReplacementProtectionFences::validInvocation(root) && instance &&
+                strnlen(instance, 37) == 36 && self.identity.compositorInstance == instance)
+                transferred = self.startup.admit(descriptor, ordinary == 1, guardPid, root);
         } catch (...) {
             // No diagnostics contain private identities. Failure remains fenced.
         }

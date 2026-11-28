@@ -22,12 +22,16 @@ std::optional<ProtectedInteraction> ProtectedInteraction::start(Scope scope, con
 {
     const auto maximum =
         (scope.purpose == Purpose::Apply || scope.purpose == Purpose::Recovery ||
-         scope.purpose == Purpose::Finalization || scope.purpose == Purpose::OrdinaryRelease)
+         scope.purpose == Purpose::Finalization || scope.purpose == Purpose::OrdinaryRelease ||
+         scope.purpose == Purpose::KeptAdoption)
             ? MaximumWindowMs
             : DecisionWindowMs;
     if ((scope.purpose != Purpose::Apply && scope.purpose != Purpose::Keep &&
          scope.purpose != Purpose::Revert && scope.purpose != Purpose::Recovery &&
-         scope.purpose != Purpose::Finalization && scope.purpose != Purpose::OrdinaryRelease) ||
+         scope.purpose != Purpose::Finalization && scope.purpose != Purpose::OrdinaryRelease &&
+         scope.purpose != Purpose::KeptAdoption) ||
+        (scope.purpose == Purpose::KeptAdoption) != scope.keptAdoption.has_value() ||
+        (scope.keptAdoption && scope.keptAdoption->securityEpoch != sample.securityEpoch) ||
         !validDigest(scope.digest) || clock.unixMs == 0 || clock.bootMs == 0 || epoch == 0 ||
         epoch >= std::numeric_limits<std::uint64_t>::max() - 1 ||
         scope.deadlineUnixMs <= clock.unixMs || scope.deadlineUnixMs - clock.unixMs > maximum ||

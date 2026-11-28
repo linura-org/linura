@@ -1585,3 +1585,11 @@ a reply or a write can leave a blocking claim. Neither the same request nor a
 different request for the same predecessor can restart dispatch from that
 claim. Root and compositor redemption and independent completion remain
 separate implementation and qualification requirements.
+
+The protected review accepts kept-adoption material only for its dedicated
+administrator action. The protected owner re-attests the same Root service
+throughout the conversation. The compositor checks the reviewed invocation,
+the live startup or replacement recovery socket, and the exact security epoch
+before exposing owner frames or input. Both original review clocks and the
+ordinary startup fence continue to apply. Closing or consuming this review
+leaves dispatch and protection retirement to their separate managed phases.

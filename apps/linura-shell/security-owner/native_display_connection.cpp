@@ -630,12 +630,15 @@ std::optional<NativePinnedDisplaySample> NativeDisplayConnection::sample()
     return capture.sample;
 }
 bool NativeDisplayConnection::admitStartup(int lease, bool ordinary, quint32 guardPid,
-                                           const QString &compositor)
+                                           const QString &root, const QString &compositor)
 {
+    const auto uuid = QUuid::fromString(root);
     if (!impl_->healthy || !impl_->manager || lease < 0 || guardPid == 0 || !impl_->capture ||
+        uuid.isNull() || uuid.toString(QUuid::WithoutBraces) != root ||
         impl_->capture->sample.startupPhase != 0 || compositor != impl_->capture->sample.compositor)
         return false;
     linura_display_manager_v1_admit_startup(impl_->manager, lease, ordinary ? 1U : 0U, guardPid,
+                                            root.toLatin1().constData(),
                                             compositor.toLatin1().constData());
     if (!impl_->sync())
         return false;

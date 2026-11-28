@@ -75,6 +75,15 @@ ProtectedScopeHistory scopes;
 wl_event_source *drainTimer = nullptr;
 std::map<std::pair<IPointer *, std::uint32_t>, WP<IPointer>> heldButtons;
 
+bool protectionAllowsScene(const ProtectedInteraction::Scope &scope, bool originalRestoration)
+{
+    if (scope.purpose == ProtectedInteraction::Purpose::KeptAdoption)
+        return scope.keptAdoption && keptAdoptionReviewProtectionCurrent(*scope.keptAdoption);
+    return originalRestoration || scope.purpose == ProtectedInteraction::Purpose::Recovery
+               ? startupRecoveryAvailable()
+               : !startupBlocked();
+}
+
 bool nativeInputOrigin(libinput_device *device)
 {
     if (!device)
@@ -368,11 +377,8 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
     {
         if (currentMode)
             return refreshCurrent();
-        if (((originalRestoration ||
-              interaction.scope().purpose == ProtectedInteraction::Purpose::Recovery)
-                 ? !startupRecoveryAvailable()
-                 : startupBlocked()) ||
-            closed || !supportedPresentation() || !Pointer::mgr() ||
+        if (!protectionAllowsScene(interaction.scope(), originalRestoration) || closed ||
+            !supportedPresentation() || !Pointer::mgr() ||
             !Pointer::mgr()->protectedCursorFenceReady())
             return false;
         auto *backend = nativeBackend();
@@ -1692,11 +1698,9 @@ void initializeProtectedDisplay(wl_display &display)
     endpoint = std::make_unique<ProtectedWireEndpoint>(
         display, attestDisplayOwner,
         [](const ProtectedInteraction::Scope &scope) -> std::unique_ptr<ProtectedScene> {
-            if ((scope.purpose == ProtectedInteraction::Purpose::Recovery
-                     ? !startupRecoveryAvailable()
-                     : startupBlocked()) ||
-                !supportedPresentation() || !active.expired() || draining() || !nativeBackend() ||
-                !g_pInputManager || !g_pSeatManager || !Pointer::mgr() || keysHeld() ||
+            if (!protectionAllowsScene(scope, false) || !supportedPresentation() ||
+                !active.expired() || draining() || !nativeBackend() || !g_pInputManager ||
+                !g_pSeatManager || !Pointer::mgr() || keysHeld() ||
                 !g_pInputManager->getKeysFromAllKBs().empty() ||
                 g_pInputManager->hasHeldButtons() || g_pInputManager->m_keyboards.empty() ||
                 g_pInputManager->m_keyboards.size() > 16 ||
@@ -1782,11 +1786,10 @@ namespace {
 bool startupBlocksProtectedScene()
 {
     const auto data = active.lock();
+    if (data && data->interaction.scope().purpose == ProtectedInteraction::Purpose::KeptAdoption)
+        return !protectionAllowsScene(data->interaction.scope(), false);
     return startupBlocked() &&
-           !(data &&
-             (data->originalRestoration ||
-              data->interaction.scope().purpose == ProtectedInteraction::Purpose::Recovery) &&
-             startupRecoveryAvailable());
+           !(data && protectionAllowsScene(data->interaction.scope(), data->originalRestoration));
 }
 } // namespace
 bool protectedDisplayActive()

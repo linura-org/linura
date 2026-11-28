@@ -161,7 +161,8 @@ bool NativeApprovalScope::valid() const
             ((purpose == ApprovalPurpose::ApplyDisplay ||
               purpose == ApprovalPurpose::RestoreOriginalDisplay ||
               purpose == ApprovalPurpose::FinalizeOriginalDisplay ||
-              purpose == ApprovalPurpose::ReleaseOrdinaryDisplay)
+              purpose == ApprovalPurpose::ReleaseOrdinaryDisplay ||
+              purpose == ApprovalPurpose::AdoptKeptDisplay)
                  ? !display->decisionDigest.isEmpty()
                  : (!digest(display->decisionDigest) ||
                     display->decisionDigest ==
@@ -172,7 +173,7 @@ bool NativeApprovalScope::valid() const
             (purpose != ApprovalPurpose::RestoreOriginalDisplay &&
              purpose != ApprovalPurpose::FinalizeOriginalDisplay &&
              purpose != ApprovalPurpose::ReleaseOrdinaryDisplay &&
-             intent->encode() != display->material))
+             purpose != ApprovalPurpose::AdoptKeptDisplay && intent->encode() != display->material))
             return false;
     } else if (display)
         return false;
@@ -210,7 +211,9 @@ bool NativeApprovalScope::valid() const
         }
     } else if (transition)
         return false;
-    const QString prefix = purpose == ApprovalPurpose::ReleaseOrdinaryDisplay
+    const QString prefix = purpose == ApprovalPurpose::AdoptKeptDisplay
+                               ? QStringLiteral("request:v010:display-kept-adoption:")
+                           : purpose == ApprovalPurpose::ReleaseOrdinaryDisplay
                                ? QStringLiteral("request:v010:display-ordinary-release:")
                            : purpose == ApprovalPurpose::FinalizeOriginalDisplay
                                ? QStringLiteral("request:v010:display-finalization:")
@@ -246,6 +249,7 @@ bool NativeApprovalScope::valid() const
     case ApprovalPurpose::RestoreOriginalDisplay:
     case ApprovalPurpose::FinalizeOriginalDisplay:
     case ApprovalPurpose::ReleaseOrdinaryDisplay:
+    case ApprovalPurpose::AdoptKeptDisplay:
         return true;
     }
     return false;
@@ -276,6 +280,8 @@ const char *NativeApprovalScope::authenticationAction() const noexcept
         return "org.linura.authority.finalize-original-display-restoration";
     case ApprovalPurpose::ReleaseOrdinaryDisplay:
         return "org.linura.authority.release-ordinary-display";
+    case ApprovalPurpose::AdoptKeptDisplay:
+        return "org.linura.authority.adopt-kept-display";
     case ApprovalPurpose::ApplyDisplay:
         return "org.linura.authority.apply-display-layout";
     case ApprovalPurpose::KeepDisplay:
@@ -292,7 +298,8 @@ bool NativeApprovalScope::isDisplay() const noexcept
            purpose == ApprovalPurpose::RevertDisplay ||
            purpose == ApprovalPurpose::RestoreOriginalDisplay ||
            purpose == ApprovalPurpose::FinalizeOriginalDisplay ||
-           purpose == ApprovalPurpose::ReleaseOrdinaryDisplay;
+           purpose == ApprovalPurpose::ReleaseOrdinaryDisplay ||
+           purpose == ApprovalPurpose::AdoptKeptDisplay;
 }
 
 QString NativeApprovalScope::protectedDisplayDigest() const

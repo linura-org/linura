@@ -100,7 +100,8 @@ bool NativeApproval::beginDisplay(const NativeApprovalScope &scope,
     const quint64 maximum = (scope.purpose == ApprovalPurpose::ApplyDisplay ||
                              scope.purpose == ApprovalPurpose::RestoreOriginalDisplay ||
                              scope.purpose == ApprovalPurpose::FinalizeOriginalDisplay ||
-                             scope.purpose == ApprovalPurpose::ReleaseOrdinaryDisplay)
+                             scope.purpose == ApprovalPurpose::ReleaseOrdinaryDisplay ||
+                             scope.purpose == ApprovalPurpose::AdoptKeptDisplay)
                                 ? ConversationMs
                                 : 15'000;
     if (!time || state_ != State::Idle || !scope.isDisplay() || !scope.valid() ||

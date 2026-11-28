@@ -202,6 +202,7 @@ class NamespaceContractTests(unittest.TestCase):
                 "org.linura.authority.finalize-original-display-restoration",
             ),
             ("ReleaseOrdinary", "org.linura.authority.release-ordinary-display"),
+            ("AdoptKept", "org.linura.authority.adopt-kept-display"),
         ):
             with (
                 self.subTest(purpose=purpose),

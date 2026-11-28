@@ -26,7 +26,7 @@ struct NativeStartupPort final
     std::function<unsigned()> phase;
     // Takes ownership only on success; all callers are independently admitted
     // protected-owner processes, never ordinary Wayland clients.
-    std::function<bool(int, bool, std::uint32_t)> admit;
+    std::function<bool(int, bool, std::uint32_t, std::string)> admit;
     // Separate protective purpose; its phase cannot admit an old operation.
     std::function<std::pair<unsigned, std::string>()> replacement;
     std::function<bool(int, std::uint32_t, const std::string &)> admitReplacement;

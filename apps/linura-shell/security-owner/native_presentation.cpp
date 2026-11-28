@@ -198,6 +198,10 @@ class NativePresentation::Impl final
                 explanation =
                     QStringLiteral("Authentication completed. Linura is repeating the "
                                    "independent recovery checks. Protection stays active.");
+            } else if (authenticationPurpose == ApprovalPurpose::AdoptKeptDisplay) {
+                title = QStringLiteral("Preparing display adoption");
+                explanation = QStringLiteral("Authentication completed. Linura is checking the "
+                                             "kept settings and current display protection.");
             } else if (authenticationPurpose == ApprovalPurpose::RestoreOriginalDisplay) {
                 title = QStringLiteral("Preparing display recovery");
                 explanation = QStringLiteral("Authentication completed. Linura is checking the "

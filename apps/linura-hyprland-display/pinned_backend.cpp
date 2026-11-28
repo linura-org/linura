@@ -46,6 +46,7 @@ static_assert(std::string_view(GIT_COMMIT_HASH) == UpstreamCommit,
               "Linura display integration requires the exact qualified Hyprland source");
 namespace {
 StartupFence startupFence;
+std::string startupRootInvocation;
 wl_event_source *startupEvents = nullptr;
 ReplacementProtectionFences replacementProtection;
 wl_event_source *replacementProtectionEvents = nullptr;
@@ -1312,7 +1313,7 @@ void initialize(wl_display &display, wl_event_loop &loop)
         nativeOutputName, attestDisplayOwner,
         NativeStartupPort{
             [] { return startupFence.phase(); },
-            [](int descriptor, bool ordinary, std::uint32_t guardPid) {
+            [](int descriptor, bool ordinary, std::uint32_t guardPid, std::string root) {
                 ucred peer{};
                 socklen_t size = sizeof(peer);
                 if (getsockopt(descriptor, SOL_SOCKET, SO_PEERCRED, &peer, &size) != 0 ||
@@ -1320,6 +1321,7 @@ void initialize(wl_display &display, wl_event_loop &loop)
                     static_cast<std::uint32_t>(peer.pid) != guardPid ||
                     !startupFence.retain(descriptor, ordinary))
                     return false;
+                startupRootInvocation = std::move(root);
                 startupEvents = wl_event_loop_add_fd(
                     g_pCompositor->m_wlEventLoop, descriptor, WL_EVENT_READABLE,
                     [](int, uint32_t, void *) {
@@ -1418,6 +1420,11 @@ bool retireNativePowerFence() noexcept
 bool startupRecoveryAvailable()
 {
     return startupFence.recoveryAvailable();
+}
+bool keptAdoptionReviewProtectionCurrent(const KeptAdoptionReviewProtection &protection)
+{
+    return backend && replacementProtection.permitsReview(startupFence, startupRootInvocation,
+                                                          backend->securityEpoch, protection);
 }
 bool startupBlocked()
 {

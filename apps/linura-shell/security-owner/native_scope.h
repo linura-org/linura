@@ -42,6 +42,7 @@ enum class ApprovalPurpose {
     RestoreOriginalDisplay = 11,
     FinalizeOriginalDisplay = 12,
     ReleaseOrdinaryDisplay = 13,
+    AdoptKeptDisplay = 14,
 };
 
 // Exact native presentation material in addition to the ORIGINAL canonical

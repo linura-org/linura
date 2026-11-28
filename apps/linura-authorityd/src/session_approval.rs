@@ -48,6 +48,15 @@ impl linura_control::OrdinaryDisplayReleaseAuthorizer for NativeSessionApprovalA
     }
 }
 
+impl linura_control::KeptDisplayAdoptionAuthorizer for NativeSessionApprovalAuthorizer {
+    fn authorize_kept_adoption(
+        &self,
+        review: &linura_control::KeptDisplayAdoptionReview,
+    ) -> Result<TrustedHumanApproval, String> {
+        crate::display_approval::authorize_kept_adoption(&self.channel, &self.principal, review)
+    }
+}
+
 impl ManagedApprovalAuthorizer for NativeSessionApprovalAuthorizer {
     fn authorize(
         &self,

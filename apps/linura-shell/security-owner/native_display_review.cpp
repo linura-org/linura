@@ -59,6 +59,7 @@ nativeDisplayReviewPages(const NativeApprovalScope &scope, const NativeDisplaySn
             }))
             return std::nullopt;
     const bool ordinary = scope.purpose == ApprovalPurpose::ReleaseOrdinaryDisplay;
+    const bool kept = scope.purpose == ApprovalPurpose::AdoptKeptDisplay;
     const bool terminal = scope.purpose == ApprovalPurpose::FinalizeOriginalDisplay || ordinary;
     const bool recovery = scope.purpose == ApprovalPurpose::RestoreOriginalDisplay;
     if (ordinary) {
@@ -71,13 +72,14 @@ nativeDisplayReviewPages(const NativeApprovalScope &scope, const NativeDisplaySn
         if (!material || !material->nativeOptions(snapshot, intent->baseline.topology, scope.lock))
             return std::nullopt;
     }
-    const auto purpose = ordinary   ? QStringLiteral("Finish display change")
+    const auto purpose = kept       ? QStringLiteral("Adopt kept")
+                         : ordinary ? QStringLiteral("Finish display change")
                          : terminal ? QStringLiteral("Finish recovery")
                          : recovery ? QStringLiteral("Restore original")
                          : scope.purpose == ApprovalPurpose::ApplyDisplay ? QStringLiteral("Apply")
                          : scope.purpose == ApprovalPurpose::KeepDisplay  ? QStringLiteral("Keep")
                                                                          : QStringLiteral("Revert");
-    if (!recovery && !terminal && scope.purpose != ApprovalPurpose::ApplyDisplay) {
+    if (!kept && !recovery && !terminal && scope.purpose != ApprovalPurpose::ApplyDisplay) {
         // Apply already reviewed every setting and authenticated the canonical
         // plan. The fixed confirmation window needs one fresh human decision,
         // not another multi-page review or administrator conversation.
@@ -175,6 +177,8 @@ nativeDisplayReviewPages(const NativeApprovalScope &scope, const NativeDisplaySn
          : terminal ? QStringLiteral("Finish only this verified recovery. Existing session-lock "
                                      "protection stays active. Ordinary content returns only "
                                      "after the final independent checks complete.")
+         : kept     ? QStringLiteral("Adopt the kept display settings under the current "
+                                         "display protection. Session-lock protection stays active.")
          : recovery ? QStringLiteral("Restore only the original display settings. This "
                                      "approval cannot apply a different layout, unlock the "
                                      "session or authorize a power transition.")

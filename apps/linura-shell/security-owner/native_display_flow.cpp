@@ -2,6 +2,7 @@
 #include "native_display_restoration.h"
 #include "native_display_finalization.h"
 #include "native_display_ordinary_release.h"
+#include "native_display_kept_adoption.h"
 #include "native_wayland_lock.h"
 #include "native_presentation.h"
 #include "authentication_agent.h"
@@ -36,7 +37,8 @@ NativeDisplayFlow::create(NativeApprovalScope scope, NativeWaylandLock &backend,
         presentation.thread() != QThread::currentThread() ||
         authentication.thread() != QThread::currentThread() ||
         (scope.purpose != ApprovalPurpose::ApplyDisplay &&
-         scope.purpose != ApprovalPurpose::RestoreOriginalDisplay) ||
+         scope.purpose != ApprovalPurpose::RestoreOriginalDisplay &&
+         scope.purpose != ApprovalPurpose::AdoptKeptDisplay) ||
         !scope.valid() || !revalidate || !revalidate() || !backend.available() ||
         !presentation.ready() || !authentication.registered())
         return {};
@@ -54,6 +56,14 @@ NativeDisplayFlow::create(NativeApprovalScope scope, NativeWaylandLock &backend,
             !recovery->nativeOptions(*snapshot, intent->baseline.topology, scope.lock))
             return {};
     }
+    QString keptRoot;
+    if (scope.purpose == ApprovalPurpose::AdoptKeptDisplay) {
+        const auto kept = NativeDisplayKeptAdoptionIntent::parse(scope.display->material);
+        if (!kept || !kept->matchesCurrent(*snapshot, intent->baseline.topology, scope.lock,
+                                           kept->protectionInvocation()))
+            return {};
+        keptRoot = kept->protectionInvocation();
+    }
     const auto pages = nativeDisplayReviewPages(scope, *snapshot);
     if (!pages || pages->empty())
         return {};
@@ -61,6 +71,7 @@ NativeDisplayFlow::create(NativeApprovalScope scope, NativeWaylandLock &backend,
         new NativeDisplayFlow(std::move(scope), *intent, *snapshot, backend, presentation,
                               authentication, std::move(control), std::move(revalidate)));
     flow->last_ = *clock;
+    flow->prompt_.keptRoot = std::move(keptRoot);
     flow->deadlineBoot_ = flow->scope_.display->deadlineBootMs;
     flow->pageCount_ = pages->size();
     if (!flow->refreshPresentation() ||
@@ -82,6 +93,8 @@ NativeDisplayFlow::NativeDisplayFlow(NativeApprovalScope scope, NativeDisplayInt
       prompt_{scope_.protectedDisplayDigest(),
               scope_.purpose == ApprovalPurpose::RestoreOriginalDisplay
                   ? NativeDisplayPromptScope::Purpose::Recovery
+              : scope_.purpose == ApprovalPurpose::AdoptKeptDisplay
+                  ? NativeDisplayPromptScope::Purpose::KeptAdoption
                   : NativeDisplayPromptScope::Purpose::Apply,
               scope_.display->deadlineUnixMs, scope_.display->deadlineBootMs},
       backend_(backend), presentation_(presentation), authentication_(authentication),

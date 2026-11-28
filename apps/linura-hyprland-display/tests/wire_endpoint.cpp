@@ -111,10 +111,12 @@ class Harness final
             },
             NativeStartupPort{
                 [this, startupFixture] { return startupFixture ? startup.phase() : 1U; },
-                [this, startupFixture](int fd, bool ordinary, std::uint32_t guardPid) {
+                [this, startupFixture](int fd, bool ordinary, std::uint32_t guardPid,
+                                       const std::string &root) {
                     // Portable transport fixture only, not root peer/native
                     // startup evidence. Production separately requires root.
-                    return startupFixture && guardPid == static_cast<std::uint32_t>(getpid()) &&
+                    return startupFixture && root == "5817b18b-be64-4854-87d4-e49f0093342a" &&
+                           guardPid == static_cast<std::uint32_t>(getpid()) &&
                            startup.retain(fd, ordinary);
                 },
                 [this] {
@@ -610,15 +612,15 @@ void startupTransferIsOriginalOneUseAndNeverAWrite()
         owner.discardSnapshots();
         int lease[2]{};
         assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, lease) == 0);
-        linura_display_manager_v1_admit_startup(owner.manager, lease[0], ordinary ? 1U : 0U,
-                                                static_cast<std::uint32_t>(getpid()),
-                                                "a12ae886-0dd7-48de-ab8c-d42dc17e2389");
+        linura_display_manager_v1_admit_startup(
+            owner.manager, lease[0], ordinary ? 1U : 0U, static_cast<std::uint32_t>(getpid()),
+            "5817b18b-be64-4854-87d4-e49f0093342a", "a12ae886-0dd7-48de-ab8c-d42dc17e2389");
         owner.sync();
         assert(owner.snapshot().startupPhase == 0); // Cannot transfer between invocations.
         owner.discardSnapshots();
-        linura_display_manager_v1_admit_startup(owner.manager, lease[0], ordinary ? 1U : 0U,
-                                                static_cast<std::uint32_t>(getpid()),
-                                                "74e3ca24-b38b-4b62-9671-ae32dc38fd57");
+        linura_display_manager_v1_admit_startup(
+            owner.manager, lease[0], ordinary ? 1U : 0U, static_cast<std::uint32_t>(getpid()),
+            "5817b18b-be64-4854-87d4-e49f0093342a", "74e3ca24-b38b-4b62-9671-ae32dc38fd57");
         owner.sync();
         assert(close(lease[0]) == 0); // Receiver owns its independent original reference.
         const auto &admitted = owner.snapshot();
@@ -626,9 +628,9 @@ void startupTransferIsOriginalOneUseAndNeverAWrite()
         owner.discardSnapshots();
         int replacement[2]{};
         assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, replacement) == 0);
-        linura_display_manager_v1_admit_startup(owner.manager, replacement[0], 1,
-                                                static_cast<std::uint32_t>(getpid()),
-                                                "74e3ca24-b38b-4b62-9671-ae32dc38fd57");
+        linura_display_manager_v1_admit_startup(
+            owner.manager, replacement[0], 1, static_cast<std::uint32_t>(getpid()),
+            "5817b18b-be64-4854-87d4-e49f0093342a", "74e3ca24-b38b-4b62-9671-ae32dc38fd57");
         owner.sync();
         assert(owner.snapshot().startupPhase == (ordinary ? 1U : 2U));
         owner.discardSnapshots();
@@ -636,9 +638,9 @@ void startupTransferIsOriginalOneUseAndNeverAWrite()
         const auto &lost = owner.snapshot();
         assert(lost.startupPhase == 3 && lost.fenced);
         owner.discardSnapshots();
-        linura_display_manager_v1_admit_startup(owner.manager, replacement[0], 1,
-                                                static_cast<std::uint32_t>(getpid()),
-                                                "74e3ca24-b38b-4b62-9671-ae32dc38fd57");
+        linura_display_manager_v1_admit_startup(
+            owner.manager, replacement[0], 1, static_cast<std::uint32_t>(getpid()),
+            "5817b18b-be64-4854-87d4-e49f0093342a", "74e3ca24-b38b-4b62-9671-ae32dc38fd57");
         owner.sync();
         assert(owner.snapshot().startupPhase == 3 && server.native.writes == 0);
         assert(close(replacement[0]) == 0 && close(replacement[1]) == 0);
@@ -690,7 +692,8 @@ void separateRootProtectionCannotReviveOriginalAdmission()
     assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, original) == 0);
     assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, next) == 0);
     linura_display_manager_v1_admit_startup(owner.manager, original[0], 1,
-                                            static_cast<std::uint32_t>(getpid()), instance);
+                                            static_cast<std::uint32_t>(getpid()),
+                                            "5817b18b-be64-4854-87d4-e49f0093342a", instance);
     owner.sync();
     assert(close(original[0]) == 0);
     linura_display_manager_v1_admit_replacement_protection(
@@ -765,9 +768,9 @@ void originalRestorationNeverBorrowsOrdinaryAdmissionOrReplays()
         assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, lease) == 0);
         assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, grant) == 0);
         // The fixture models only phase/transport routing, never Root admission.
-        linura_display_manager_v1_admit_startup(owner.manager, lease[0], fault == 1 ? 1U : 0U,
-                                                static_cast<std::uint32_t>(getpid()),
-                                                "74e3ca24-b38b-4b62-9671-ae32dc38fd57");
+        linura_display_manager_v1_admit_startup(
+            owner.manager, lease[0], fault == 1 ? 1U : 0U, static_cast<std::uint32_t>(getpid()),
+            "5817b18b-be64-4854-87d4-e49f0093342a", "74e3ca24-b38b-4b62-9671-ae32dc38fd57");
         owner.sync();
         close(lease[0]);
         auto &sample = owner.snapshot();

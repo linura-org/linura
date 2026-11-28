@@ -180,7 +180,7 @@ class Harness final
                                    ? 1U
                                    : 2U;
                     },
-                    [](int, bool, std::uint32_t) { return false; },
+                    [](int, bool, std::uint32_t, const std::string &) { return false; },
                     [this] {
                         const std::lock_guard lock(backend.mutex);
                         return replacementState;

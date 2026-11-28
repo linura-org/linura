@@ -14,6 +14,7 @@
 #include "native_transition_fence.h"
 #include "native_display_watchdog.h"
 #include "native_display_flow.h"
+#include "native_display_kept_adoption.h"
 #include "native_display_finalization.h"
 #include "native_display_ordinary_release.h"
 #include "peer_guard.h"
@@ -743,7 +744,8 @@ bool NativeRuntime::armDisplayApproval(const QDBusMessage &received,
         (scope.purpose != ApprovalPurpose::ApplyDisplay &&
          scope.purpose != ApprovalPurpose::RestoreOriginalDisplay &&
          scope.purpose != ApprovalPurpose::FinalizeOriginalDisplay &&
-         scope.purpose != ApprovalPurpose::ReleaseOrdinaryDisplay) ||
+         scope.purpose != ApprovalPurpose::ReleaseOrdinaryDisplay &&
+         scope.purpose != ApprovalPurpose::AdoptKeptDisplay) ||
         !scope.valid() || scope.lock != identity() || impl_->approvalScope ||
         impl_->displayRetiring ||
         (scope.purpose != ApprovalPurpose::FinalizeOriginalDisplay &&
@@ -773,8 +775,17 @@ bool NativeRuntime::armDisplayApproval(const QDBusMessage &received,
     // not present another protected approval over that unresolved native fence.
     // This is a refusal-only current-state check, never new mutation authority.
     const bool recovery = scope.purpose == ApprovalPurpose::RestoreOriginalDisplay;
-    if (recovery ? !impl_->backend->displayRecoveryApprovalAvailable()
-                 : !impl_->backend->displayAllowsSecurityTransition()) {
+    const bool kept = scope.purpose == ApprovalPurpose::AdoptKeptDisplay;
+    std::optional<NativePeerIdentity> keptRoot;
+    if (kept) {
+        const auto intent = NativeDisplayKeptAdoptionIntent::parse(scope.display->material);
+        keptRoot = impl_->peers->namedPeer(NativePeerPurpose::DisplayProtection);
+        if (!intent || !keptRoot ||
+            keptRoot->serviceInvocation !=
+                QString(intent->protectionInvocation()).remove(QLatin1Char('-')))
+            return false;
+    } else if (recovery ? !impl_->backend->displayRecoveryApprovalAvailable()
+                        : !impl_->backend->displayAllowsSecurityTransition()) {
         // Only the settled locked session exposes the recheck input. In an
         // unlocked session the caller receives an unsupported/blocked result,
         // without a fake interactive confirmation surface.
@@ -789,11 +800,13 @@ bool NativeRuntime::armDisplayApproval(const QDBusMessage &received,
     const auto lock = identity();
     auto display = NativeDisplayFlow::create(
         scope, *impl_->backend, *impl_->presentation, *impl_->authentication, *peer,
-        [this, peer = *peer, lock] {
+        [this, peer = *peer, lock, keptRoot] {
             return impl_->initialized && identity() == lock && impl_->currentSession() &&
                    !impl_->transitionFence.active() && !impl_->sleepFence.active() &&
                    !impl_->unlockRequestLock && !impl_->transitionRequest &&
-                   impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, peer);
+                   impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, peer) &&
+                   (!keptRoot ||
+                    impl_->peers->stillCurrent(NativePeerPurpose::DisplayProtection, *keptRoot));
         });
     if (!display) {
         impl_->refreshPresentation();

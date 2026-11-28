@@ -250,6 +250,41 @@ void replacementProtectionDoesNotEvictHistoryAtCapacity()
     assert(!replacements.retain(original, -1, rootInvocation(1)));
     assert(replacements.retainedCount() == ReplacementProtectionFences::Maximum);
 }
+
+void keptReviewRequiresSameLiveRootBasisAndEpoch()
+{
+    StartupFence startup;
+    ReplacementProtectionFences replacements;
+    const auto original = rootInvocation(1);
+    const auto replacement = rootInvocation(2);
+    using Basis = KeptAdoptionReviewProtection::Basis;
+    const KeptAdoptionReviewProtection before{Basis::StartupRecovery, original, 7};
+    const KeptAdoptionReviewProtection after{Basis::ReplacementRecovery, replacement, 7};
+    const auto permitted = [&](const KeptAdoptionReviewProtection &scope, std::uint64_t epoch = 7) {
+        return replacements.permitsReview(startup, original, epoch, scope);
+    };
+    assert(!permitted(before) && !permitted(after));
+    std::array<int, 2> first{}, second{}, third{};
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, first.data()) == 0);
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, second.data()) == 0);
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, third.data()) == 0);
+    assert(startup.retain(first[0], false));
+    assert(permitted(before) && !permitted(after));
+    assert(!permitted(before, 8));
+    assert(!permitted({Basis::StartupRecovery, replacement, 7}));
+    assert(close(first[1]) == 0);
+    assert(!permitted(before) && !permitted(after));
+    assert(replacements.retain(startup, second[0], replacement));
+    assert(!permitted(before) && permitted(after));
+    assert(!permitted(after, 8));
+    assert(!permitted({Basis::StartupRecovery, replacement, 7}));
+    assert(close(second[1]) == 0);
+    assert(!permitted(after));
+    assert(replacements.retain(startup, third[0], rootInvocation(3)));
+    assert(!permitted(after));
+    assert(permitted({Basis::ReplacementRecovery, rootInvocation(3), 7}));
+    assert(close(third[1]) == 0);
+}
 } // namespace
 
 int main()
@@ -259,6 +294,7 @@ int main()
     separateReplacementProtection();
     failedReplacementReceiveStaysSpent();
     replacementProtectionDoesNotEvictHistoryAtCapacity();
+    keptReviewRequiresSameLiveRootBasisAndEpoch();
     StartupFence absent;
     assert(!absent.guardAlive() && !absent.ordinaryAllowed());
     assert(!absent.authenticatesGrantPeer(-1) && !absent.recoveryAvailable());

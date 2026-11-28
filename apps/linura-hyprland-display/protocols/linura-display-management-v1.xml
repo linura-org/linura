@@ -25,12 +25,14 @@
     <request name="admit_startup">
       <description summary="retain the original supervised startup lease">
         Only the freshly admitted protected owner may transfer the root
-        protection service's original descriptor. This cannot restore outputs,
+        protection service's original descriptor together with its attested
+        service invocation. This cannot restore outputs,
         change lock state, renew a timer or replace an earlier admission.
       </description>
       <arg name="lease" type="fd"/>
       <arg name="ordinary_allowed" type="uint"/>
       <arg name="guard_pid" type="uint"/>
+      <arg name="root_invocation" type="string"/>
       <arg name="compositor_instance" type="string"/>
     </request>
     <request name="admit_replacement_protection">

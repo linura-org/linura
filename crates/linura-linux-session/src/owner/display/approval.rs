@@ -17,6 +17,7 @@ pub enum NativeDisplayApprovalPurpose {
     RestoreOriginal,
     FinalizeOriginal,
     ReleaseOrdinary,
+    AdoptKept,
 }
 impl NativeDisplayApprovalPurpose {
     fn wire(self) -> u32 {
@@ -27,6 +28,7 @@ impl NativeDisplayApprovalPurpose {
             Self::RestoreOriginal => 11,
             Self::FinalizeOriginal => 12,
             Self::ReleaseOrdinary => 13,
+            Self::AdoptKept => 14,
         }
     }
 
@@ -42,6 +44,7 @@ impl NativeDisplayApprovalPurpose {
             NativeDisplayApprovalPurpose::ReleaseOrdinary => {
                 "org.linura.authority.release-ordinary-display"
             }
+            NativeDisplayApprovalPurpose::AdoptKept => "org.linura.authority.adopt-kept-display",
             NativeDisplayApprovalPurpose::Keep | NativeDisplayApprovalPurpose::Revert => {
                 return Err("display decisions require the retained native attempt".into());
             }
@@ -196,6 +199,34 @@ impl NativeDisplayApprovalRequest {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn new_kept_adoption(
+        principal: PrincipalId,
+        request: RequestId,
+        plan: PlanId,
+        request_digest: ComponentDigest,
+        observation_digest: ComponentDigest,
+        review_digest: ComponentDigest,
+        material: &str,
+        reason: &str,
+        budget: Duration,
+    ) -> Result<Self, String> {
+        Self::at(
+            principal,
+            request,
+            plan,
+            request_digest,
+            observation_digest,
+            review_digest,
+            material,
+            reason,
+            budget,
+            unix_ms()?,
+            boot_ms()?,
+            NativeDisplayApprovalPurpose::AdoptKept,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn at(
         principal: PrincipalId,
         request: RequestId,
@@ -211,6 +242,7 @@ impl NativeDisplayApprovalRequest {
         purpose: NativeDisplayApprovalPurpose,
     ) -> Result<Self, String> {
         let maximum = match purpose {
+            NativeDisplayApprovalPurpose::AdoptKept => linura_core::MAX_DISPLAY_KEPT_ADOPTION_BYTES,
             NativeDisplayApprovalPurpose::ReleaseOrdinary => {
                 linura_core::MAX_DISPLAY_ORDINARY_RELEASE_BYTES
             }
@@ -236,6 +268,14 @@ impl NativeDisplayApprovalRequest {
             return Err("native display interaction material/window is unsupported".into());
         }
         let (lock, prefix) = match purpose {
+            NativeDisplayApprovalPurpose::AdoptKept => (
+                linura_core::DisplayKeptAdoptionMaterial::decode(material)
+                    .map_err(|e| e.to_string())?
+                    .current()
+                    .lock()
+                    .clone(),
+                "request:v010:display-kept-adoption:",
+            ),
             NativeDisplayApprovalPurpose::ReleaseOrdinary => (
                 linura_core::DisplayOrdinaryReleaseMaterial::decode(material)
                     .map_err(|e| e.to_string())?
@@ -983,5 +1023,64 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn kept_adoption_approval_is_bound_to_its_own_purpose_and_login() {
+        let source = fixture();
+        let material = include_str!(
+            "../../../../linura-core/src/display_recovery/fixtures/kept-adoption-root.txt"
+        )
+        .trim_end_matches('\n');
+        let request = "request:v010:display-kept-adoption:review";
+        let make = |purpose, request, principal| {
+            NativeDisplayApprovalRequest::at(
+                value(PrincipalId::new(principal)),
+                value(RequestId::new(request)),
+                value(PlanId::new(request)),
+                source.request_digest,
+                source.observation_digest,
+                source.review_digest,
+                material,
+                "Adopt the kept settings",
+                Duration::from_secs(60),
+                100,
+                200,
+                purpose,
+            )
+        };
+        let purpose = NativeDisplayApprovalPurpose::AdoptKept;
+        let authorized = value(make(purpose, request, "unix:uid:1000"));
+        assert_eq!(value(authorized.wire()).7, 14);
+        assert_eq!(
+            purpose.authentication_action(),
+            Ok("org.linura.authority.adopt-kept-display")
+        );
+        assert!(authorized.remaining_at(100, 60_200).is_err());
+        assert!(make(purpose, request, "unix:uid:1001").is_err());
+        assert!(
+            make(
+                purpose,
+                "request:v010:display-layout:review",
+                "unix:uid:1000"
+            )
+            .is_err()
+        );
+        assert!(
+            make(
+                NativeDisplayApprovalPurpose::Apply,
+                request,
+                "unix:uid:1000"
+            )
+            .is_err()
+        );
+        assert!(
+            make(
+                NativeDisplayApprovalPurpose::RestoreOriginal,
+                request,
+                "unix:uid:1000"
+            )
+            .is_err()
+        );
     }
 }

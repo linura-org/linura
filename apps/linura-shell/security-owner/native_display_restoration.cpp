@@ -1,4 +1,5 @@
 #include "native_display_restoration.h"
+#include "native_display_kept_adoption.h"
 #include "native_display_finalization.h"
 #include "native_display_ordinary_release.h"
 
@@ -168,6 +169,10 @@ std::optional<NativeDisplayIntent> nativeDisplayApprovalIntent(const NativeAppro
 {
     if (!scope.display || !scope.isDisplay())
         return std::nullopt;
+    if (scope.purpose == ApprovalPurpose::AdoptKeptDisplay) {
+        const auto kept = NativeDisplayKeptAdoptionIntent::parse(scope.display->material);
+        return kept ? std::optional(kept->current()) : std::nullopt;
+    }
     if (scope.purpose == ApprovalPurpose::ReleaseOrdinaryDisplay) {
         const auto release = NativeDisplayOrdinaryReleaseIntent::parse(scope.display->material);
         return release && release->currentLock == scope.lock

@@ -184,6 +184,11 @@ kind = "polkit-action"
 status = "active"
 
 [[identifier]]
+id = "org.linura.authority.adopt-kept-display"
+kind = "polkit-action"
+status = "active"
+
+[[identifier]]
 id = "org.linura.authority.enable-protective-lock"
 kind = "polkit-action"
 status = "active"
@@ -408,6 +413,13 @@ source = "crates/linura-linux-session/src/owner/display/approval.rs"
 usage = "native-approval-action"
 token = '"org.linura.authority.release-ordinary-display"'
 action = "org.linura.authority.release-ordinary-display"
+policy = "packaging/polkit-1/actions/org.linura.authority.policy"
+
+[[polkit_binding]]
+source = "crates/linura-linux-session/src/owner/display/approval.rs"
+usage = "native-approval-action"
+token = '"org.linura.authority.adopt-kept-display"'
+action = "org.linura.authority.adopt-kept-display"
 policy = "packaging/polkit-1/actions/org.linura.authority.policy"
 
 [[polkit_binding]]

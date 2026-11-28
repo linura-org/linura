@@ -967,7 +967,8 @@ bool NativeWaylandLock::showProtectedDisplay(const NativeDisplayPromptScope &sco
     const auto current = impl_->displayConnection->sample();
     const auto now = NativeDisplayClock::sample();
     const auto maximum = (scope.purpose == NativeDisplayPromptScope::Purpose::Apply ||
-                          scope.purpose == NativeDisplayPromptScope::Purpose::Recovery)
+                          scope.purpose == NativeDisplayPromptScope::Purpose::Recovery ||
+                          scope.purpose == NativeDisplayPromptScope::Purpose::KeptAdoption)
                              ? 60'000U
                              : 15'000U;
     if (!current || !now || current->compositor != impl_->displayInvocation ||
@@ -981,7 +982,13 @@ bool NativeWaylandLock::showProtectedDisplay(const NativeDisplayPromptScope &sco
         scope.deadlineBootMs - now->bootMs > maximum)
         return false;
     const NativeDisplayLayout *expected = nullptr;
-    if (scope.purpose == NativeDisplayPromptScope::Purpose::Recovery) {
+    if (scope.purpose == NativeDisplayPromptScope::Purpose::KeptAdoption) {
+        if (!current->fenced || (current->startupPhase != 2 && current->startupPhase != 3) ||
+            current->securityEpoch == 0 ||
+            current->securityEpoch == std::numeric_limits<quint64>::max())
+            return false;
+        expected = &intent.baseline;
+    } else if (scope.purpose == NativeDisplayPromptScope::Purpose::Recovery) {
         if (current->startupPhase != 2 || !current->fenced)
             return false;
         expected = &intent.baseline;
@@ -1041,12 +1048,21 @@ bool NativeWaylandLock::showProtectedDisplay(const NativeDisplayPromptScope &sco
     impl_->protectedTopology = current->topology.generation;
     impl_->invalidateOutputConfiguration();
     const auto digest = scope.digest.toLatin1();
-    impl_->protectedInteraction = linura_protected_display_manager_v1_begin(
-        impl_->protectedManager, digest.constData(), static_cast<quint32>(scope.purpose),
-        static_cast<quint32>(scope.deadlineUnixMs >> 32U),
-        static_cast<quint32>(scope.deadlineUnixMs),
-        static_cast<quint32>(scope.deadlineBootMs >> 32U),
-        static_cast<quint32>(scope.deadlineBootMs));
+    const auto wallHi = static_cast<quint32>(scope.deadlineUnixMs >> 32U);
+    const auto wallLo = static_cast<quint32>(scope.deadlineUnixMs);
+    const auto bootHi = static_cast<quint32>(scope.deadlineBootMs >> 32U);
+    const auto bootLo = static_cast<quint32>(scope.deadlineBootMs);
+    if (scope.purpose == NativeDisplayPromptScope::Purpose::KeptAdoption) {
+        impl_->protectedInteraction = linura_protected_display_manager_v1_begin_kept_adoption(
+            impl_->protectedManager, digest.constData(), scope.keptRoot.toLatin1().constData(),
+            current->startupPhase == 3 ? 1U : 0U,
+            static_cast<quint32>(current->securityEpoch >> 32U),
+            static_cast<quint32>(current->securityEpoch), wallHi, wallLo, bootHi, bootLo);
+    } else {
+        impl_->protectedInteraction = linura_protected_display_manager_v1_begin(
+            impl_->protectedManager, digest.constData(), static_cast<quint32>(scope.purpose),
+            wallHi, wallLo, bootHi, bootLo);
+    }
     static const linura_protected_display_interaction_v1_listener listener{Impl::protectedState,
                                                                            Impl::protectedDenied};
     if (!impl_->protectedInteraction ||
@@ -2170,12 +2186,12 @@ std::optional<NativePinnedDisplaySample> NativeWaylandLock::displayStartupSample
     return impl_->displayConnection->sample();
 }
 bool NativeWaylandLock::admitDisplayStartup(int lease, bool ordinary, quint32 guardPid,
-                                            const QString &compositor)
+                                            const QString &root, const QString &compositor)
 {
     if (thread() != QThread::currentThread() || !impl_->initialized || impl_->painting ||
         impl_->pumping)
         return false;
-    return impl_->displayConnection->admitStartup(lease, ordinary, guardPid, compositor);
+    return impl_->displayConnection->admitStartup(lease, ordinary, guardPid, root, compositor);
 }
 std::optional<NativeReplacementProtectionSample> NativeWaylandLock::replacementDisplayProtection()
 {

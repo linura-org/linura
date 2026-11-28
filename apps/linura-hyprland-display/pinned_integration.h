@@ -23,6 +23,7 @@ class OriginalFinalizationGrant;
 class OriginalCompletionGrant;
 class OrdinaryReleaseGrant;
 class OwnedNativeFd;
+struct KeptAdoptionReviewProtection;
 [[nodiscard]] bool nativePowerFenceHeld() noexcept;
 [[nodiscard]] bool retireNativePowerFence() noexcept;
 [[nodiscard]] std::unique_ptr<OriginalFinalizationGrant>
@@ -83,6 +84,7 @@ void shutdown();
 [[nodiscard]] bool startupBlocked();
 // Private presentation eligibility only, never original restoration authority.
 [[nodiscard]] bool startupRecoveryAvailable();
+[[nodiscard]] bool keptAdoptionReviewProtectionCurrent(const KeptAdoptionReviewProtection &);
 // Atomic compositor-thread admission: a live/failed display reservation cannot
 // lose protected lock state or change its security epoch before restoration.
 [[nodiscard]] bool lockReleased();

@@ -1318,7 +1318,12 @@ identity does not establish protection or a live grant; those remain separate
 requirements of the future prepared native adoption handoff.
 
 Control's kept-adoption handoff requires its own protected administrator
-interaction over the exact canonical review and full material. After approval
+interaction over the exact canonical review and full material. The owner
+validates the current baseline and the attested protection-service invocation
+before invoking the dedicated Polkit action. The compositor accepts the
+review only under the same live recovery lease and native security epoch.
+Lease loss closes the review and leaves startup protection in place. The
+review grants no output write or release of protection. After approval
 it retains that reviewed material, takes fresh observations, and compares
 the unchanged predecessor, replacement protection basis and security epoch,
 policy, and complete desired effect. Adoption and ordinary succession use the

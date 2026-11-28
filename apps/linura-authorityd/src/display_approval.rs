@@ -114,6 +114,47 @@ pub(crate) fn authorize_ordinary_release(
     ))
 }
 
+pub(crate) fn authorize_kept_adoption(
+    channel: &NativeSessionChannel,
+    principal: &PrincipalId,
+    review: &linura_control::KeptDisplayAdoptionReview,
+) -> Result<TrustedHumanApproval, String> {
+    let challenge = review.challenge();
+    if challenge.principal() != principal
+        || challenge.change_key() != "adopt_kept"
+        || challenge.approval_class() != ManagedApprovalClass::Administrator
+    {
+        return Err("kept adoption approval has another principal/class/purpose".into());
+    }
+    let effect = linura_provider_sdk::display_kept_adoption_effect(review.material())?;
+    if effect.resource != *challenge.resource()
+        || effect.canonical_payload.as_slice() != challenge.desired_value().as_bytes()
+    {
+        return Err("kept adoption material differs from the canonical challenge".into());
+    }
+    let request = NativeDisplayApprovalRequest::new_kept_adoption(
+        principal.clone(),
+        challenge.request_id().clone(),
+        challenge.plan_id().clone(),
+        super::session_approval::digest(challenge.request_digest())?,
+        super::session_approval::digest(challenge.observation_digest())?,
+        super::session_approval::digest(challenge.review_digest())?,
+        review.material(),
+        challenge.reason(),
+        INTERACTION_BUDGET,
+    )?;
+    complete(
+        &ProductionPort { channel },
+        &request,
+        &|| request.remaining(),
+        &thread::sleep,
+    )?;
+    Ok(TrustedHumanApproval::from_authorized_challenge(
+        principal.clone(),
+        challenge,
+    ))
+}
+
 fn request(
     principal: &PrincipalId,
     challenge: &ManagedApprovalChallenge,
