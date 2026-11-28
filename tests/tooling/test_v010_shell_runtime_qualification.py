@@ -375,7 +375,7 @@ class V010ShellRuntimeQualificationTests(unittest.TestCase):
             workflow = root / ".github/workflows/v010-shell-runtime-qualification.yml"
             text = workflow.read_text(encoding="utf-8")
             marker = "key: linura-v010-prepared-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('contracts/v010-shell-runtime-substrate.toml', 'qualification/v010/shell-runtime/prepare-substrate.sh', 'tools/arch_qualification_package_inputs.py', 'contracts/s21-hyprland-build-environment.toml', 'tools/hyprland_display_environment.py') }}"
-            index = text.rfind(marker)
+            index = text.index(marker, text.index("  runtime:"))
             self.assertGreaterEqual(index, 0)
             workflow.write_text(
                 text[:index]
@@ -395,7 +395,7 @@ class V010ShellRuntimeQualificationTests(unittest.TestCase):
             "contracts/s21-hyprland-build-environment.toml",
             "tools/hyprland_display_environment.py",
         ):
-            for cache_index in (0, 1):
+            for cache_index in range(3):
                 with self.subTest(input_path=input_path, cache_index=cache_index):
                     with tempfile.TemporaryDirectory() as temp_dir:
                         root = Path(temp_dir)
@@ -411,7 +411,7 @@ class V010ShellRuntimeQualificationTests(unittest.TestCase):
                             for i, line in enumerate(lines)
                             if "key: linura-v010-prepared-v1-" in line
                         ]
-                        self.assertEqual(len(cache_lines), 2)
+                        self.assertEqual(len(cache_lines), 3)
                         index = cache_lines[cache_index]
                         self.assertIn(", '" + input_path + "'", lines[index])
                         lines[index] = lines[index].replace(
@@ -420,9 +420,7 @@ class V010ShellRuntimeQualificationTests(unittest.TestCase):
                         workflow.write_text("".join(lines), encoding="utf-8")
                         result = self._run(root)
                         self.assertNotEqual(result.returncode, 0)
-                        self.assertIn(
-                            "prepared runtime cache key must bind", result.stderr
-                        )
+                        self.assertIn("cache key must bind", result.stderr)
 
     def test_builder_cached_base_image_must_still_be_digest_verified(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -2441,7 +2439,7 @@ class V010ShellRuntimeQualificationTests(unittest.TestCase):
             text = workflow.read_text(encoding="utf-8")
             marker = "          fail-on-cache-miss: true\n"
             self.assertIn(marker, text)
-            index = text.rfind(marker)
+            index = text.index(marker, text.index("  runtime:"))
             workflow.write_text(
                 text[:index] + text[index + len(marker) :], encoding="utf-8"
             )

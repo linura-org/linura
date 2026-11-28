@@ -762,7 +762,7 @@ def validate(root: Path) -> list[str]:
         or "fail-on-cache-miss: true" not in hotplug_restore
     ):
         failures.append(
-            "S21 kernel hotplug must use the verified Arch substrate cache key"
+            "S21 kernel hotplug cache key must bind the verified Arch substrate and fail closed on misses"
         )
 
     save_block = workflow_step_block(workflow, "Save prepared runtime substrate")

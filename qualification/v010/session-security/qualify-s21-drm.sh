@@ -129,6 +129,10 @@ done
 timeout --kill-after=2s 180s "${guest_ssh[@]}" 'cloud-init status --wait' >&2
 boot_id="$(timeout --kill-after=1s 5s "${guest_ssh[@]}" 'cat /proc/sys/kernel/random/boot_id')"
 [[ "$boot_id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+# Surface setup refusal before any console action. The case still takes its
+# own original-deadline before/after observations through the fixed observer.
+timeout --kill-after=1s 5s "${guest_ssh[@]}" \
+    'sudo -n /usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/s21_drm_connectors.py' >/dev/null
 
 report="$(python3 -I -S qualification/v010/session-security/s21_drm_connectors.py hotplug \
     --display-bus-socket "$scratch/display.sock" --qemu-pid "$vm_pid" \

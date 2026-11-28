@@ -472,6 +472,13 @@ if __name__ == "__main__":
             if arguments.command is None
             else _host_hotplug(arguments)
         )
-    except (OSError, RuntimeError, ValueError, RecursionError):
+    except RuntimeError as error:
+        # These bounded diagnostic labels come from the fixed observer and
+        # host adapter. Transport stderr, payloads and file paths stay private.
+        label = str(error)
+        if re.fullmatch(r"S21 (?:DRM|display|connector) [A-Za-z0-9 ,.-]{1,120}", label):
+            raise SystemExit(label) from None
+        raise SystemExit("S21 DRM observation or hotplug verification failed") from None
+    except (OSError, ValueError, RecursionError):
         raise SystemExit("S21 DRM observation or hotplug verification failed") from None
     print(json.dumps(evidence, sort_keys=True))
