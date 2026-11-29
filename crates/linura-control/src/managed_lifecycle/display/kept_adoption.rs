@@ -135,9 +135,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         }
         let text = std::str::from_utf8(full.canonical()).map_err(contract_error)?;
         let material = DisplayKeptAdoptionMaterial::decode(text).map_err(contract_error)?;
+        let effect =
+            linura_provider_sdk::display_kept_adoption_effect(text).map_err(contract_error)?;
         if principal.as_str() != format!("unix:uid:{}", material.current().lock().epoch().uid())
-            || linura_provider_sdk::display_kept_adoption_effect(text).map_err(contract_error)?
-                != effect_from_request(&request)?
+            || effect != effect_from_request(&request)?
         {
             return Err(contract_error(
                 "kept adoption material differs from the signed effect",
@@ -152,23 +153,40 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         {
             return Err(contract_error("kept adoption predecessor claim differs"));
         }
+        self.retained_ordinary_display_kept_intent_checked(
+            &checked,
+            principal,
+            &material.lineage().release_request,
+        )?
+        .validate_retained_replacement_lineage(&material)?;
         let reserved = Record::load(checked.journal, &pid, row.digest(), Phase::Reserved)?
             .ok_or_else(|| contract_error("kept adoption reservation absent"))?;
         reserved.validate_after(None)?;
         let spent = Record::load(checked.journal, &pid, row.digest(), Phase::Dispatched)?
             .ok_or_else(|| contract_error("kept adoption dispatch publication absent"))?;
         spent.validate_after(Some(&reserved))?;
-        if spent.transaction_id != snapshot.transaction_id {
+        let authority_use = self.authority.indeterminate_handoff_digest(&snapshot)?;
+        let binding = ExecutionBinding::new(
+            snapshot.transaction_id.as_str(),
+            snapshot.current_generation,
+            snapshot.state_version,
+            ComponentDigest::parse_hex(snapshot.binding_digest.hex()).map_err(contract_error)?,
+            ComponentDigest::parse_hex(authority_use.hex()).map_err(contract_error)?,
+            &effect,
+        )
+        .map_err(contract_error)?;
+        let dispatch_digest = binding.dispatch_digest.to_hex();
+        if spent.transaction_id != snapshot.transaction_id
+            || spent.dispatch_digest.as_ref() != Some(&dispatch_digest)
+        {
             return Err(contract_error(
-                "kept adoption dispatch has another transaction",
+                "kept adoption dispatch differs from the authenticated handoff",
             ));
         }
         Ok(KeptDisplayAdoptionHandoff {
             request_id: request_id.clone(),
             transaction_id: spent.transaction_id,
-            dispatch_digest: spent
-                .dispatch_digest
-                .ok_or_else(|| contract_error("kept adoption dispatch digest absent"))?,
+            dispatch_digest,
         })
     }
 

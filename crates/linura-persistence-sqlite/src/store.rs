@@ -1135,6 +1135,33 @@ impl TransactionStore for SqliteTransactionStore {
         })
     }
 
+    fn indeterminate_handoff_digest(
+        &self,
+        expected: &TransactionSnapshot,
+    ) -> Result<ContentDigest, TransactionStoreError> {
+        let read = self.connection.unchecked_transaction().map_err(sqlite)?;
+        let (_, _, snapshot, tail) = crate::validation_base::load_current_with_audit(
+            &read,
+            &self.integrity_key,
+            &expected.transaction_id,
+        )?;
+        if snapshot != *expected
+            || snapshot.state != TransactionState::Indeterminate
+            || tail.event_kind != "handoff-indeterminate"
+        {
+            return Err(TransactionStoreError::StateConflict);
+        }
+        let digest = ContentDigest::new(tail.payload_digest)
+            .map_err(|error| TransactionStoreError::Corruption(error.to_string()))?;
+        if digest == ContentDigest::zero() {
+            return Err(TransactionStoreError::Corruption(
+                "indeterminate handoff has no authority-use digest".into(),
+            ));
+        }
+        read.commit().map_err(sqlite)?;
+        Ok(digest)
+    }
+
     fn verified_commit_material(
         &self,
         transaction_id: &TransactionId,

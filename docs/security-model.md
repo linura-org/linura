@@ -1333,6 +1333,13 @@ transport results. Control spends the canonical handoff before exposing its
 one-use request to the dedicated native port. A reply leaves the signed
 transaction indeterminate. History and the handoff receipt supply no native
 ownership, completion, or permission to detach the predecessor.
+Restart inspection re-authenticates the kept predecessor chain in the same
+checked read scope. It compares the complete signed release and kept lineage,
+the full retained release material and the original output inventory against
+the handoff's comparison material before reporting the spent correlation.
+It also rederives the dispatch digest from the exact authenticated transaction
+snapshot, handoff audit payload and canonical effect. The request journal's
+phase record must match that correlation.
 
 After actual original Root lease loss, native maintenance may transfer a distinct
 protective-only lease from the newly supervised Root. It excludes the original

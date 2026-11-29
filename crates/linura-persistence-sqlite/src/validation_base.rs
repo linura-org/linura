@@ -838,6 +838,15 @@ pub(crate) fn load_current(
     key: &SqliteIntegrityKey,
     transaction_id: &TransactionId,
 ) -> Result<(StoredTransaction, StoredGeneration, TransactionSnapshot), TransactionStoreError> {
+    load_current_with_audit(connection, key, transaction_id)
+        .map(|(transaction, generation, snapshot, _)| (transaction, generation, snapshot))
+}
+
+pub(crate) fn load_current_with_audit(
+    connection: &Connection,
+    key: &SqliteIntegrityKey,
+    transaction_id: &TransactionId,
+) -> Result<(StoredTransaction, StoredGeneration, TransactionSnapshot, StoredAuditEvent), TransactionStoreError> {
     let transaction = load_transaction(connection, key, transaction_id)?;
     let generation = load_generation(
         connection,
@@ -857,7 +866,7 @@ pub(crate) fn load_current(
             "authenticated audit tail disagrees with current transaction state".into(),
         ));
     }
-    Ok((transaction, generation, snapshot))
+    Ok((transaction, generation, snapshot, tail))
 }
 
 pub(crate) fn validate_generation_history(

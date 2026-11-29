@@ -218,6 +218,10 @@ fn handoff_recovery_verified_commit_and_restart_resume_are_authenticated() {
             .prepare(&binding)
             .unwrap_or_else(|error| unreachable!("{error}")),
     );
+    assert_eq!(
+        store.indeterminate_handoff_digest(&prepared),
+        Err(TransactionStoreError::StateConflict)
+    );
     let handoff = store
         .handoff(
             &signer
@@ -230,6 +234,19 @@ fn handoff_recovery_verified_commit_and_restart_resume_are_authenticated() {
         state_version: handoff.state_version,
         ..prepared.clone()
     };
+    drop(store);
+    let (signer, mut store) = open_store(&db.path);
+    assert_eq!(
+        store.indeterminate_handoff_digest(&indeterminate),
+        Ok(handoff.authority_use_digest)
+    );
+    assert_eq!(
+        store.indeterminate_handoff_digest(&TransactionSnapshot {
+            state_version: indeterminate.state_version + 1,
+            ..indeterminate.clone()
+        }),
+        Err(TransactionStoreError::StateConflict)
+    );
     let desired = digest("desired");
     let graph = digest("graph");
     let provenance = digest("provenance");
@@ -252,6 +269,10 @@ fn handoff_recovery_verified_commit_and_restart_resume_are_authenticated() {
     else {
         unreachable!("expected verified")
     };
+    assert_eq!(
+        store.indeterminate_handoff_digest(&indeterminate),
+        Err(TransactionStoreError::StateConflict)
+    );
     drop(store);
 
     let (signer, mut reopened) = open_store(&db.path);

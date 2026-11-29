@@ -2,7 +2,10 @@
 //! deliberately a different type from a current adoption inspection: there is
 //! no current observation, approval, peer, lease or continuation in this value.
 use super::*;
-use linura_core::{DisplayLayout, DisplayLayoutMaterial, DisplayOrdinaryReleaseOutcome};
+use linura_core::{
+    DisplayKeptAdoptionLineage, DisplayKeptAdoptionMaterial, DisplayLayout, DisplayLayoutMaterial,
+    DisplayOrdinaryReleaseOutcome,
+};
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct RetainedOrdinaryDisplayKeptIntent {
@@ -17,9 +20,42 @@ pub struct RetainedOrdinaryDisplayKeptIntent {
     // Authenticated historical shape only; never exposed as a current sample.
     historical: linura_observation::DisplayObservationFacts,
     release_text: String,
-    release_dispatch: ComponentDigest,
+    release_dispatch: String,
 }
 impl RetainedOrdinaryDisplayKeptIntent {
+    fn adoption_lineage(&self) -> DisplayKeptAdoptionLineage<'_> {
+        let snapshot = &self.release_material.snapshot;
+        DisplayKeptAdoptionLineage {
+            release_request: self.release.request_id.clone(),
+            release_dispatch: &self.release_dispatch,
+            release_binding: snapshot.binding_digest.hex(),
+            release_generation: snapshot.current_generation,
+            release_state_version: snapshot.state_version,
+            release_desired: self.release_material.desired_state_digest.hex(),
+            release_graph: self.release_material.graph_digest.hex(),
+            release_provenance: self.release_material.provenance_digest.hex(),
+            kept_desired: self.material.desired_state_digest.hex(),
+            kept_graph: self.material.graph_digest.hex(),
+            kept_provenance: self.material.provenance_digest.hex(),
+            released_record: self.released.hex(),
+            adopted_record: self.adopted.hex(),
+            state_record: self.state.hex(),
+        }
+    }
+
+    pub(in crate::managed_lifecycle::display) fn validate_retained_replacement_lineage(
+        &self,
+        material: &DisplayKeptAdoptionMaterial<'_>,
+    ) -> Result<(), ManagedLifecycleError> {
+        if material.lineage() != &self.adoption_lineage()
+            || material.release_text() != self.release_text
+            || material.mapping().original() != self.historical.inventory()
+        {
+            return Err(invalid_original());
+        }
+        Ok(())
+    }
+
     pub const fn original_request(&self) -> &PlanDesiredStateRequest {
         &self.original
     }
@@ -73,7 +109,6 @@ impl RetainedOrdinaryDisplayKeptIntent {
         lock: SessionLockId,
         now: u64,
     ) -> Result<String, ManagedLifecycleError> {
-        use linura_core::{DisplayKeptAdoptionLineage, DisplayKeptAdoptionMaterial};
         use linura_observation::{DisplayObservationFacts, DisplayProtectionGenerationFacts};
         let current =
             DisplayObservationFacts::from_envelope(display, mapping.current().topology(), now)
@@ -114,22 +149,7 @@ impl RetainedOrdinaryDisplayKeptIntent {
             return Err(invalid_original());
         }
         DisplayKeptAdoptionMaterial::encode(
-            &DisplayKeptAdoptionLineage {
-                release_request: self.release.request_id.clone(),
-                release_dispatch: &self.release_dispatch.to_hex(),
-                release_binding: snapshot.binding_digest.hex(),
-                release_generation: snapshot.current_generation,
-                release_state_version: snapshot.state_version,
-                release_desired: self.release_material.desired_state_digest.hex(),
-                release_graph: self.release_material.graph_digest.hex(),
-                release_provenance: self.release_material.provenance_digest.hex(),
-                kept_desired: self.material.desired_state_digest.hex(),
-                kept_graph: self.material.graph_digest.hex(),
-                kept_provenance: self.material.provenance_digest.hex(),
-                released_record: self.released.hex(),
-                adopted_record: self.adopted.hex(),
-                state_record: self.state.hex(),
-            },
+            &self.adoption_lineage(),
             root.invocation(),
             &guard.to_hex(),
             &self.release_text,
@@ -150,8 +170,7 @@ impl RetainedOrdinaryDisplayKeptIntent {
         protection: &ObservationEnvelope,
         now: u64,
     ) -> Result<(), ManagedLifecycleError> {
-        let material = linura_core::DisplayKeptAdoptionMaterial::decode(text)
-            .map_err(|_| invalid_original())?;
+        let material = DisplayKeptAdoptionMaterial::decode(text).map_err(|_| invalid_original())?;
         let derived = self.replacement_candidate_material(
             material.mapping(),
             display,
@@ -402,8 +421,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             state: state.digest(),
             historical: history.checkpoint.historical_facts.clone(),
             release_text: intent.material().into(),
-            release_dispatch: ComponentDigest::parse_hex(&ready.fields[8])
-                .map_err(|_| invalid_original())?,
+            release_dispatch: ready.fields[8].clone(),
         })
     }
 }

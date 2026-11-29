@@ -337,20 +337,72 @@ fn verify_adoption_dispatch(
             )
             .is_err()
     );
+    let journal = value(
+        linura_persistence_sqlite::SqliteApprovedRequestJournal::open(
+            database.with_extension("requests.sqlite3"),
+            value(SqliteIntegrityKey::new(fixture_key(6))),
+        ),
+    );
+    let pid = value(PrincipalId::new(principal().as_str()));
+    let retained = value(journal.load(&pid, &handoff.request_id));
+    let phase_key = value(RequestId::new(format!(
+        "request:v010:display-recovery:{}:dispatched",
+        retained.digest().hex()
+    )));
+    let phase = value(journal.load(&pid, &phase_key));
+    let canonical = value(std::str::from_utf8(phase.canonical()));
+    let unrelated_digest = "f".repeat(64);
+    assert_eq!(canonical.matches(&handoff.dispatch_digest).count(), 1);
+    assert_ne!(handoff.dispatch_digest, unrelated_digest);
+    // Preserve the exact phase key and all length frames. Only the signed
+    // audit correlation can distinguish this otherwise valid retained phase.
+    let substituted = value(RetainedRequest::new(
+        pid,
+        phase_key,
+        canonical
+            .replacen(&handoff.dispatch_digest, &unrelated_digest, 1)
+            .into_bytes(),
+    ));
     machine
         .lock()
         .unwrap_or_else(|e| unreachable!("{e}"))
-        .ordinary_retained_history_fault =
-        Some(("request:v010:display-kept-adoption-material:", true));
+        .kept_adoption_dispatch_override = Some(substituted);
+    let result = restarted.inspect_kept_display_adoption_handoff(&principal(), &handoff.request_id);
     assert!(
-        restarted
-            .inspect_kept_display_adoption_handoff(&principal(), &handoff.request_id)
-            .is_err()
+        matches!(result, Err(ManagedLifecycleError::Authority(reason))
+        if reason == "kept adoption dispatch differs from the authenticated handoff")
     );
     machine
         .lock()
         .unwrap_or_else(|e| unreachable!("{e}"))
+        .kept_adoption_dispatch_override = None;
+    for prefix in [
+        "request:v010:display-kept-adoption-material:",
+        "request:v010:display-ordinary-current-final-verified:",
+        "request:v010:display-ordinary-current-adopted-state:",
+    ] {
+        for substitute in [false, true] {
+            machine
+                .lock()
+                .unwrap_or_else(|e| unreachable!("{e}"))
+                .ordinary_retained_history_fault = Some((prefix, substitute));
+            assert!(
+                restarted
+                    .inspect_kept_display_adoption_handoff(&principal(), &handoff.request_id)
+                    .is_err(),
+                "missing or substituted {prefix} cannot establish the adoption lineage"
+            );
+        }
+    }
+    machine
+        .lock()
+        .unwrap_or_else(|e| unreachable!("{e}"))
         .ordinary_retained_history_fault = None;
+    assert_eq!(
+        value(restarted.inspect_kept_display_adoption_handoff(&principal(), &handoff.request_id)),
+        handoff,
+    );
+    assert_eq!(port.calls, 1);
 }
 
 fn fork_retained_fixture(database: &Path) -> TestDatabase {

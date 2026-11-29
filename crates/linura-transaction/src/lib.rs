@@ -1198,6 +1198,12 @@ pub trait TransactionStore: std::fmt::Debug {
         &self,
         transaction_id: &TransactionId,
     ) -> Result<RecoveryAnchor, TransactionStoreError>;
+    /// Read the authenticated authority-use digest of the exact indeterminate
+    /// handoff. The digest correlates a historical dispatch and grants no permit.
+    fn indeterminate_handoff_digest(
+        &self,
+        expected: &TransactionSnapshot,
+    ) -> Result<ContentDigest, TransactionStoreError>;
     fn verified_commit_material(
         &self,
         transaction_id: &TransactionId,

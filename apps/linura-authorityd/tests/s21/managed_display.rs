@@ -54,6 +54,7 @@ struct Machine {
     ordinary_root_fault: u8,
     ordinary_checkpoint_unavailable: bool,
     ordinary_retained_history_fault: Option<(&'static str, bool)>,
+    kept_adoption_dispatch_override: Option<RetainedRequest>,
     ordinary_release_approvals: usize,
     ordinary_release_calls: usize,
     ordinary_completion_calls: usize,
@@ -1351,6 +1352,12 @@ impl ApprovedRequestJournal for FailingJournal {
     ) -> Result<RetainedRequest, TransactionStoreError> {
         let substitute = {
             let machine = self.machine.lock().unwrap_or_else(|_| unreachable!());
+            if let Some(row) = &machine.kept_adoption_dispatch_override
+                && row.principal() == principal
+                && row.request_id() == request
+            {
+                return Ok(row.clone());
+            }
             if let Some((prefix, substitute)) = machine.ordinary_retained_history_fault
                 && request.as_str().starts_with(prefix)
             {

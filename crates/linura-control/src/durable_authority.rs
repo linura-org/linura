@@ -1466,6 +1466,15 @@ where
         }
         Ok(anchor.snapshot)
     }
+
+    pub(crate) fn indeterminate_handoff_digest(
+        &self,
+        expected: &TransactionSnapshot,
+    ) -> Result<ContentDigest, DurableAuthorityError> {
+        self.transactions
+            .indeterminate_handoff_digest(expected)
+            .map_err(Into::into)
+    }
     pub fn integrity_check(&self) -> Result<(), DurableAuthorityError> {
         self.transactions.integrity_check().map_err(Into::into)
     }
