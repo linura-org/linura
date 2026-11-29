@@ -780,9 +780,7 @@ bool NativeRuntime::armDisplayApproval(const QDBusMessage &received,
     if (kept) {
         const auto intent = NativeDisplayKeptAdoptionIntent::parse(scope.display->material);
         keptRoot = impl_->peers->namedPeer(NativePeerPurpose::DisplayProtection);
-        if (!intent || !keptRoot ||
-            keptRoot->serviceInvocation !=
-                QString(intent->protectionInvocation()).remove(QLatin1Char('-')))
+        if (!intent || !keptRoot || keptRoot->serviceInvocation != intent->protectionInvocation())
             return false;
     } else if (recovery ? !impl_->backend->displayRecoveryApprovalAvailable()
                         : !impl_->backend->displayAllowsSecurityTransition()) {
@@ -1084,15 +1082,9 @@ std::optional<QString> NativeRuntime::observeKeptDisplayProtection(const QDBusMe
     if (!clock || !caller || !impl_->binding)
         return std::nullopt;
     const auto root = impl_->peers->namedPeer(NativePeerPurpose::DisplayProtection);
-    if (!root || root->serviceInvocation.size() != 32)
+    if (!root)
         return std::nullopt;
-    const auto bytes = QByteArray::fromHex(root->serviceInvocation.toLatin1());
-    if (bytes.size() != 16 || QString::fromLatin1(bytes.toHex()) != root->serviceInvocation)
-        return std::nullopt;
-    const auto uuid = QUuid::fromRfc4122(bytes);
-    if (uuid.isNull())
-        return std::nullopt;
-    const auto invocation = uuid.toString(QUuid::WithoutBraces);
+    const auto &invocation = root->serviceInvocation;
     const auto native = impl_->backend->displayStartupSample();
     if (!native || !native->fenced || native->securityEpoch == 0 ||
         native->securityEpoch == std::numeric_limits<quint64>::max() ||

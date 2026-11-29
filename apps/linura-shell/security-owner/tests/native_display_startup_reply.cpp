@@ -19,9 +19,17 @@ const QString Interface = QStringLiteral("org.linura.DisplayProtection1");
 void replacementAttemptsNeverRetryOrEvict()
 {
     NativeReplacementProtectionAttempts attempts;
-    const NativePeerIdentity root{QStringLiteral(":1.42"), 0, 42,
-                                  QStringLiteral("00000000000000000000000000000001")};
-    for (unsigned fault = 0; fault < 8; ++fault) {
+    const QString owner = QStringLiteral(":1.42");
+    const auto service = bindNativeService(
+        NativePeerPurpose::DisplayProtection, 0,
+        NativeServiceFacts{
+            owner, owner, 0, 42, 42, QStringLiteral("00000000-0000-0000-0000-000000000001"),
+            QStringLiteral("active"), QStringLiteral("running"),
+            QStringLiteral("/usr/lib/systemd/system/linura-display-protection.service"), false,
+            true, true, true});
+    assert(service);
+    const auto &root = *service;
+    for (unsigned fault = 0; fault < 9; ++fault) {
         auto invalid = root;
         switch (fault) {
         case 0:
@@ -40,13 +48,16 @@ void replacementAttemptsNeverRetryOrEvict()
             invalid.uniqueOwner = QStringLiteral(":");
             break;
         case 5:
-            invalid.serviceInvocation = QString(32, QLatin1Char('0'));
+            invalid.serviceInvocation = QStringLiteral("00000000-0000-0000-0000-000000000000");
             break;
         case 6:
-            invalid.serviceInvocation = QString(32, QLatin1Char('A'));
+            invalid.serviceInvocation = QStringLiteral("AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA");
             break;
         case 7:
             invalid.serviceInvocation += QLatin1Char('1');
+            break;
+        case 8:
+            invalid.serviceInvocation.remove(QLatin1Char('-'));
             break;
         }
         assert(!attempts.reserve(invalid));
@@ -62,12 +73,13 @@ void replacementAttemptsNeverRetryOrEvict()
     for (unsigned invocation = 2; invocation <= NativeReplacementProtectionAttempts::Maximum;
          ++invocation) {
         auto next = root;
-        next.serviceInvocation = QStringLiteral("%1").arg(invocation, 32, 16, QLatin1Char('0'));
+        next.serviceInvocation =
+            QStringLiteral("00000000-0000-0000-0000-%1").arg(invocation, 12, 16, QLatin1Char('0'));
         assert(attempts.reserve(next));
     }
     assert(attempts.count() == NativeReplacementProtectionAttempts::Maximum);
     auto exhausted = root;
-    exhausted.serviceInvocation = QString(32, QLatin1Char('f'));
+    exhausted.serviceInvocation = QStringLiteral("ffffffff-ffff-ffff-ffff-ffffffffffff");
     assert(!attempts.reserve(exhausted));
     assert(!attempts.reserve(root)); // Capacity never evicts an old exclusion.
     assert(attempts.count() == NativeReplacementProtectionAttempts::Maximum);

@@ -12,7 +12,6 @@
 #include <QDBusMetaType>
 #include <QDBusUnixFileDescriptor>
 #include <QElapsedTimer>
-#include <QUuid>
 #include <array>
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -178,14 +177,7 @@ admitProtection(PeerGuard &peers, const NativeSessionBinding &binding, NativeWay
          (originalRoot && originalRoot->serviceInvocation == guard->serviceInvocation) ||
          !attempts->reserve(*guard)))
         return NativeDisplayStartupAdmission::GuardChanged;
-    const auto bytes = QByteArray::fromHex(guard->serviceInvocation.toLatin1());
-    if (guard->serviceInvocation.size() != 32 || bytes.size() != 16 ||
-        QString::fromLatin1(bytes.toHex()) != guard->serviceInvocation)
-        return NativeDisplayStartupAdmission::OriginalGuard;
-    const auto invocation = QUuid::fromRfc4122(bytes);
-    if (invocation.isNull())
-        return NativeDisplayStartupAdmission::OriginalGuard;
-    const auto root = invocation.toString(QUuid::WithoutBraces);
+    const auto &root = guard->serviceInvocation; // Canonical UUID attested by PeerGuard.
     if (replacement) {
         const auto current = backend.replacementDisplayProtection();
         if (!current)

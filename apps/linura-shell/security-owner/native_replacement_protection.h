@@ -2,6 +2,7 @@
 
 #include "peer_guard.h"
 
+#include <QUuid>
 #include <algorithm>
 #include <array>
 
@@ -20,16 +21,11 @@ class NativeReplacementProtectionAttempts final
     {
         if (root.uid != 0 || root.pid == 0 || root.uniqueOwner.size() < 2 ||
             root.uniqueOwner.size() > 128 || !root.uniqueOwner.startsWith(QLatin1Char(':')) ||
-            root.serviceInvocation.size() != 32)
+            root.serviceInvocation.size() != 36)
             return false;
-        bool nonzero = false;
-        for (const auto c : root.serviceInvocation) {
-            if (!((c >= QLatin1Char('0') && c <= QLatin1Char('9')) ||
-                  (c >= QLatin1Char('a') && c <= QLatin1Char('f'))))
-                return false;
-            nonzero = nonzero || c != QLatin1Char('0');
-        }
-        return nonzero;
+        const QUuid invocation(root.serviceInvocation);
+        return !invocation.isNull() &&
+               invocation.toString(QUuid::WithoutBraces) == root.serviceInvocation;
     }
 
     [[nodiscard]] bool reserve(const NativePeerIdentity &root)
