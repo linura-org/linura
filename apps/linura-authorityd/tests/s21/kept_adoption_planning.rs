@@ -225,8 +225,34 @@ struct AdoptionPort<'a> {
 #[derive(Debug, Default)]
 struct SimulatedConfirmedNative {
     sequence: u64,
+    root_inventory_drifts: bool,
+    lose_predecessor_on: Option<u64>,
+    delay_root_inventory_on: Option<u64>,
 }
 impl linura_control::IndependentKeptAdoptionVerifier for SimulatedConfirmedNative {
+    fn observe_root_reference_inventory(
+        &self,
+        material: &linura_core::DisplayKeptAdoptionMaterial<'_>,
+        _: &str,
+    ) -> Result<linura_control::KeptAdoptionCheckpointInventory, String> {
+        if self.delay_root_inventory_on == Some(self.sequence) {
+            std::thread::sleep(std::time::Duration::from_millis(2100));
+        }
+        Ok(linura_control::KeptAdoptionCheckpointInventory {
+            reservation: linura_provider_sdk::ComponentDigest::from_bytes([5; 32]),
+            predecessor_dispatch: value(linura_provider_sdk::ComponentDigest::parse_hex(
+                material.release().lineage().original_dispatch,
+            )),
+            membership: linura_provider_sdk::ComponentDigest::from_bytes(
+                [if self.root_inventory_drifts && self.sequence.is_multiple_of(2) {
+                    9
+                } else {
+                    8
+                }; 32],
+            ),
+        })
+    }
+
     fn observe_kept_adoption(
         &mut self,
         _: &AuthenticatedPrincipal,
@@ -306,6 +332,13 @@ impl linura_control::IndependentKeptAdoptionVerifier for SimulatedConfirmedNativ
         Ok(linura_control::KeptAdoptionEvidence {
             reservation: linura_provider_sdk::ComponentDigest::from_bytes([5; 32]),
             native_proof: linura_provider_sdk::ComponentDigest::from_bytes([7; 32]),
+            retained_native_predecessor: (self.lose_predecessor_on != Some(self.sequence)).then(
+                || {
+                    value(linura_provider_sdk::ComponentDigest::parse_hex(
+                        material.release().lineage().original_dispatch,
+                    ))
+                },
+            ),
             finished: true,
             sampled_from_unix_ms: at,
             sampled_from_boot_ms: 1234 + self.sequence,
@@ -481,7 +514,7 @@ fn verify_adoption_dispatch(
             )
             .is_err()
     );
-    let journal = value(
+    let mut journal = value(
         linura_persistence_sqlite::SqliteApprovedRequestJournal::open(
             database.with_extension("requests.sqlite3"),
             value(SqliteIntegrityKey::new(fixture_key(6))),
@@ -489,6 +522,16 @@ fn verify_adoption_dispatch(
     );
     let pid = value(PrincipalId::new(principal().as_str()));
     let retained = value(journal.load(&pid, &handoff.request_id));
+    let material = value(journal.retained_inventory(4096, 32 * 1024 * 1024))
+        .into_iter()
+        .find(|row| {
+            row.principal() == &pid
+                && row
+                    .request_id()
+                    .as_str()
+                    .starts_with("request:v010:display-kept-adoption-material:")
+        })
+        .unwrap_or_else(|| unreachable!("missing kept adoption material"));
     let phase_key = value(RequestId::new(format!(
         "request:v010:display-recovery:{}:dispatched",
         retained.digest().hex()
@@ -550,19 +593,20 @@ fn verify_adoption_dispatch(
     // Simulate a lost terminal reply and use the real SQLite commit path.
     // Durable history alone was insufficient above. Both current witnesses
     // are supplied by an explicitly simulated integration-test port here.
-    let mut verified_native = SimulatedConfirmedNative::default();
-    assert_eq!(
-        value(restarted.complete_kept_display_adoption(
+    let mut verified_native = SimulatedConfirmedNative {
+        lose_predecessor_on: Some(3),
+        ..Default::default()
+    };
+    assert!(matches!(restarted.complete_kept_display_adoption(
             &principal(),
             actor(true),
             &handoff.request_id,
             &mut completion,
             &mut verified_native,
-        )),
-        handoff
-    );
+        ), Err(ManagedLifecycleError::Authority(reason))
+        if reason == "native kept adoption predecessor attachment differs"));
     assert_eq!(completion.calls, 0);
-    assert_eq!(verified_native.sequence, 2);
+    assert_eq!(verified_native.sequence, 3);
     drop(restarted);
     let mut reopened = open(database, machine, 0);
     assert!(
@@ -587,6 +631,39 @@ fn verify_adoption_dispatch(
         handoff
     );
     assert_eq!(completion.calls, 0);
+    verified_native.root_inventory_drifts = true;
+    assert!(
+        reopened
+            .verify_kept_predecessor_claims(&principal(), &handoff.request_id, &mut verified_native)
+            .is_err()
+    );
+    verified_native.root_inventory_drifts = false;
+    verified_native.delay_root_inventory_on = Some(verified_native.sequence + 1);
+    assert!(matches!(
+        reopened.verify_kept_predecessor_claims(&principal(), &handoff.request_id, &mut verified_native),
+        Err(ManagedLifecycleError::Authority(reason))
+        if reason == "kept predecessor comparison window expired"
+    ));
+    verified_native.delay_root_inventory_on = None;
+    assert_eq!(
+        value(reopened.verify_kept_predecessor_claims(
+            &principal(),
+            &handoff.request_id,
+            &mut verified_native
+        )),
+        handoff
+    );
+    let additional_reference = value(RetainedRequest::new(
+        value(PrincipalId::new("unix:uid:1001")),
+        material.request_id().clone(),
+        material.canonical().to_vec(),
+    ));
+    value(journal.retain(&additional_reference));
+    assert!(
+        reopened
+            .verify_kept_predecessor_claims(&principal(), &handoff.request_id, &mut verified_native)
+            .is_err()
+    );
 }
 
 fn fork_retained_fixture(database: &Path) -> TestDatabase {

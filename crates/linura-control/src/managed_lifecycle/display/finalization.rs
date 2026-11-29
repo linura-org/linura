@@ -15,6 +15,7 @@ use linura_observation::{
 };
 use linura_transaction::TransactionSnapshot;
 mod handoff;
+pub(super) use handoff::retained_restoration_successor_scope;
 pub use handoff::{
     AuthorizedOriginalDisplayCompletion, AuthorizedOriginalDisplayCurrentCommit,
     AuthorizedOriginalDisplayFinalRetirement, AuthorizedOriginalDisplayNativePowerRetirement,

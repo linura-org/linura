@@ -14,6 +14,7 @@ mod completed;
 mod completion;
 mod successor;
 pub use completed::OriginalDisplayCurrentCommit;
+pub(in crate::managed_lifecycle::display) use successor::retained_restoration_successor_scope;
 mod current;
 mod final_retirement;
 pub use final_retirement::{

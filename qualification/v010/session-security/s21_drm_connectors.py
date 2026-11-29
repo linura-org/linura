@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import fcntl
 import importlib.util
 import json
@@ -30,6 +31,20 @@ DEADLINE_NS = 2_000_000_000
 # and counts are zero, requesting detection without allocating mode arrays.
 GET_CONNECTOR = 0xC05064A7
 CONNECTOR_FIELDS = struct.Struct("=4I")
+GET_ENCODER = 0xC01464A6
+GET_CRTC = 0xC06864A1
+GET_PROPERTY = 0xC04064AA
+GET_OBJECT_PROPERTIES = 0xC02064B9
+SET_CLIENT_CAPABILITY = 0x4010640D
+CRTC_OBJECT_TYPE = 0xCCCCCCCC
+ATOMIC_CLIENT = 3
+ATOMIC_RANGE_PROPERTY = 0x80000002
+MAX_CRTC_PROPERTIES = 32
+ENCODER_FIELDS = struct.Struct("=5I")
+CRTC_FIELDS = struct.Struct("=Q7I")
+MODE_FIELDS = struct.Struct("=I10H3I32s")
+OBJECT_PROPERTIES = struct.Struct("=QQIII4x")
+PROPERTY_METADATA = struct.Struct("=QQII32sII")
 
 
 def read_field(path: Path, limit: int) -> bytes:
@@ -173,7 +188,146 @@ def connector_rows(*, detect: bool = False) -> tuple[str, list[dict]]:
     return identity.decode("ascii").rstrip(), rows
 
 
-def sample(source_sha: str) -> dict:
+def _crtc_active(descriptor: int, crtc_id: int) -> bool:
+    property_ids = (ctypes.c_uint32 * MAX_CRTC_PROPERTIES)()
+    property_values = (ctypes.c_uint64 * MAX_CRTC_PROPERTIES)()
+    request = bytearray(
+        OBJECT_PROPERTIES.pack(
+            ctypes.addressof(property_ids),
+            ctypes.addressof(property_values),
+            MAX_CRTC_PROPERTIES,
+            crtc_id,
+            CRTC_OBJECT_TYPE,
+        )
+    )
+    fcntl.ioctl(descriptor, GET_OBJECT_PROPERTIES, request, True)
+    _, _, count, actual_crtc, kind = OBJECT_PROPERTIES.unpack(request)
+    if (
+        not 0 < count <= MAX_CRTC_PROPERTIES
+        or (actual_crtc, kind) != (crtc_id, CRTC_OBJECT_TYPE)
+        or 0 in property_ids[:count]
+        or len(set(property_ids[:count])) != count
+    ):
+        raise RuntimeError("S21 DRM CRTC property inventory is unsupported")
+    active = None
+    for property_id, value in zip(
+        property_ids[:count], property_values[:count], strict=True
+    ):
+        metadata = bytearray(PROPERTY_METADATA.pack(0, 0, property_id, 0, b"", 0, 0))
+        fcntl.ioctl(descriptor, GET_PROPERTY, metadata, True)
+        _, _, actual_id, flags, name, values, enums = PROPERTY_METADATA.unpack(metadata)
+        if actual_id != property_id:
+            raise RuntimeError("S21 DRM CRTC property identity differs")
+        if name.rstrip(b"\0") == b"ACTIVE":
+            if (
+                active is not None
+                or flags != ATOMIC_RANGE_PROPERTY
+                or (values, enums) != (2, 0)
+                or value not in (0, 1)
+            ):
+                raise RuntimeError("S21 DRM CRTC active property is unsupported")
+            active = bool(value)
+    if active is None:
+        raise RuntimeError("S21 DRM CRTC lacks atomic active state")
+    return active
+
+
+def _scanout(descriptor: int, connector: dict) -> dict:
+    request = bytearray(80)
+    # The kernel's count-only form avoids a forced reprobe. Retain storage
+    # for exactly one mode through the ioctl and never follow returned pointers.
+    scratch = ctypes.create_string_buffer(MODE_FIELDS.size)
+    struct.pack_into("=Q", request, 8, ctypes.addressof(scratch))
+    struct.pack_into("=I", request, 32, 1)
+    CONNECTOR_FIELDS.pack_into(request, 48, connector["connector_id"], 0, 0, 0)
+    fcntl.ioctl(descriptor, GET_CONNECTOR, request, True)
+    identity, kind, index, connection = CONNECTOR_FIELDS.unpack_from(request, 48)
+    expected_connection = 1 if connector["status"] == "connected" else 2
+    if (identity, kind, index, connection) != (
+        connector["connector_id"],
+        15,
+        connector["head"] + 1,
+        expected_connection,
+    ):
+        raise RuntimeError("S21 DRM scanout connector identity differs")
+    encoder_id = struct.unpack_from("=I", request, 44)[0]
+    result: dict[str, int | dict[str, int] | None] = {
+        "connector_id": identity,
+        "encoder_id": encoder_id,
+        "crtc_id": 0,
+        "mode": None,
+    }
+    if not encoder_id:
+        return result
+    encoder = bytearray(ENCODER_FIELDS.pack(encoder_id, 0, 0, 0, 0))
+    fcntl.ioctl(descriptor, GET_ENCODER, encoder, True)
+    actual_encoder, _, crtc_id, _, _ = ENCODER_FIELDS.unpack(encoder)
+    if actual_encoder != encoder_id:
+        raise RuntimeError("S21 DRM scanout encoder identity differs")
+    if not crtc_id:
+        return result
+    crtc = bytearray(104)
+    CRTC_FIELDS.pack_into(crtc, 0, 0, 0, crtc_id, 0, 0, 0, 0, 0)
+    fcntl.ioctl(descriptor, GET_CRTC, crtc, True)
+    _, _, actual_crtc, framebuffer, x, y, _, valid = CRTC_FIELDS.unpack_from(crtc)
+    if actual_crtc != crtc_id or valid not in (0, 1):
+        raise RuntimeError("S21 DRM scanout CRTC identity differs")
+    result["crtc_id"] = crtc_id
+    # GETCRTC exposes configured mode and primary framebuffer even while
+    # atomic DPMS is off. Require the separate live CRTC ACTIVE property.
+    if not _crtc_active(descriptor, crtc_id):
+        return result
+    clock, width, _, _, htotal, _, height, _, _, vtotal, _, refresh, flags, _, _ = (
+        MODE_FIELDS.unpack_from(crtc, CRTC_FIELDS.size)
+    )
+    if (
+        expected_connection != 1
+        or not valid
+        or not framebuffer
+        or not clock
+        or not 0 < width <= htotal
+        or not 0 < height <= vtotal
+    ):
+        raise RuntimeError("S21 DRM active scanout has incomplete native mode evidence")
+    result["mode"] = dict(
+        framebuffer_id=framebuffer,
+        x=x,
+        y=y,
+        width=width,
+        height=height,
+        htotal=htotal,
+        vtotal=vtotal,
+        clock_khz=clock,
+        refresh_hz=refresh,
+        flags=flags,
+    )
+    return result
+
+
+def _scanout_rows(device: str, connectors: list[dict]) -> list[dict]:
+    # connector_rows already verifies the two sysfs objects and virtio driver.
+    # Independently bind the opened primary node to that canonical dev_t.
+    minor = device.split(":", 1)[1]
+    descriptor = os.open(
+        DRM_NODES / f"card{minor}",
+        os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+    )
+    try:
+        info = os.fstat(descriptor)
+        actual = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+        if not stat.S_ISCHR(info.st_mode) or info.st_uid != 0 or actual != device:
+            raise RuntimeError("S21 DRM scanout primary device node differs")
+        # This enables visibility of atomic properties on this read-only fd.
+        # The observer never requests DRM master, a lease or a modeset.
+        fcntl.ioctl(
+            descriptor, SET_CLIENT_CAPABILITY, struct.pack("=QQ", ATOMIC_CLIENT, 1)
+        )
+        return [_scanout(descriptor, connector) for connector in connectors]
+    finally:
+        os.close(descriptor)
+
+
+def sample(source_sha: str, *, scanout: bool = False) -> dict:
     if re.fullmatch(r"[0-9a-f]{40}", source_sha) is None or int(source_sha, 16) == 0:
         raise RuntimeError("S21 DRM observation requires an exact source identity")
     started_wall = time.time_ns()
@@ -189,12 +343,14 @@ def sample(source_sha: str) -> dict:
     ):
         raise RuntimeError("S21 DRM observation requires a native boot identity")
     # Virtio can publish a DRM event before consumers refresh the connector's
-    # cached sysfs status. Query the actual connector through the kernel first,
-    # then require stable identity, status and event sequence in readback.
-    device, rows = connector_rows(detect=True)
+    # cached sysfs status. Preserve the hotplug probe. The scanout path uses
+    # count-only connector queries and checks the complete route twice.
+    device, rows = connector_rows(detect=not scanout)
     sequence = number(read_field(UEVENT, 24), 2**64 - 1)
+    scanouts = _scanout_rows(device, rows) if scanout else None
     if (
         connector_rows() != (device, rows)
+        or (scanout and _scanout_rows(device, rows) != scanouts)
         or number(read_field(UEVENT, 24), 2**64 - 1) != sequence
         or read_field(BOOT, 64) != boot
     ):
@@ -206,7 +362,7 @@ def sample(source_sha: str) -> dict:
         and 0 <= ended_boot - started_boot < DEADLINE_NS
     ):
         raise RuntimeError("S21 DRM connector observation expired")
-    return dict(
+    evidence = dict(
         schema_version=1,
         claim="kernel-connector-connection-only",
         source_sha=source_sha,
@@ -217,6 +373,10 @@ def sample(source_sha: str) -> dict:
         drm_device=device,
         connectors=rows,
     )
+    if scanouts is not None:
+        evidence["claim"] = "kernel-scanout-state-only"
+        evidence["scanouts"] = scanouts
+    return evidence
 
 
 def verify_hotplug(
@@ -486,9 +646,8 @@ def _display_console_module():
     return module
 
 
-def _host_hotplug(args: argparse.Namespace) -> dict:
-    adapter = _display_console_module()
-    ssh = [
+def _guest_ssh(args: argparse.Namespace) -> list[str]:
+    return [
         "/usr/bin/ssh",
         "-F",
         "/dev/null",
@@ -514,12 +673,18 @@ def _host_hotplug(args: argparse.Namespace) -> dict:
         "sudo -n /usr/bin/python3 -I -S "
         "/opt/linura-source/qualification/v010/session-security/s21_drm_connectors.py",
     ]
+
+
+def _host_hotplug(args: argparse.Namespace) -> dict:
+    adapter = _display_console_module()
+    ssh = _guest_ssh(args)
     with adapter.DisplayConsole(args.display_bus_socket, args.qemu_pid) as console:
         console.require_disposable_launch(time.monotonic() + 2)
 
-        def observe(deadline: float) -> dict:
+        def observe(deadline: float, *, scanout: bool = False) -> dict:
             console.require_current(deadline)
-            raw = adapter.bounded_command(ssh, deadline)
+            command = [*ssh[:-1], ssh[-1] + " observe-scanout"] if scanout else ssh
+            raw = adapter.bounded_command(command, deadline)
             report = json.loads(raw, object_pairs_hook=_closed_pairs)
             if not isinstance(report, dict):
                 raise RuntimeError(
@@ -544,33 +709,143 @@ def _host_hotplug(args: argparse.Namespace) -> dict:
                 observe, initial, "connected", deadline, args.source_sha, args.boot_id
             )
 
-        return run_hotplug(
+        result = run_hotplug(
             console.change,
             observe,
             source_sha=args.source_sha,
             boot_id=args.boot_id,
         )
+        restored = result["snapshots"][-1]
+        deadline = time.monotonic() + DEADLINE_NS / 1_000_000_000
+        scanout = observe(deadline, scanout=True)
+        verify_scanout(scanout, args.source_sha, args.boot_id)
+        if (
+            scanout["drm_device"] != restored["drm_device"]
+            or scanout["connectors"] != restored["connectors"]
+            or scanout["uevent_sequence"] < restored["uevent_sequence"]
+            or any(
+                scanout[clock] <= restored[clock]
+                for clock in ("sampled_unix_ns", "sampled_boot_ns")
+            )
+            or time.monotonic() >= deadline
+        ):
+            raise RuntimeError(
+                "S21 KMS scanout differs from the restored connector scope"
+            )
+        result["restored_scanout"] = scanout
+        return result
+
+
+def verify_scanout(report: dict, source_sha: str, boot_id: str) -> None:
+    if report.get("claim") != "kernel-scanout-state-only":
+        raise RuntimeError("S21 DRM scanout report has another purpose")
+    snapshot = dict(report)
+    scanouts = snapshot.pop("scanouts", None)
+    snapshot["claim"] = "kernel-connector-connection-only"
+    _verify_samples([snapshot], source_sha, boot_id, (_secondary_state(snapshot),))
+    if not isinstance(scanouts, list) or len(scanouts) != 2:
+        raise RuntimeError("S21 DRM scanout report lacks the two kernel routes")
+
+    def bounded(value, maximum: int, minimum: int = 0) -> bool:
+        return type(value) is int and minimum <= value <= maximum
+
+    for route, connector in zip(scanouts, snapshot["connectors"], strict=True):
+        if (
+            not isinstance(route, dict)
+            or set(route) != {"connector_id", "encoder_id", "crtc_id", "mode"}
+            or not bounded(route["connector_id"], 2**32 - 1, 1)
+            or route["connector_id"] != connector["connector_id"]
+            or not bounded(route["encoder_id"], 2**32 - 1)
+            or not bounded(route["crtc_id"], 2**32 - 1)
+            or (not route["encoder_id"] and route["crtc_id"])
+        ):
+            raise RuntimeError("S21 DRM scanout route differs from its connector")
+        mode = route["mode"]
+        if mode is None:
+            continue
+        if (
+            not isinstance(mode, dict)
+            or set(mode)
+            != {
+                "framebuffer_id",
+                "x",
+                "y",
+                "width",
+                "height",
+                "htotal",
+                "vtotal",
+                "clock_khz",
+                "refresh_hz",
+                "flags",
+            }
+            or connector["status"] != "connected"
+            or not route["crtc_id"]
+            or any(
+                not bounded(mode[name], 2**16 - 1, 1)
+                for name in ("width", "height", "htotal", "vtotal")
+            )
+            or any(
+                not bounded(mode[name], 2**32 - 1, 1)
+                for name in ("framebuffer_id", "clock_khz")
+            )
+            or any(
+                not bounded(mode[name], 2**32 - 1)
+                for name in ("x", "y", "refresh_hz", "flags")
+            )
+            or mode["width"] > mode["htotal"]
+            or mode["height"] > mode["vtotal"]
+        ):
+            raise RuntimeError("S21 DRM scanout mode evidence is invalid")
+
+
+def _host_scanout(args: argparse.Namespace) -> dict:
+    adapter = _display_console_module()
+    ssh = _guest_ssh(args)
+    ssh[-1] += " observe-scanout"
+    deadline = time.monotonic() + DEADLINE_NS / 1_000_000_000
+    with adapter.DisplayConsole(args.display_bus_socket, args.qemu_pid) as console:
+        console.require_disposable_launch(deadline)
+        raw = adapter.bounded_command(ssh, deadline)
+        report = json.loads(raw, object_pairs_hook=_closed_pairs)
+        if not isinstance(report, dict):
+            raise RuntimeError("S21 DRM guest response must be a single observation")
+        verify_scanout(report, args.source_sha, args.boot_id)
+        console.require_current(deadline)
+        if time.monotonic() >= deadline:
+            raise RuntimeError("S21 DRM scanout observation expired")
+        return report
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="command")
-    hotplug = subcommands.add_parser(
-        "hotplug", help="verify two connected heads across hotplug"
+    subcommands.add_parser(
+        "observe-scanout", help="read fixed guest KMS routes and modes"
     )
-    hotplug.add_argument("--display-bus-socket", type=Path, required=True)
-    hotplug.add_argument("--qemu-pid", type=int, required=True)
-    hotplug.add_argument("--ssh-identity", type=Path, required=True)
-    hotplug.add_argument("--known-hosts", type=Path, required=True)
-    hotplug.add_argument("--source-sha", required=True)
-    hotplug.add_argument("--boot-id", required=True)
+    for name, help_text in (
+        ("hotplug", "verify two connected heads across hotplug"),
+        ("scanout", "read the independent KMS state of a disposable guest"),
+    ):
+        host = subcommands.add_parser(name, help=help_text)
+        host.add_argument("--display-bus-socket", type=Path, required=True)
+        host.add_argument("--qemu-pid", type=int, required=True)
+        host.add_argument("--ssh-identity", type=Path, required=True)
+        host.add_argument("--known-hosts", type=Path, required=True)
+        host.add_argument("--source-sha", required=True)
+        host.add_argument("--boot-id", required=True)
     arguments = parser.parse_args()
     try:
-        evidence = (
-            sample(require_guest())
-            if arguments.command is None
-            else _host_hotplug(arguments)
-        )
+        match arguments.command:
+            case "hotplug":
+                evidence = _host_hotplug(arguments)
+            case "scanout":
+                evidence = _host_scanout(arguments)
+            case None | "observe-scanout":
+                evidence = sample(
+                    require_guest(), scanout=arguments.command == "observe-scanout"
+                )
+            case _:
+                raise RuntimeError("S21 DRM unknown observation route")
     except RuntimeError as error:
         # These bounded diagnostic labels come from the fixed observer and
         # host adapter. Transport stderr, payloads and file paths stay private.

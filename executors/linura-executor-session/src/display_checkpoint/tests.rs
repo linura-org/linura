@@ -2794,6 +2794,120 @@ fn ordinary_release_for_successor(
     release
 }
 
+fn exercise_kept_predecessor_inventory(
+    ordinary: &Fixture,
+    source_checkpoint: &[u8],
+    release: &NativeDisplayOrdinaryReleasePreparation,
+    current: &NativeDisplayOrdinaryCurrentPreparation,
+) {
+    // Copy the real storage test's fully validated ordinary lineage. These
+    // synthetic bytes test the storage adapter, without a live Root lease.
+    let fixture = Fixture::new();
+    for item in std::fs::read_dir(&ordinary.path).unwrap_or_else(|e| unreachable!("{e}")) {
+        let item = item.unwrap_or_else(|e| unreachable!("{e}"));
+        std::fs::copy(item.path(), fixture.path.join(item.file_name()))
+            .unwrap_or_else(|e| unreachable!("{e}"));
+    }
+    let mut tail = source_checkpoint;
+    let mut fields = Vec::new();
+    while !tail.is_empty() {
+        let (length, buffer) = tail.split_at(8);
+        let length =
+            u64::from_be_bytes(length.try_into().unwrap_or_else(|_| unreachable!("length")));
+        let (content, remaining) = buffer.split_at(length as usize);
+        fields.push(std::str::from_utf8(content).unwrap_or_else(|e| unreachable!("{e}")));
+        tail = remaining;
+    }
+    let predecessor = release
+        .decoded_material()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let baseline = predecessor.original_text();
+    let witness = "d".repeat(64);
+    let mut material = "LNKA:1;".to_owned();
+    for value in [
+        "request:v010:display-ordinary-release:test",
+        &release.binding().dispatch_digest.to_hex(),
+        &current.control_binding().to_hex(),
+        &current.control_generation().to_string(),
+        &current.control_version().to_string(),
+        &witness,
+        &witness,
+        &witness,
+        &witness,
+        &witness,
+        &witness,
+        &witness,
+        &witness,
+        &witness,
+        "55555555-5555-4555-8555-555555555555",
+        &witness,
+        release.material(),
+        baseline,
+        "1:2:1:2;",
+    ] {
+        material.push_str(&format!("{}:{value};", value.len()));
+    }
+    let effect = linura_provider_sdk::display_kept_adoption_effect(&material)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let binding = linura_provider_sdk::ExecutionBinding::new(
+        "transaction:kept-adoption-inventory",
+        0,
+        1,
+        ComponentDigest::from_bytes([51; 32]),
+        ComponentDigest::from_bytes([52; 32]),
+        &effect,
+    )
+    .unwrap_or_else(|e| unreachable!("{e}"));
+    fields[0] = "linura.native-display.kept-adoption-preimage.v1";
+    fields[1] = &binding.transaction_id;
+    let authority = binding.authority_binding_digest.to_hex();
+    let use_digest = binding.authority_use_digest.to_hex();
+    let effect_digest = binding.effect_digest.to_hex();
+    let dispatch = binding.dispatch_digest.to_hex();
+    fields[4] = &authority;
+    fields[5] = &use_digest;
+    fields[6] = &effect_digest;
+    fields[7] = &dispatch;
+    fields[8] = &material;
+    let mut bytes = Vec::new();
+    for value in fields {
+        bytes.extend_from_slice(&(value.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(value.as_bytes());
+    }
+    let checkpoint =
+        NativeKeptAdoptionCheckpoint::decode(&bytes).unwrap_or_else(|e| unreachable!("{e}"));
+    let inventory = || kept_adoption_reference_inventory_at(&fixture.fd, fixture.uid, &checkpoint);
+    for kind in [
+        Kind::KeptAdoptionReserved,
+        Kind::KeptAdoptionSpent,
+        Kind::KeptAdoptionFinished,
+    ] {
+        assert!(inventory().is_err());
+        reserve_kind_at(
+            &fixture.fd,
+            fixture.uid,
+            &binding.dispatch_digest,
+            &bytes,
+            kind,
+        )
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    }
+    let initial = inventory().unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(initial.0, predecessor.lineage().original_dispatch);
+    assert_eq!(inventory().unwrap_or_else(|e| unreachable!("{e}")), initial);
+    fixture
+        .reserve(99, b"unrelated immutable comparison")
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_ne!(
+        inventory().unwrap_or_else(|e| unreachable!("{e}")).1,
+        initial.1
+    );
+    let original = ComponentDigest::parse_hex(&initial.0).unwrap_or_else(|e| unreachable!("{e}"));
+    std::fs::remove_file(fixture.path.join(Kind::Original.name(&original)))
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(inventory().is_err());
+}
+
 fn ordinary_completion_fixture(
     parent: &NativeDisplayOrdinaryReleasePreparation,
 ) -> NativeDisplayOrdinaryCompletionPreparation {
@@ -3390,6 +3504,7 @@ fn ordinary_power_requires_complete_spent_ancestry_and_retains_history_on_uncert
     assert!(next_publish(Kind::OrdinarySuccessorPrepared).is_err());
     publish(Kind::OrdinaryReleased, &released_bytes).unwrap_or_else(|e| unreachable!("{e}"));
     assert!(publish(Kind::OrdinaryReleased, &released_bytes).is_err());
+    exercise_kept_predecessor_inventory(&fixture, &original, &parent, &native_current);
     assert!(next_publish(Kind::OrdinarySuccessorSpent).is_err());
     next_publish(Kind::OrdinarySuccessorPrepared).unwrap_or_else(|e| unreachable!("{e}"));
     assert!(next_publish(Kind::OrdinarySuccessorPrepared).is_err());

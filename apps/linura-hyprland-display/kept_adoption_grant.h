@@ -1,7 +1,7 @@
 #pragma once
 
 #include "compositor_display_service.h"
-#include "original_restoration_grant.h"
+#include "ordinary_release_intent.h"
 #include "owned_native_fd.h"
 
 #include <algorithm>
@@ -19,7 +19,8 @@ namespace Linura::HyprlandDisplay {
 struct KeptAdoptionIntentView final
 {
     OriginalGrantCodec::Intent current;
-    std::string_view root, guard, priorRelease, priorDispatch;
+    std::string_view root, guard, priorRelease, releaseDispatch, originalDispatch;
+    bool sameCompositor;
 
     [[nodiscard]] static std::optional<KeptAdoptionIntentView> decode(std::string_view text)
     {
@@ -38,25 +39,32 @@ struct KeptAdoptionIntentView final
             text.remove_prefix(*size + 1);
             return result;
         };
-        std::string_view priorDispatch;
+        std::string_view releaseDispatch;
         for (unsigned index = 0; index < 14; ++index) {
             const auto entry = field(index == 0 ? 256 : 64);
             if (!entry)
                 return std::nullopt;
             if (index == 1)
-                priorDispatch = *entry;
+                releaseDispatch = *entry;
         }
         const auto root = field(36), guard = field(64), release = field(12 * 1024);
         const auto candidate = field(4096), mapping = field(16 * 84);
         if (!root || root->size() != 36 || !guard || !OriginalGrantCodec::digest(*guard) ||
-            !OriginalGrantCodec::digest(priorDispatch) || !release ||
-            !release->starts_with("LNOR:1;") || !candidate || !mapping || mapping->empty() ||
-            !text.empty())
+            !OriginalGrantCodec::digest(releaseDispatch) || !release || !candidate || !mapping ||
+            mapping->empty() || !text.empty())
             return std::nullopt;
+        const auto original = OrdinaryReleaseCodec::decode(*release);
         auto current = OriginalGrantCodec::intent(*candidate);
-        if (!current)
+        if (!original || original->outcome != OrdinaryReleaseCodec::Outcome::Keep || !current)
             return std::nullopt;
-        return KeptAdoptionIntentView{std::move(*current), *root, *guard, *release, priorDispatch};
+        const auto invocation = [](std::string_view topology) {
+            return topology.substr(0, topology.rfind(':'));
+        };
+        const auto sameCompositor =
+            invocation(original->layout.topology) == invocation(current->topology);
+        return KeptAdoptionIntentView{
+            std::move(*current), *root,         *guard, *release, releaseDispatch,
+            original->dispatch,  sameCompositor};
     }
 };
 

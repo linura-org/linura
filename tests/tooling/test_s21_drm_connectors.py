@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from argparse import Namespace
 from copy import deepcopy
+import ctypes
 import importlib.util
 import json
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest.mock import ANY, MagicMock, Mock, call, patch
@@ -29,6 +31,178 @@ ROWS = [
 
 
 class DrmSampleTests(unittest.TestCase):
+    def test_scanout_reads_current_connector_encoder_and_crtc_without_force_probe(self):
+        active = 1
+
+        def reply(_, command, data, mutable):
+            self.assertTrue(mutable)
+            if command == drm.GET_CONNECTOR:
+                self.assertNotEqual(struct.unpack_from("=Q", data, 8)[0], 0)
+                self.assertEqual(struct.unpack_from("=I", data, 32)[0], 1)
+                self.assertEqual(drm.CONNECTOR_FIELDS.unpack_from(data, 48)[0], 40)
+                struct.pack_into("=I", data, 44, 55)
+                drm.CONNECTOR_FIELDS.pack_into(data, 48, 40, 15, 1, 1)
+            elif command == drm.GET_ENCODER:
+                self.assertEqual(drm.ENCODER_FIELDS.unpack(data)[0], 55)
+                drm.ENCODER_FIELDS.pack_into(data, 0, 55, 0, 70, 0, 0)
+            elif command == drm.GET_OBJECT_PROPERTIES:
+                ids, values, count, crtc, kind = drm.OBJECT_PROPERTIES.unpack(data)
+                self.assertEqual(
+                    (count, crtc, kind),
+                    (drm.MAX_CRTC_PROPERTIES, 70, drm.CRTC_OBJECT_TYPE),
+                )
+                ctypes.c_uint32.from_address(ids).value = 75
+                ctypes.c_uint64.from_address(values).value = active
+                drm.OBJECT_PROPERTIES.pack_into(data, 0, ids, values, 1, crtc, kind)
+            elif command == drm.GET_PROPERTY:
+                self.assertEqual(drm.PROPERTY_METADATA.unpack(data)[2], 75)
+                drm.PROPERTY_METADATA.pack_into(
+                    data, 0, 0, 0, 75, drm.ATOMIC_RANGE_PROPERTY, b"ACTIVE", 2, 0
+                )
+            else:
+                self.assertEqual(command, drm.GET_CRTC)
+                self.assertEqual(drm.CRTC_FIELDS.unpack_from(data)[2], 70)
+                drm.CRTC_FIELDS.pack_into(data, 0, 0, 0, 70, 102, 20, 30, 0, 1)
+                drm.MODE_FIELDS.pack_into(
+                    data,
+                    drm.CRTC_FIELDS.size,
+                    65000,
+                    1024,
+                    1048,
+                    1184,
+                    1344,
+                    0,
+                    768,
+                    771,
+                    777,
+                    806,
+                    0,
+                    60,
+                    0,
+                    0,
+                    b"1024x768",
+                )
+
+        with patch.object(drm.fcntl, "ioctl", side_effect=reply) as ioctl:
+            sample = drm._scanout(3, ROWS[0])
+        self.assertEqual(
+            [step.args[1] for step in ioctl.call_args_list],
+            [
+                drm.GET_CONNECTOR,
+                drm.GET_ENCODER,
+                drm.GET_CRTC,
+                drm.GET_OBJECT_PROPERTIES,
+                drm.GET_PROPERTY,
+            ],
+        )
+        self.assertEqual(sample["encoder_id"], 55)
+        self.assertEqual(sample["crtc_id"], 70)
+        self.assertEqual(sample["mode"]["framebuffer_id"], 102)
+        self.assertEqual(sample["mode"]["width"], 1024)
+        self.assertEqual(sample["mode"]["height"], 768)
+        with patch.object(drm.fcntl, "ioctl", side_effect=reply):
+            # The same still-configured framebuffer cannot establish scanout
+            # while atomic DPMS is off. Unknown active values are refused.
+            active = 0
+            self.assertIsNone(drm._scanout(3, ROWS[0])["mode"])
+            active = 2
+            with self.assertRaisesRegex(RuntimeError, "active property is unsupported"):
+                drm._scanout(3, ROWS[0])
+
+    def test_changed_scanout_is_never_reported_as_a_stable_observation(self):
+        def field(path, _):
+            return BOOT if path == drm.BOOT else b"100\n"
+
+        sample = {"connector_id": 40, "encoder_id": 55, "crtc_id": 70, "mode": None}
+        with (
+            patch.object(drm, "read_field", side_effect=field),
+            patch.object(
+                drm, "connector_rows", return_value=("226:0", ROWS)
+            ) as connectors,
+            patch.object(
+                drm, "_scanout_rows", side_effect=[[sample], [dict(sample, crtc_id=71)]]
+            ),
+            self.assertRaisesRegex(
+                RuntimeError, "changed during connector observation"
+            ),
+        ):
+            drm.sample(SOURCE_SHA, scanout=True)
+        connectors.assert_has_calls([call(detect=False), call()])
+
+    def test_host_scanout_binds_the_disposable_guest_without_console_mutation(self):
+        boot_id = BOOT.decode("ascii").strip()
+        mode = dict(
+            framebuffer_id=102,
+            x=0,
+            y=0,
+            width=1024,
+            height=768,
+            htotal=1344,
+            vtotal=806,
+            clock_khz=65000,
+            refresh_hz=60,
+            flags=0,
+        )
+        primary = dict(connector_id=40, encoder_id=55, crtc_id=70, mode=mode)
+        secondary = dict(connector_id=41, encoder_id=0, crtc_id=0, mode=None)
+        report = dict(
+            schema_version=1,
+            claim="kernel-scanout-state-only",
+            source_sha=SOURCE_SHA,
+            boot_id=boot_id,
+            drm_device="226:0",
+            uevent_sequence=40,
+            sampled_unix_ns=100,
+            sampled_boot_ns=100,
+            connectors=ROWS,
+            scanouts=[primary, secondary],
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            identity, host_keys = (root / name for name in ("identity", "known_hosts"))
+            for path in (identity, host_keys):
+                path.write_bytes(b"fixture")
+                path.chmod(0o600)
+            args = Namespace(
+                display_bus_socket=root / "display.sock",
+                qemu_pid=123,
+                ssh_identity=identity,
+                known_hosts=host_keys,
+                source_sha=SOURCE_SHA,
+                boot_id=boot_id,
+            )
+            adapter = MagicMock()
+            console = adapter.DisplayConsole.return_value.__enter__.return_value
+            adapter.bounded_command.return_value = json.dumps(report)
+            with patch.object(drm, "_display_console_module", return_value=adapter):
+                self.assertEqual(drm._host_scanout(args), report)
+                command, deadline = adapter.bounded_command.call_args.args
+                self.assertIn("StrictHostKeyChecking=yes", command)
+                self.assertTrue(
+                    command[-1].endswith("/s21_drm_connectors.py observe-scanout")
+                )
+                console.require_disposable_launch.assert_called_once_with(deadline)
+                console.require_current.assert_called_once_with(deadline)
+                console.change.assert_not_called()
+                for wrong in (
+                    dict(report, source_sha="f" * 40),
+                    dict(report, boot_id="33332222-1234-4567-89ab-0123456789ab"),
+                    dict(report, claim="kernel-connector-connection-only"),
+                    dict(
+                        report,
+                        scanouts=[
+                            dict(
+                                primary,
+                                mode=dict(mode, framebuffer_id=True),
+                            ),
+                            secondary,
+                        ],
+                    ),
+                ):
+                    adapter.bounded_command.return_value = json.dumps(wrong)
+                    with self.assertRaises(RuntimeError):
+                        drm._host_scanout(args)
+
     def test_hotplug_case_requires_independent_identity_and_state_after_each_action(
         self,
     ):
@@ -180,7 +354,19 @@ class DrmSampleTests(unittest.TestCase):
                 boot_id=boot_id,
             )
             adapter = MagicMock()
-            adapter.bounded_command.side_effect = [json.dumps(row) for row in snapshots]
+            scanout = dict(
+                snapshots[-1],
+                claim="kernel-scanout-state-only",
+                sampled_unix_ns=105,
+                sampled_boot_ns=105,
+                scanouts=[
+                    dict(connector_id=40, encoder_id=0, crtc_id=0, mode=None),
+                    dict(connector_id=41, encoder_id=0, crtc_id=0, mode=None),
+                ],
+            )
+            adapter.bounded_command.side_effect = [
+                json.dumps(row) for row in [*snapshots, scanout]
+            ]
             native = adapter.DisplayConsole.return_value.__enter__.return_value
             with patch.object(drm, "_display_console_module", return_value=adapter):
                 result = drm._host_hotplug(args)
@@ -194,13 +380,28 @@ class DrmSampleTests(unittest.TestCase):
                     ],
                 )
                 self.assertEqual(result["snapshots"], snapshots[2:])
-                self.assertEqual(adapter.bounded_command.call_count, 5)
-                for step in adapter.bounded_command.call_args_list:
+                self.assertEqual(result["restored_scanout"], scanout)
+                self.assertEqual(adapter.bounded_command.call_count, 6)
+                for index, step in enumerate(adapter.bounded_command.call_args_list):
                     command = step.args[0]
                     self.assertIn("StrictHostKeyChecking=yes", command)
                     self.assertIn(f"UserKnownHostsFile={host_keys}", command)
                     self.assertEqual(command[-2], "linura@127.0.0.1")
-                    self.assertTrue(command[-1].endswith("/s21_drm_connectors.py"))
+                    suffix = " observe-scanout" if index == 5 else ""
+                    self.assertTrue(
+                        command[-1].endswith("/s21_drm_connectors.py" + suffix)
+                    )
+
+                native.change.reset_mock()
+                stale_scanout = dict(
+                    scanout, sampled_boot_ns=snapshots[-1]["sampled_boot_ns"]
+                )
+                adapter.bounded_command.side_effect = [
+                    json.dumps(row) for row in [*snapshots, stale_scanout]
+                ]
+                with self.assertRaisesRegex(RuntimeError, "restored connector scope"):
+                    drm._host_hotplug(args)
+                self.assertEqual(native.change.call_count, 3)
 
                 native.change.reset_mock()
                 adapter.bounded_command.side_effect = ['{"claim":1,"claim":2}']

@@ -52,6 +52,66 @@ fn record_fields(bytes: &[u8]) -> Result<Vec<String>, ManagedLifecycleError> {
     Ok(fields)
 }
 
+pub(in crate::managed_lifecycle::display) fn retained_ordinary_successor_scope(
+    journal: &dyn ApprovedRequestJournal,
+    row: &RetainedRequest,
+) -> Result<Option<linura_core::DisplayOrdinaryReleaseScope>, ManagedLifecycleError> {
+    let Some(suffix) = row
+        .request_id()
+        .as_str()
+        .strip_prefix("request:v010:display-ordinary-successor-")
+    else {
+        return Ok(None);
+    };
+    let (kind, _) = suffix.split_once(':').ok_or_else(invalid)?;
+    if !matches!(kind, "owner" | "intent" | "verified") {
+        return Err(invalid());
+    }
+    if kind == "owner"
+        && row
+            .canonical()
+            .starts_with(kept_adoption::ADOPTION_CLAIM_PREFIX.as_bytes())
+    {
+        return Ok(None); // The kept-adoption comparison authenticates this claim.
+    }
+    let record;
+    let row = if kind == "verified" {
+        let fields = record_fields(row.canonical())?;
+        if fields.len() != 10
+            || fields[0] != "linura.display.ordinary-successor-verified.v1"
+            || fields[1] != row.principal().as_str()
+            || claim_key(kind, &fields[2])? != *row.request_id()
+        {
+            return Err(invalid());
+        }
+        let key = claim_key("intent", &fields[2])?;
+        record = journal.load(row.principal(), &key).map_err(|_| invalid())?;
+        if record.principal() != row.principal() || record.request_id() != &key {
+            return Err(invalid());
+        }
+        &record
+    } else {
+        row
+    };
+    let fields = record_fields(row.canonical())?;
+    if fields.len() != 19 || fields[0] != DOMAIN || fields[1] != row.principal().as_str() {
+        return Err(invalid());
+    }
+    let (kind, owner) = if kind == "owner" {
+        (kind, &fields[10])
+    } else {
+        ("intent", &fields[2])
+    };
+    if claim_key(kind, owner)? != *row.request_id() {
+        return Err(invalid());
+    }
+    let resource = ResourceId::new(&fields[4]).map_err(|_| invalid())?;
+    Ok(Some(
+        linura_core::DisplayOrdinaryReleaseScope::from_resource(&resource)
+            .map_err(|_| invalid())?,
+    ))
+}
+
 impl DisplayOrdinarySuccessorContext {
     fn claim(
         &self,

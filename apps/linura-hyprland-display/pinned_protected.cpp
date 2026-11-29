@@ -862,12 +862,15 @@ class PinnedScene final : public ProtectedScene
                 std::optional{std::string(intent->guard)})
             return {};
         const auto prior = mutationFence;
+        if (intent->sameCompositor != static_cast<bool>(prior))
+            return {};
         if (prior && (scope.keptAdoption->basis !=
                           KeptAdoptionReviewProtection::Basis::ReplacementRecovery ||
                       prior == data || !prior->ordinaryRelease || !prior->currentMode ||
                       !prior->nativePowerRetired || !prior->retiredCurrent ||
                       !prior->terminalBound || prior->terminalMaterial != intent->priorRelease ||
-                      prior->terminalBound->dispatchDigest != intent->priorDispatch ||
+                      prior->terminalBound->dispatchDigest != intent->releaseDispatch ||
+                      prior->bound.dispatchDigest != intent->originalDispatch ||
                       !prior->sameReleasedSource(captured)))
             return {};
         const auto deadlineBoot =
@@ -2371,8 +2374,13 @@ std::optional<std::string> readKeptAdoptionPresentation()
         (!data->keptAdoptionConfirmed && (finished->unixMs >= data->bound.deadlineUnixMs ||
                                           finished->bootMs >= data->mutationDeadlineBootMs)))
         return std::nullopt;
+    const auto &prior = data->predecessor;
+    if (prior && (!prior->ordinaryRelease || !prior->terminalBound ||
+                  !OriginalGrantCodec::digest(prior->bound.dispatchDigest)))
+        return std::nullopt;
     return "{\"schema\":1,\"dispatch\":\"" + data->bound.dispatchDigest + "\",\"reservation\":\"" +
-           data->keptAdoptionGrant->reservationDigest() +
+           data->keptAdoptionGrant->reservationDigest() + "\",\"retained_predecessor\":\"" +
+           (prior ? prior->bound.dispatchDigest : "none") +
            "\",\"finished\":" + (data->keptAdoptionConfirmed ? "true" : "false") +
            ",\"sampled_unix_ms\":" + std::to_string(started->unixMs) +
            ",\"sampled_boot_ms\":" + std::to_string(started->bootMs) +

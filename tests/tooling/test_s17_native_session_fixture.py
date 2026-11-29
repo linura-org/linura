@@ -40,6 +40,22 @@ same_uid_runner = load("run-same-uid-probes")
 
 
 class S17NativeSessionFixtureTests(unittest.TestCase):
+    def test_s21_authority_readiness_requires_the_complete_private_interface(self):
+        begin = ".BeginKeptAdoption method ssa(tttt) s -"
+        step = ".Step method sss ss -"
+        provision.require_s21_authority_interface(f"{begin}\n{step}")
+        provision.require_s21_authority_interface(f"{step}\n{begin}")
+        for description in (
+            step,
+            begin,
+            f"{begin}\n{step}\n{step}",
+            f"{begin}\n{step}\n.Other method - - -",
+            f"{begin.replace('ssa(tttt)', 'ssa(ttt)')}\n{step}",
+            f"{begin}\n{step.replace('ss -', 's -')}",
+        ):
+            with self.subTest(description=description), self.assertRaises(RuntimeError):
+                provision.require_s21_authority_interface(description)
+
     def test_s21_authority_installer_requires_exact_artifact_and_boot(self):
         source = "a" * 40
         boot = "11112222-1234-4567-89ab-0123456789ab"

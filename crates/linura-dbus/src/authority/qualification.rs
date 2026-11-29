@@ -23,6 +23,7 @@ pub enum S21QualificationStep {
     CompleteReleased,
     VerifyPendingKeptAdoption,
     CompleteKeptAdoption,
+    VerifyKeptPredecessorClaims,
 }
 
 fn canonical_hex(text: &str) -> bool {
@@ -46,6 +47,7 @@ impl S21QualificationStep {
             Self::CompleteReleased => "complete-released",
             Self::VerifyPendingKeptAdoption => "verify-pending-kept-adoption",
             Self::CompleteKeptAdoption => "complete-kept-adoption",
+            Self::VerifyKeptPredecessorClaims => "verify-kept-predecessor-claims",
         }
     }
 
@@ -61,13 +63,14 @@ impl S21QualificationStep {
             "complete-released" => Self::CompleteReleased,
             "verify-pending-kept-adoption" => Self::VerifyPendingKeptAdoption,
             "complete-kept-adoption" => Self::CompleteKeptAdoption,
+            "verify-kept-predecessor-claims" => Self::VerifyKeptPredecessorClaims,
             _ => return Err("unknown S21 qualification step".into()),
         };
         let prefix = match step {
             Self::BeginOrdinaryRelease => linura_protocol::DISPLAY_LAYOUT_REQUEST_PREFIX,
-            Self::VerifyPendingKeptAdoption | Self::CompleteKeptAdoption => {
-                "request:v010:display-kept-adoption:"
-            }
+            Self::VerifyPendingKeptAdoption
+            | Self::CompleteKeptAdoption
+            | Self::VerifyKeptPredecessorClaims => "request:v010:display-kept-adoption:",
             _ => "request:v010:display-ordinary-release:",
         };
         if !request.strip_prefix(prefix).is_some_and(canonical_hex)
@@ -281,14 +284,21 @@ mod tests {
                 .is_err()
             );
         }
-        let stage = S21QualificationStep::VerifyPendingKeptAdoption;
         let request = format!("request:v010:display-kept-adoption:{}", "1".repeat(64));
-        assert_eq!(
-            S21QualificationStep::decode(stage.as_str(), &request, ""),
-            Ok(stage)
-        );
-        assert!(S21QualificationStep::decode(stage.as_str(), &request, &"2".repeat(64)).is_err());
         let ordinary = request.replace("display-kept-adoption", "display-ordinary-release");
-        assert!(S21QualificationStep::decode(stage.as_str(), &ordinary, "").is_err());
+        for stage in [
+            S21QualificationStep::VerifyPendingKeptAdoption,
+            S21QualificationStep::CompleteKeptAdoption,
+            S21QualificationStep::VerifyKeptPredecessorClaims,
+        ] {
+            assert_eq!(
+                S21QualificationStep::decode(stage.as_str(), &request, ""),
+                Ok(stage)
+            );
+            assert!(
+                S21QualificationStep::decode(stage.as_str(), &request, &"2".repeat(64)).is_err()
+            );
+            assert!(S21QualificationStep::decode(stage.as_str(), &ordinary, "").is_err());
+        }
     }
 }

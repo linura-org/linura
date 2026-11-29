@@ -153,6 +153,52 @@ impl NativeSessionChannel {
         Ok(())
     }
 
+    pub fn read_kept_adoption_references(
+        &self,
+        expected_root: &linura_core::DisplayProtectionInvocationId,
+        dispatch: ComponentDigest,
+    ) -> Result<[ComponentDigest; 3], String> {
+        self.require_role(NativeSessionRole::Control)?;
+        let started = Instant::now();
+        let role = NativeSessionRole::DisplayProtection;
+        let root = self.trusted_service(role, started)?;
+        let invalid = || "live Root predecessor inventory unavailable".to_owned();
+        if protection_invocation(&root.invocation)? != *expected_root {
+            return Err(invalid());
+        }
+        let reply = self.call(
+            &root.sender,
+            "/org/linura/DisplayProtection1",
+            "org.linura.DisplayProtection1",
+            "ReadKeptAdoptionReferences",
+            &(dispatch.to_hex(),),
+            started,
+        )?;
+        if reply.header().sender().map(|sender| sender.as_str()) != Some(root.sender.as_str())
+            || reply.body().signature().to_string() != "sss"
+            || reply.body().len() != 213
+            || self.trusted_service(role, started)? != root
+        {
+            return Err(invalid());
+        }
+        let (reservation, predecessor, inventory) = reply
+            .body()
+            .deserialize::<(String, String, String)>()
+            .map_err(|_| invalid())?;
+        let digest = |value: &str| {
+            let digest = ComponentDigest::parse_hex(value).map_err(|_| invalid())?;
+            if digest.to_hex() != value || digest == ComponentDigest::from_bytes([0; 32]) {
+                return Err(invalid());
+            }
+            Ok(digest)
+        };
+        Ok([
+            digest(&reservation)?,
+            digest(&predecessor)?,
+            digest(&inventory)?,
+        ])
+    }
+
     pub fn require_kept_adoption_root(
         &self,
         expected: &linura_core::DisplayProtectionInvocationId,

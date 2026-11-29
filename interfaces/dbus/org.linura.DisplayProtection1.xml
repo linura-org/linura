@@ -12,6 +12,13 @@
       <arg name="reservation_digest" type="s" direction="out"/>
       <arg name="finished" type="b" direction="out"/>
     </method>
+    <method name="ReadKeptAdoptionReferences">
+      <!-- Supervised Control only and the exact live finished witness. -->
+      <arg name="dispatch_digest" type="s" direction="in"/>
+      <arg name="reservation_digest" type="s" direction="out"/>
+      <arg name="predecessor_dispatch" type="s" direction="out"/>
+      <arg name="inventory_digest" type="s" direction="out"/>
+    </method>
     <method name="ArmKeptAdoptionCompletion">
       <!-- Only supervised Control after independent live presentation verification. -->
       <arg name="dispatch_digest" type="s" direction="in"/>

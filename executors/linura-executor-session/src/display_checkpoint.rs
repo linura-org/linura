@@ -2038,6 +2038,68 @@ fn check_kept_adoption(record: &NativeKeptAdoptionCheckpoint, count: usize) -> R
     result
 }
 
+/// Compare the full bounded Root inventory. The caller separately requires
+/// the live completed witness. This scan identifies retained records only.
+pub(super) fn kept_adoption_reference_inventory(
+    record: &NativeKeptAdoptionCheckpoint,
+) -> Result<(String, String), String> {
+    kept_adoption_reference_inventory_at(&open()?, 0, record)
+}
+
+fn kept_adoption_reference_inventory_at(
+    fd: &OwnedFd,
+    uid: u32,
+    record: &NativeKeptAdoptionCheckpoint,
+) -> Result<(String, String), String> {
+    directory(fd, uid, true)?;
+    fs::flock(fd, FlockOperation::NonBlockingLockShared).map_err(|_| unavailable())?;
+    let result = (|| {
+        let mut lineage = TerminalLineage::default();
+        let mut members = BTreeMap::new();
+        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
+            let entry = entry.map_err(|_| unavailable())?;
+            let name = entry.file_name();
+            if matches!(name.to_bytes(), b"." | b"..") {
+                continue;
+            }
+            if members.len() >= MAX_RECORDS {
+                return Err(unavailable());
+            }
+            let (kind, _, bytes) = read_named_record(fd, uid, name)?;
+            lineage.observe(kind, &bytes)?;
+            if members
+                .insert(name.to_bytes().to_vec(), Sha256::digest(&bytes))
+                .is_some()
+            {
+                return Err(unavailable());
+            }
+        }
+        lineage.verify()?;
+        let material = record.material()?;
+        let predecessor = material.release().lineage().original_dispatch;
+        if lineage
+            .kept_adoption_finished
+            .get(predecessor)
+            .is_none_or(|finished| finished.canonical_bytes() != record.canonical_bytes())
+        {
+            return Err(unavailable());
+        }
+        let mut digest = Sha256::new();
+        digest.update(b"linura.display.root-kept-reference-inventory.v1\0");
+        for (name, bytes) in members {
+            digest.update((name.len() as u64).to_be_bytes());
+            digest.update(name);
+            digest.update(bytes);
+        }
+        Ok((
+            predecessor.to_owned(),
+            ComponentDigest::from_bytes(digest.finalize().into()).to_hex(),
+        ))
+    })();
+    fs::flock(fd, FlockOperation::Unlock).map_err(|_| unavailable())?;
+    result
+}
+
 pub(super) fn reserve_finalization(
     record: &NativeDisplayFinalizationReservation,
 ) -> Result<(), String> {

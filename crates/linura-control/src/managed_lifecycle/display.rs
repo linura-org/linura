@@ -6,9 +6,9 @@ mod kept_adoption;
 use crate::display_recovery_journal::{Phase, Record};
 pub use kept_adoption::{
     AuthorizedKeptAdoptionCompletion, AuthorizedKeptDisplayAdoption,
-    IndependentKeptAdoptionVerifier, KeptAdoptionCompletionPort, KeptAdoptionEvidence,
-    KeptDisplayAdoptionAuthorizer, KeptDisplayAdoptionHandoff, KeptDisplayAdoptionPort,
-    KeptDisplayAdoptionRequest, KeptDisplayAdoptionReview,
+    IndependentKeptAdoptionVerifier, KeptAdoptionCheckpointInventory, KeptAdoptionCompletionPort,
+    KeptAdoptionEvidence, KeptDisplayAdoptionAuthorizer, KeptDisplayAdoptionHandoff,
+    KeptDisplayAdoptionPort, KeptDisplayAdoptionRequest, KeptDisplayAdoptionReview,
 };
 use linura_core::DisplayLayoutMaterial;
 use linura_observation::{ObservationAuthority, ObservationEnvelope, ObservedValue};
@@ -785,6 +785,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             DISPLAY_RESTORATION_REQUEST_PREFIX,
             DISPLAY_FINALIZATION_REQUEST_PREFIX,
             DISPLAY_ORDINARY_RELEASE_REQUEST_PREFIX,
+            DISPLAY_KEPT_ADOPTION_REQUEST_PREFIX,
         ] {
             for state in [
                 TransactionState::Indeterminate,
@@ -837,7 +838,14 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                             "display completion ownership binding changed".into(),
                         ));
                     }
-                    let blocked = if prefix == DISPLAY_RESTORATION_REQUEST_PREFIX {
+                    let blocked = if prefix == DISPLAY_KEPT_ADOPTION_REQUEST_PREFIX {
+                        // The replacing lifetime is a distinct owner. Its
+                        // exclusion cannot depend on the predecessor remaining
+                        // in the active set after future reference retirement.
+                        self.retained_kept_adoption_topology(&historical, &snapshot)?
+                            .seat()
+                            == target.topology().seat()
+                    } else if prefix == DISPLAY_RESTORATION_REQUEST_PREFIX {
                         let text = retained_request
                             .desired_state
                             .get("restore_original")
@@ -1725,6 +1733,34 @@ mod history_tests {
     fn id<T, E: Debug>(result: Result<T, E>) -> T {
         result.unwrap_or_else(|error| unreachable!("{error:?}"))
     }
+
+    #[test]
+    fn malformed_successor_namespace_refuses_reference_comparison() {
+        let journal = Journal::default();
+        let principal = id(PrincipalId::new("unix:uid:1000"));
+        let row = |name| {
+            id(RetainedRequest::new(
+                principal.clone(),
+                id(RequestId::new(name)),
+                b"unrecognized retained shape".to_vec(),
+            ))
+        };
+        for name in [
+            "request:v010:display-successor-malformed",
+            "request:v010:display-successor-unknown:scope",
+        ] {
+            assert!(
+                finalization::retained_restoration_successor_scope(&journal, &row(name)).is_err()
+            );
+        }
+        for name in [
+            "request:v010:display-ordinary-successor-malformed",
+            "request:v010:display-ordinary-successor-unknown:scope",
+        ] {
+            assert!(successor::retained_ordinary_successor_scope(&journal, &row(name)).is_err());
+        }
+    }
+
     fn fixture() -> (PrincipalId, ContentDigest, Record, Record) {
         let principal = id(PrincipalId::new("unix:uid:1000"));
         let request = id(RequestId::new("request:v010:display-layout:history"));

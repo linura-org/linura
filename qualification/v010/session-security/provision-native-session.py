@@ -318,6 +318,19 @@ def install_s21_authority(candidate, source_sha: str) -> None:
     )
 
 
+def require_s21_authority_interface(description: str) -> None:
+    methods = [
+        fields[:4]
+        for line in description.splitlines()
+        if (fields := line.split())[1:2] == ["method"]
+    ]
+    if sorted(methods) != [
+        [".BeginKeptAdoption", "method", "ssa(tttt)", "s"],
+        [".Step", "method", "sss", "ss"],
+    ]:
+        raise RuntimeError("the deployed S21 qualification authority is unavailable")
+
+
 def provision(*, s21_display: bool = False) -> None:
     require_disposable_guest()
     candidate, candidate_metadata = display_candidate()
@@ -488,15 +501,7 @@ def provision(*, s21_display: bool = False) -> None:
             "/org/linura/S21Qualification1",
             "org.linura.S21Qualification1",
         )
-        methods = [
-            row.split()[:4]
-            for row in description.splitlines()
-            if row.split()[1:2] == ["method"]
-        ]
-        if methods != [[".Step", "method", "sss", "ss"]]:
-            raise RuntimeError(
-                "the deployed S21 qualification authority is unavailable"
-            )
+        require_s21_authority_interface(description)
 
 
 def main() -> None:

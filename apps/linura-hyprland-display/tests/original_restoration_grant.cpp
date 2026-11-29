@@ -1130,6 +1130,7 @@ int main(int argc, char **argv)
         const auto decoded = KeptAdoptionIntentView::decode(adoption);
         assert(decoded && decoded->current.baseline.size() == 3 &&
                decoded->current.desired.size() == 3);
+        assert(decoded->sameCompositor == (index == 3));
         assert(!KeptAdoptionIntentView::decode(
             std::string_view(adoption).substr(0, adoption.size() - 1)));
         assert(!KeptAdoptionIntentView::decode(adoption + ";"));

@@ -12,6 +12,7 @@ struct Wire {
     schema: u32,
     dispatch: String,
     reservation: String,
+    retained_predecessor: String,
     finished: bool,
     sampled_unix_ms: u64,
     sampled_boot_ms: u64,
@@ -25,6 +26,7 @@ struct Wire {
 #[derive(Debug)]
 pub struct KeptAdoptionPresentation {
     reservation: ComponentDigest,
+    retained_predecessor: Option<ComponentDigest>,
     finished: bool,
     proof: ComponentDigest,
     sampled_unix_ms: u64,
@@ -35,6 +37,10 @@ pub struct KeptAdoptionPresentation {
 impl KeptAdoptionPresentation {
     pub const fn reservation(&self) -> ComponentDigest {
         self.reservation
+    }
+
+    pub const fn retained_predecessor(&self) -> Option<ComponentDigest> {
+        self.retained_predecessor
     }
 
     pub const fn finished(&self) -> bool {
@@ -215,11 +221,41 @@ impl NativeSessionChannel {
         }
         Ok(KeptAdoptionPresentation {
             reservation,
+            retained_predecessor: decode_retained_predecessor(&wire.retained_predecessor)?,
             finished: wire.finished,
             proof: ComponentDigest::from_bytes(Sha256::digest(raw.as_bytes()).into()),
             sampled_unix_ms: wire.sampled_unix_ms,
             sampled_boot_ms: wire.sampled_boot_ms,
             heads: wire.heads,
         })
+    }
+}
+
+fn decode_retained_predecessor(raw: &str) -> Result<Option<ComponentDigest>, String> {
+    if raw == "none" {
+        return Ok(None);
+    }
+    let invalid = || "kept adoption predecessor reference is malformed".to_owned();
+    let digest = ComponentDigest::parse_hex(raw).map_err(|_| invalid())?;
+    if digest.to_hex() != raw || digest == ComponentDigest::from_bytes([0; 32]) {
+        return Err(invalid());
+    }
+    Ok(Some(digest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_predecessor_requires_explicit_absence_or_a_canonical_dispatch() {
+        assert_eq!(decode_retained_predecessor("none"), Ok(None));
+        assert_eq!(
+            decode_retained_predecessor(&"ab".repeat(32)),
+            Ok(Some(ComponentDigest::from_bytes([0xab; 32])))
+        );
+        for raw in ["".into(), "None".into(), "0".repeat(64), "AB".repeat(32)] {
+            assert!(decode_retained_predecessor(&raw).is_err());
+        }
     }
 }

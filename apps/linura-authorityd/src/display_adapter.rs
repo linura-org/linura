@@ -442,6 +442,23 @@ impl IndependentDisplayVerifier for FreshSessionVerifier {
 }
 
 impl linura_control::IndependentKeptAdoptionVerifier for FreshSessionVerifier {
+    fn observe_root_reference_inventory(
+        &self,
+        material: &linura_core::DisplayKeptAdoptionMaterial<'_>,
+        dispatch_digest: &str,
+    ) -> Result<linura_control::KeptAdoptionCheckpointInventory, String> {
+        let dispatch = linura_provider_sdk::ComponentDigest::parse_hex(dispatch_digest)
+            .map_err(|error| error.to_string())?;
+        let [reservation, predecessor_dispatch, membership] = self
+            .channel
+            .read_kept_adoption_references(material.protection(), dispatch)?;
+        Ok(linura_control::KeptAdoptionCheckpointInventory {
+            reservation,
+            predecessor_dispatch,
+            membership,
+        })
+    }
+
     fn observe_kept_adoption(
         &mut self,
         _: &AuthenticatedPrincipal,
@@ -533,6 +550,7 @@ impl linura_control::IndependentKeptAdoptionVerifier for FreshSessionVerifier {
         Ok(linura_control::KeptAdoptionEvidence {
             reservation: root.0,
             native_proof: presentation.proof(),
+            retained_native_predecessor: presentation.retained_predecessor(),
             finished: root.1,
             sampled_from_unix_ms,
             sampled_from_boot_ms,

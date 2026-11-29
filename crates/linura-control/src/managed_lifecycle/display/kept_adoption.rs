@@ -11,9 +11,11 @@ use linura_planner::{
 };
 use linura_protocol::ObservationRequest;
 use linura_transaction::{
-    RetainedRequest, TransactionSnapshot, TransactionStoreError, digest_bytes,
+    ContentDigest, RetainedRequest, TransactionSnapshot, TransactionStoreError, digest_bytes,
 };
 use std::sync::Arc;
+
+mod reference_claims;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeptDisplayAdoptionRequest {
@@ -97,6 +99,23 @@ pub trait IndependentKeptAdoptionVerifier: Debug + Send {
         dispatch_digest: &str,
         after_unix_ms: u64,
     ) -> Result<KeptAdoptionEvidence, String>;
+
+    fn observe_root_reference_inventory(
+        &self,
+        _material: &DisplayKeptAdoptionMaterial<'_>,
+        _dispatch_digest: &str,
+    ) -> Result<KeptAdoptionCheckpointInventory, String> {
+        Err("live Root predecessor inventory unavailable".into())
+    }
+}
+
+/// Root mechanism membership observed while the matching finished witness is
+/// live. The inventory confirms the exact retained state of native files.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeptAdoptionCheckpointInventory {
+    pub reservation: ComponentDigest,
+    pub predecessor_dispatch: ComponentDigest,
+    pub membership: ComponentDigest,
 }
 
 /// Joined evidence from the supervised Root witness and actual protected DRM
@@ -105,6 +124,7 @@ pub trait IndependentKeptAdoptionVerifier: Debug + Send {
 pub struct KeptAdoptionEvidence {
     pub reservation: ComponentDigest,
     pub native_proof: ComponentDigest,
+    pub retained_native_predecessor: Option<ComponentDigest>,
     pub finished: bool,
     pub sampled_from_unix_ms: u64,
     pub sampled_from_boot_ms: u64,
@@ -173,6 +193,12 @@ struct KeptAdoptionHistory {
 }
 
 impl KeptAdoptionEvidence {
+    fn confirms_same_protection(&self, earlier: &Self) -> bool {
+        self.finished
+            && self.reservation == earlier.reservation
+            && self.retained_native_predecessor == earlier.retained_native_predecessor
+    }
+
     fn envelope(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -186,6 +212,18 @@ impl KeptAdoptionEvidence {
         if self.reservation == zero || self.native_proof == zero || self.sampled_from_boot_ms == 0 {
             return Err(contract_error(
                 "kept adoption comparison omitted native evidence",
+            ));
+        }
+        let expected_predecessor = match material.mapping().replacement() {
+            linura_core::DisplayKeptAdoptionReplacement::ProtectionReplacement => Some(
+                ComponentDigest::parse_hex(material.release().lineage().original_dispatch)
+                    .map_err(contract_error)?,
+            ),
+            linura_core::DisplayKeptAdoptionReplacement::CompositorReplacement => None,
+        };
+        if self.retained_native_predecessor != expected_predecessor {
+            return Err(contract_error(
+                "native kept adoption predecessor attachment differs",
             ));
         }
         let facts = linura_observation::DisplayObservationFacts::from_envelope(
@@ -235,6 +273,13 @@ impl KeptAdoptionEvidence {
             (
                 "control.kept_adoption.native_proof".into(),
                 ObservedValue::Text(self.native_proof.to_hex()),
+            ),
+            (
+                "control.kept_adoption.retained_native_predecessor".into(),
+                ObservedValue::Text(
+                    self.retained_native_predecessor
+                        .map_or_else(|| "none".into(), |digest| digest.to_hex()),
+                ),
             ),
             (
                 "control.kept_adoption.finished".into(),
@@ -313,6 +358,21 @@ fn kept_adoption_postcondition_plan(
 }
 
 impl<S: TransactionStore> ManagedLifecycleControl<S> {
+    pub(super) fn retained_kept_adoption_topology(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        expected: &TransactionSnapshot,
+    ) -> Result<linura_core::DisplayTopologyId, ManagedLifecycleError> {
+        let history =
+            self.retained_kept_display_adoption_handoff(principal, &expected.request_id)?;
+        if history.snapshot != *expected {
+            return Err(contract_error("kept display ownership snapshot changed"));
+        }
+        let material =
+            DisplayKeptAdoptionMaterial::decode(&history.text).map_err(contract_error)?;
+        Ok(material.current().topology().clone())
+    }
+
     /// Read the exact authenticated handoff after restart or a lost response.
     /// This uses only authenticated history and cannot rearm dispatch, renew an
     /// approval or establish the current native result.
@@ -419,7 +479,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                     .ok_or_else(|| contract_error("kept adoption BOOTTIME overflow"))?,
             });
             let (terminal, fresh) = self.observe_kept_adoption(principal, &history, verifier)?;
-            if !terminal.finished || terminal.reservation != evidence.reservation {
+            if !terminal.confirms_same_protection(&evidence) {
                 outcome.map_err(contract_error)?;
                 return Err(contract_error(
                     "native kept adoption completion is not verified",
@@ -441,7 +501,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             )?;
             history = self.retained_kept_display_adoption_handoff(principal, request_id)?;
             let (current, fresh) = self.observe_kept_adoption(principal, &history, verifier)?;
-            if !current.finished || current.reservation != evidence.reservation {
+            if !current.confirms_same_protection(&evidence) {
                 return Err(contract_error(
                     "verified kept adoption has lost its live protection",
                 ));
@@ -456,7 +516,17 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .require_current(now_ms()?)
             .map_err(contract_error)?;
         self.authority.commit_verified(principal, verified)?;
-        Ok(history.handoff)
+        let committed = self.retained_kept_display_adoption_handoff(principal, request_id)?;
+        let (current, _) = self.observe_kept_adoption(principal, &committed, verifier)?;
+        if committed.snapshot.state != TransactionState::Committed
+            || committed.handoff != history.handoff
+            || !current.confirms_same_protection(&evidence)
+        {
+            return Err(contract_error(
+                "committed kept adoption has lost its live protection",
+            ));
+        }
+        Ok(committed.handoff)
     }
 
     fn retained_kept_display_adoption_handoff(
@@ -979,31 +1049,28 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
     }
 }
 
-fn material_key(
-    request: &linura_transaction::ContentDigest,
-) -> Result<RequestId, ManagedLifecycleError> {
+const MATERIAL_PREFIX: &str = "request:v010:display-kept-adoption-material:";
+pub(super) const ADOPTION_CLAIM_PREFIX: &str = "LNKA-CLAIM:1;";
+
+fn material_key(request: &ContentDigest) -> Result<RequestId, ManagedLifecycleError> {
     let digest = digest_bytes(
         "linura.display.kept-adoption-material.v1",
         request.as_str().as_bytes(),
     );
-    RequestId::new(format!(
-        "request:v010:display-kept-adoption-material:{}",
-        digest.hex()
-    ))
-    .map_err(contract_error)
+    RequestId::new(format!("{MATERIAL_PREFIX}{}", digest.hex())).map_err(contract_error)
 }
 
 fn adoption_claim(
     principal: &PrincipalId,
     predecessor: &RequestId,
-    request: &linura_transaction::ContentDigest,
+    request: &ContentDigest,
 ) -> Result<RetainedRequest, ManagedLifecycleError> {
     // The common slot authenticates this distinct purpose and the exact
     // new request. The Apply successor's claim has a different format.
     RetainedRequest::new(
         principal.clone(),
         successor::ordinary_successor_owner_key(predecessor)?,
-        format!("LNKA-CLAIM:1;{}", request.as_str()).into_bytes(),
+        format!("{ADOPTION_CLAIM_PREFIX}{}", request.as_str()).into_bytes(),
     )
     .map_err(contract_error)
 }

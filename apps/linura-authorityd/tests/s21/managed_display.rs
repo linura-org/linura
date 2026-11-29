@@ -885,6 +885,21 @@ impl Drop for CheckedHistoryRead<'_> {
     }
 }
 impl ApprovedRequestJournal for FailingJournal {
+    fn retained_inventory(
+        &self,
+        max_records: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<RetainedRequest>, TransactionStoreError> {
+        assert_eq!(
+            self.machine
+                .lock()
+                .unwrap_or_else(|_| unreachable!())
+                .checked_history_reads,
+            1
+        );
+        self.inner.retained_inventory(max_records, max_bytes)
+    }
+
     fn checked_read_scope(
         &self,
     ) -> Result<Box<dyn linura_transaction::ApprovedRequestReadScope + '_>, TransactionStoreError>

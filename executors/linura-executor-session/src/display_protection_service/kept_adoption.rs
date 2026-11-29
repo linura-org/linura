@@ -121,30 +121,36 @@ fn remaining(started: Instant) -> zbus::fdo::Result<Duration> {
 }
 
 impl NativeProtection {
-    fn kept_adoption_witness(
+    fn retained_kept_adoption_witness(
         &self,
         dispatch: ComponentDigest,
         started: Instant,
     ) -> zbus::fdo::Result<Arc<Witness>> {
         let key = dispatch.to_hex();
-        let witness = {
-            let admission =
-                super::super::protection_lock::acquire(&self.admission, remaining(started)?)
-                    .map_err(|_| unavailable())?;
-            let witness = admission.kept_adoptions.get(&key).ok_or_else(unavailable)?;
-            if !witness.grant.held() || witness.record.binding().dispatch_digest != dispatch {
-                return Err(unavailable());
-            }
-            startup_for(&admission.startups, &witness.record)?;
-            witness.clone()
-        };
+        let admission =
+            super::super::protection_lock::acquire(&self.admission, remaining(started)?)
+                .map_err(|_| unavailable())?;
+        let witness = admission.kept_adoptions.get(&key).ok_or_else(unavailable)?;
+        if !witness.grant.held() || witness.record.binding().dispatch_digest != dispatch {
+            return Err(unavailable());
+        }
+        startup_for(&admission.startups, &witness.record)?;
+        Ok(witness.clone())
+    }
+
+    fn kept_adoption_witness(
+        &self,
+        dispatch: ComponentDigest,
+        started: Instant,
+    ) -> zbus::fdo::Result<Arc<Witness>> {
+        let witness = self.retained_kept_adoption_witness(dispatch, started)?;
         // Slow file/logind checks do not hold global startup admission or
         // prevent the independent native reader checking its retained peer.
         validate_kept_adoption(&witness.record, true).map_err(|_| unavailable())?;
         witness
             .verify(&self.channel, remaining(started)?)
             .map_err(|_| unavailable())?;
-        self.check_kept_adoption_witness(&key, &witness, started)?;
+        self.check_kept_adoption_witness(&dispatch.to_hex(), &witness, started)?;
         if !witness.grant.held() {
             return Err(unavailable());
         }
@@ -217,6 +223,39 @@ impl NativeProtection {
             boot_ms: expires_at_boot_ms,
         };
         Ok(true)
+    }
+
+    pub(super) fn observe_kept_adoption_references(
+        &self,
+        sender: &str,
+        dispatch: ComponentDigest,
+    ) -> zbus::fdo::Result<(String, String, String)> {
+        let started = Instant::now();
+        self.admit_control(sender)?;
+        let witness = self.retained_kept_adoption_witness(dispatch, started)?;
+        {
+            let state =
+                super::super::protection_lock::acquire(&witness.completion, remaining(started)?)
+                    .map_err(|_| unavailable())?;
+            if !matches!(*state, Completion::Finished) {
+                return Err(unavailable());
+            }
+        }
+        let (predecessor, inventory) =
+            super::super::display_checkpoint::kept_adoption_reference_inventory(&witness.record)
+                .map_err(|_| unavailable())?;
+        // The complete inventory includes the exact reservation, spend and
+        // finish records. Check the actual witness after this blocking read so
+        // storage latency cannot extend the native evidence window.
+        witness
+            .verify(&self.channel, remaining(started)?)
+            .map_err(|_| unavailable())?;
+        self.admit_control(sender)?;
+        self.check_kept_adoption_witness(&dispatch.to_hex(), &witness, started)?;
+        if !witness.grant.held() {
+            return Err(unavailable());
+        }
+        Ok((witness.digest.to_hex(), predecessor, inventory))
     }
 
     fn check_kept_adoption_witness(

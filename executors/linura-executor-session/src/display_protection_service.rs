@@ -395,6 +395,11 @@ trait ProtectionPort: Clone + Send + Sync + 'static {
         sender: &str,
         dispatch: ComponentDigest,
     ) -> zbus::fdo::Result<(String, bool)>;
+    fn read_kept_adoption_references(
+        &self,
+        sender: &str,
+        dispatch: ComponentDigest,
+    ) -> zbus::fdo::Result<(String, String, String)>;
     fn arm_kept_adoption_completion(
         &self,
         sender: &str,
@@ -946,6 +951,13 @@ impl NativeProtection {
 }
 
 impl ProtectionPort for NativeProtection {
+    fn read_kept_adoption_references(
+        &self,
+        sender: &str,
+        dispatch: ComponentDigest,
+    ) -> zbus::fdo::Result<(String, String, String)> {
+        self.observe_kept_adoption_references(sender, dispatch)
+    }
     fn read_kept_adoption_spend(
         &self,
         sender: &str,
@@ -2255,6 +2267,23 @@ impl<P: ProtectionPort> ProtectionService<P> {
         })
         .await
     }
+
+    #[zbus(out_args("reservation_digest", "predecessor_dispatch", "inventory_digest"))]
+    async fn read_kept_adoption_references(
+        &self,
+        dispatch_digest: &str,
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<(String, String, String)> {
+        let sender = sender(&header)?;
+        let digest = dispatch(dispatch_digest)?;
+        let slot = StartupSlot::enter(&self.original_pending)?;
+        let service = self.clone();
+        blocking::unblock(move || {
+            let _slot = slot;
+            service.port.read_kept_adoption_references(&sender, digest)
+        })
+        .await
+    }
     #[zbus(out_args("armed"))]
     async fn arm_kept_adoption_completion(
         &self,
@@ -3178,6 +3207,13 @@ mod tests {
     #[derive(Clone)]
     struct DenyProtection;
     impl ProtectionPort for DenyProtection {
+        fn read_kept_adoption_references(
+            &self,
+            _: &str,
+            _: ComponentDigest,
+        ) -> zbus::fdo::Result<(String, String, String)> {
+            Err(unavailable())
+        }
         fn read_kept_adoption_spend(
             &self,
             _: &str,
@@ -3498,7 +3534,7 @@ mod tests {
         assert!(xml.contains("org.linura.DisplayProtection1"));
         let canonical = include_str!("../../../interfaces/dbus/org.linura.DisplayProtection1.xml");
         for text in [&xml, canonical] {
-            assert_eq!(text.matches("<method ").count(), 44);
+            assert_eq!(text.matches("<method ").count(), 45);
             for marker in [
                 "name=\"request\" type=\"(sussss)\" direction=\"in\"",
                 "name=\"lease\" type=\"h\" direction=\"out\"",
@@ -3526,6 +3562,7 @@ mod tests {
         }
         for method in [
             "ReadKeptAdoptionSpend",
+            "ReadKeptAdoptionReferences",
             "ArmKeptAdoptionCompletion",
             "ReserveKeptAdoption",
             "ObserveKeptAdoptionLease",
