@@ -27,6 +27,23 @@ class WorkstationAcceptanceTests(unittest.TestCase):
     def test_repository_contract_is_valid(self) -> None:
         self.assertEqual(workstation_acceptance.validate_contract(self.contract), [])
 
+    def test_s21_display_level_a_rejects_reduced_qualification(self) -> None:
+        level_a = self.contract["s21_display_level_a"]
+        for key, reduced_value in (
+            ("required_cases", level_a["required_cases"][:-1]),
+            ("required_bindings", level_a["required_bindings"][:-1]),
+            ("acceleration", "tcg"),
+            ("full_case_set_required", False),
+        ):
+            with self.subTest(key=key):
+                contract = copy.deepcopy(self.contract)
+                contract["s21_display_level_a"][key] = reduced_value
+                errors = workstation_acceptance.validate_contract(contract)
+                self.assertTrue(
+                    any(f"s21_display_level_a.{key}" in error for error in errors),
+                    errors,
+                )
+
     def test_automated_mode_is_headless_and_recorded(self) -> None:
         payload = workstation_acceptance.plan_payload(
             self.contract, "automated", "none", False

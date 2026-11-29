@@ -292,6 +292,52 @@ def validate_contract(contract: dict[str, Any]) -> list[str]:
             if level_a.get(key) != value:
                 failures.append(f"level_a.{key} must remain {value!r}")
 
+    display_level_a = contract.get("s21_display_level_a")
+    if not isinstance(display_level_a, dict):
+        failures.append("S21 display Level A contract is missing")
+    else:
+        required = {
+            "slice": "S21-2",
+            "source_scope": "exact-pr-head",
+            "vm_mode": "s21-display",
+            "acceleration": "kvm",
+            "required_bindings": [
+                "source",
+                "guest-boot",
+                "compositor",
+                "native-owner",
+                "authority",
+                "executor",
+                "case",
+                "independent-evidence",
+            ],
+            "required_cases": [
+                "unlocked-two-output-apply-keep",
+                "locked-two-output-apply-keep",
+                "explicit-revert",
+                "confirmation-expiry",
+                "disable-mirror-scale-transform",
+                "last-visible-dpms-and-generation-denial",
+                "kill-during-each-native-write-phase",
+                "kill-during-recovery-and-terminal-commit",
+                "kernel-hotplug-and-unsafe-remap-denial",
+                "seat-boot-and-build-replacement-denial",
+                "native-owner-and-compositor-death",
+                "separate-original-restoration-after-compositor-loss",
+                "root-only-and-compositor-replacement-kept-adoption",
+                "power-lock-and-focus-concurrency",
+                "storage-full-torn-write-and-corrupt-journal",
+                "shared-reference-retirement-and-bounded-archival",
+            ],
+        }
+        if display_level_a.get("full_case_set_required") is not True:
+            failures.append("s21_display_level_a.full_case_set_required must be true")
+        for key, value in required.items():
+            if display_level_a.get(key) != value:
+                failures.append(
+                    f"s21_display_level_a.{key} differs from the required contract"
+                )
+
     level_b = contract.get("level_b")
     if not isinstance(level_b, dict):
         failures.append("acceptance contract level_b is missing")

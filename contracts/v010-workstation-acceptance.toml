@@ -24,6 +24,32 @@ recording = "required"
 source_scope = "exact-pr-head"
 evidence_scope = "development-runtime"
 
+[s21_display_level_a]
+slice = "S21-2"
+source_scope = "exact-pr-head"
+vm_mode = "s21-display"
+acceleration = "kvm"
+full_case_set_required = true
+required_bindings = ["source", "guest-boot", "compositor", "native-owner", "authority", "executor", "case", "independent-evidence"]
+required_cases = [
+  "unlocked-two-output-apply-keep",
+  "locked-two-output-apply-keep",
+  "explicit-revert",
+  "confirmation-expiry",
+  "disable-mirror-scale-transform",
+  "last-visible-dpms-and-generation-denial",
+  "kill-during-each-native-write-phase",
+  "kill-during-recovery-and-terminal-commit",
+  "kernel-hotplug-and-unsafe-remap-denial",
+  "seat-boot-and-build-replacement-denial",
+  "native-owner-and-compositor-death",
+  "separate-original-restoration-after-compositor-loss",
+  "root-only-and-compositor-replacement-kept-adoption",
+  "power-lock-and-focus-concurrency",
+  "storage-full-torn-write-and-corrupt-journal",
+  "shared-reference-retirement-and-bounded-archival",
+]
+
 [level_b]
 id = "interactive-vm"
 required = false
