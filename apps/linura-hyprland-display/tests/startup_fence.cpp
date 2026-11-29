@@ -258,8 +258,10 @@ void keptReviewRequiresSameLiveRootBasisAndEpoch()
     const auto original = rootInvocation(1);
     const auto replacement = rootInvocation(2);
     using Basis = KeptAdoptionReviewProtection::Basis;
-    const KeptAdoptionReviewProtection before{Basis::StartupRecovery, original, 7};
-    const KeptAdoptionReviewProtection after{Basis::ReplacementRecovery, replacement, 7};
+    const KeptAdoptionReviewProtection before{Basis::StartupRecovery, original, 7,
+                                              std::string(64, 'a')};
+    const KeptAdoptionReviewProtection after{Basis::ReplacementRecovery, replacement, 7,
+                                             std::string(64, 'a')};
     const auto permitted = [&](const KeptAdoptionReviewProtection &scope, std::uint64_t epoch = 7) {
         return replacements.permitsReview(startup, original, epoch, scope);
     };
@@ -271,18 +273,18 @@ void keptReviewRequiresSameLiveRootBasisAndEpoch()
     assert(startup.retain(first[0], false));
     assert(permitted(before) && !permitted(after));
     assert(!permitted(before, 8));
-    assert(!permitted({Basis::StartupRecovery, replacement, 7}));
+    assert(!permitted({Basis::StartupRecovery, replacement, 7, std::string(64, 'a')}));
     assert(close(first[1]) == 0);
     assert(!permitted(before) && !permitted(after));
     assert(replacements.retain(startup, second[0], replacement));
     assert(!permitted(before) && permitted(after));
     assert(!permitted(after, 8));
-    assert(!permitted({Basis::StartupRecovery, replacement, 7}));
+    assert(!permitted({Basis::StartupRecovery, replacement, 7, std::string(64, 'a')}));
     assert(close(second[1]) == 0);
     assert(!permitted(after));
     assert(replacements.retain(startup, third[0], rootInvocation(3)));
     assert(!permitted(after));
-    assert(permitted({Basis::ReplacementRecovery, rootInvocation(3), 7}));
+    assert(permitted({Basis::ReplacementRecovery, rootInvocation(3), 7, std::string(64, 'a')}));
     assert(close(third[1]) == 0);
 }
 } // namespace

@@ -224,23 +224,25 @@ class ProtectedWireEndpoint::Impl final
         }
     }
     static void beginKeptAdoption(wl_client *client, wl_resource *resource, std::uint32_t id,
-                                  const char *scope, const char *root, std::uint32_t basis,
-                                  std::uint32_t epochHi, std::uint32_t epochLo, std::uint32_t high,
-                                  std::uint32_t low, std::uint32_t bootHigh, std::uint32_t bootLow)
+                                  const char *scope, const char *material, const char *root,
+                                  std::uint32_t basis, std::uint32_t epochHi, std::uint32_t epochLo,
+                                  std::uint32_t high, std::uint32_t low, std::uint32_t bootHigh,
+                                  std::uint32_t bootLow)
     {
         try {
             std::optional<ProtectedInteraction::Scope> requested;
             const auto epoch = joined(epochHi, epochLo);
-            if (digest(scope) && root && strnlen(root, 37) == 36 && instance(root) && basis <= 1 &&
-                epoch != 0 && epoch != std::numeric_limits<std::uint64_t>::max() &&
-                joined(high, low) != 0 && joined(bootHigh, bootLow) != 0)
+            if (digest(scope) && digest(material) && root && strnlen(root, 37) == 36 &&
+                instance(root) && basis <= 1 && epoch != 0 &&
+                epoch != std::numeric_limits<std::uint64_t>::max() && joined(high, low) != 0 &&
+                joined(bootHigh, bootLow) != 0)
                 requested = ProtectedInteraction::Scope{
                     scope, ProtectedInteraction::Purpose::KeptAdoption, joined(high, low),
                     joined(bootHigh, bootLow),
                     KeptAdoptionReviewProtection{
                         basis == 0 ? KeptAdoptionReviewProtection::Basis::StartupRecovery
                                    : KeptAdoptionReviewProtection::Basis::ReplacementRecovery,
-                        root, epoch}};
+                        root, epoch, material}};
             publishInteraction(client, resource, id, std::move(requested));
         } catch (...) {
             wl_client_post_no_memory(client);
@@ -405,6 +407,23 @@ class ProtectedWireEndpoint::Impl final
             return {};
         return state->scene->reserveSuccessorMutation(std::move(descriptor), bound, baseline,
                                                       desired, captured, clock);
+    }
+    static std::shared_ptr<MutationProtection>
+    reserveKeptAdoption(wl_resource *resource, wl_client *client, OwnedNativeFd descriptor,
+                        const Correlation &bound, const Layout &baseline, const Layout &desired,
+                        const Snapshot &captured, ClockSample clock, std::string_view material,
+                        std::uint64_t sampledBoot)
+    {
+        if (!resource || !client || wl_resource_get_client(resource) != client ||
+            !wl_resource_instance_of(resource, &linura_protected_display_interaction_v1_interface,
+                                     &interactionImpl))
+            return {};
+        auto &interaction = object<Interaction>(resource);
+        const auto &state = interaction.state;
+        if (!state || state->closed || !state->scene || !interaction.owner.current(interaction))
+            return {};
+        return state->scene->reserveKeptAdoption(std::move(descriptor), bound, baseline, desired,
+                                                 captured, clock, material, sampledBoot);
     }
     static std::shared_ptr<MutationProtection> reserveOriginalRestoration(
         wl_resource *resource, wl_client *client, const Correlation &bound, const Layout &baseline,
@@ -731,5 +750,13 @@ std::shared_ptr<MutationProtection> ProtectedWireEndpoint::reserveSuccessorMutat
 {
     return Impl::reserveSuccessorMutation(resource, client, std::move(descriptor), bound, baseline,
                                           desired, captured, clock);
+}
+std::shared_ptr<MutationProtection> ProtectedWireEndpoint::reserveKeptAdoption(
+    wl_resource *resource, wl_client *client, OwnedNativeFd descriptor, const Correlation &bound,
+    const Layout &baseline, const Layout &desired, const Snapshot &captured, ClockSample clock,
+    std::string_view material, std::uint64_t sampledBoot)
+{
+    return Impl::reserveKeptAdoption(resource, client, std::move(descriptor), bound, baseline,
+                                     desired, captured, clock, material, sampledBoot);
 }
 } // namespace Linura::HyprlandDisplay

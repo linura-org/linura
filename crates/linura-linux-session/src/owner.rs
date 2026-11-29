@@ -2,10 +2,10 @@
 //! Neither these identities nor successful calls mint policy/dispatch authority.
 mod display;
 pub use display::{
-    NativeDisplayApprovalPurpose, NativeDisplayApprovalRequest, NativeDisplayContinuation,
-    NativeDisplayDecisionRequest, NativeDisplayPowerFence, NativeDisplayRecoveryCheckpoint,
-    NativeDisplayRetiredPowerFence, NativeDisplaySafetyRequest, NativeDisplayStartupPeer,
-    NativeDisplayStartupRequest,
+    KeptAdoptionPresentation, NativeDisplayApprovalPurpose, NativeDisplayApprovalRequest,
+    NativeDisplayContinuation, NativeDisplayDecisionRequest, NativeDisplayPowerFence,
+    NativeDisplayRecoveryCheckpoint, NativeDisplayRetiredPowerFence, NativeDisplaySafetyRequest,
+    NativeDisplayStartupPeer, NativeDisplayStartupRequest, NativeKeptAdoptionCheckpoint,
 };
 mod polkit;
 mod sleep_fence;

@@ -73,6 +73,8 @@ receiveOrdinaryReleaseGrant(OwnedNativeFd, const Correlation &, std::string_view
                                                                 const Snapshot &);
 [[nodiscard]] std::optional<std::vector<NativeFirstFrameGate::NativeScanout>>
 nativeOrdinaryFrameKernel(const Correlation &, const Snapshot &);
+[[nodiscard]] std::optional<std::vector<NativeFirstFrameGate::NativeScanout>>
+nativeKeptAdoptionFrameKernel(const Correlation &, const Snapshot &);
 
 inline constexpr char UpstreamCommit[] = "efb50993780079460b0cbed1363e2166a2de1d9f";
 inline constexpr char UpstreamVersion[] = "0.56.2";
@@ -85,6 +87,7 @@ void shutdown();
 // Private presentation eligibility only, never original restoration authority.
 [[nodiscard]] bool startupRecoveryAvailable();
 [[nodiscard]] bool keptAdoptionReviewProtectionCurrent(const KeptAdoptionReviewProtection &);
+[[nodiscard]] bool authenticatesKeptAdoptionGrant(const KeptAdoptionReviewProtection &, int fd);
 // Atomic compositor-thread admission: a live/failed display reservation cannot
 // lose protected lock state or change its security epoch before restoration.
 [[nodiscard]] bool lockReleased();

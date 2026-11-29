@@ -114,7 +114,8 @@ DisplayTransaction::start(Backend &backend, const Correlation &correlation, cons
 {
     if (!protection || !validCorrelation(correlation) || now.unixMs == 0 || now.bootMs == 0 ||
         now.unixMs >= correlation.deadlineUnixMs ||
-        correlation.deadlineUnixMs - now.unixMs > WindowMs || baseline == desired)
+        correlation.deadlineUnixMs - now.unixMs > WindowMs ||
+        (baseline == desired && !protection->keptAdoption()))
         return {};
     const auto remaining = correlation.deadlineUnixMs - now.unixMs;
     if (now.bootMs > std::numeric_limits<std::uint64_t>::max() - remaining)
@@ -191,6 +192,13 @@ DisplayTransaction::start(Backend &backend, const Correlation &correlation, cons
         attempt->protection_->release();
         return {};
     }
+    if (!attempt->protection_->freshBeforeApply()) {
+        attempt->protection_->endWrite(MutationProtection::Write::Apply);
+        attempt->phase_ = Phase::RecoveryFailed;
+        backend.releasePowerInhibitor();
+        attempt->protection_->release();
+        return {};
+    }
     bool applied = false;
     try {
         applied = backend.applyOwnedLayout(desired, *sample);
@@ -242,7 +250,17 @@ bool DisplayTransaction::expired(ClockSample now) const
 }
 bool DisplayTransaction::confirm(const Correlation &correlation, ClockSample now)
 {
-    if (phase_ != Phase::Pending || correlation != correlation_ || expired(now))
+    return confirmExact(correlation, now, false);
+}
+bool DisplayTransaction::confirmKeptAdoption(const Correlation &correlation, ClockSample now)
+{
+    return confirmExact(correlation, now, true);
+}
+bool DisplayTransaction::confirmExact(const Correlation &correlation, ClockSample now,
+                                      bool adoption)
+{
+    if (phase_ != Phase::Pending || correlation != correlation_ || expired(now) ||
+        protection_->keptAdoption() != adoption)
         return false;
     try {
         const auto sample = backend_.snapshot();
@@ -250,12 +268,15 @@ bool DisplayTransaction::confirm(const Correlation &correlation, ClockSample now
             !protection_->healthy() || !protection_->presented(MutationProtection::Write::Apply))
             return false;
         const auto completed = backend_.clock();
-        if (!completed || expired(*completed) || !protection_->consumeKeepDecision())
+        if (!completed || expired(*completed) ||
+            !(adoption ? protection_->finishKeptAdoption() : protection_->consumeKeepDecision()))
             return false;
         const auto consumed = backend_.clock();
         if (!consumed || expired(*consumed))
             return false;
         phase_ = Phase::Confirmed;
+        if (adoption)
+            protection_->keptAdoptionConfirmed();
         // Native success and a consumed Keep are NOT durable Control commitment.
         // Retain the native presentation/input fence and power inhibitor.
         // A separately authenticated post-commit release is still required.

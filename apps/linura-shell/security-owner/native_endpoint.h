@@ -160,6 +160,8 @@ class NativeEndpoint final : public QObject, protected QDBusContext
         "direction=\"out\"/></method>"
         "<method name=\"ObserveKeptDisplayProtection\"><arg name=\"facts\" type=\"s\" "
         "direction=\"out\"/></method>"
+        "<method name=\"ObserveKeptAdoptionPresentation\"><arg name=\"facts\" type=\"s\" "
+        "direction=\"out\"/></method>"
         "<method name=\"ObserveOriginalDisplayPresentation\"><arg name=\"facts\" type=\"s\" "
         "direction=\"out\"/></method>"
         "<method name=\"ObserveNativeDisplayHandoff\"><arg name=\"facts\" type=\"s\" "
@@ -183,6 +185,14 @@ class NativeEndpoint final : public QObject, protected QDBusContext
         "<arg name=\"sampled_boot_ms\" type=\"t\" direction=\"in\"/>"
         "<arg name=\"native_baseline_guard\" type=\"s\" direction=\"in\"/>"
         "<arg name=\"preparation\" type=\"ay\" direction=\"in\"/>"
+        "<arg name=\"phase\" type=\"u\" direction=\"out\"/></method>"
+        "<method name=\"AdoptKeptDisplay\"><arg name=\"query\" type=\"(sssst)\" direction=\"in\"/>"
+        "<arg name=\"sample_digest\" type=\"s\" direction=\"in\"/>"
+        "<arg name=\"sampled_boot_ms\" type=\"t\" direction=\"in\"/>"
+        "<arg name=\"grant\" type=\"h\" direction=\"in\"/>"
+        "<arg name=\"phase\" type=\"u\" direction=\"out\"/></method>"
+        "<method name=\"FinishKeptAdoption\"><arg name=\"query\" type=\"(sssst)\" "
+        "direction=\"in\"/>"
         "<arg name=\"phase\" type=\"u\" direction=\"out\"/></method>"
         "<method name=\"RestoreOriginalDisplay\"><arg name=\"query\" type=\"(sssst)\" "
         "direction=\"in\"/><arg name=\"sample_digest\" type=\"s\" direction=\"in\"/>"
@@ -318,6 +328,7 @@ class NativeEndpoint final : public QObject, protected QDBusContext
                                bool confirm);
     NativeDisplayObservationWire ObserveDisplay();
     QString ObserveKeptDisplayProtection();
+    QString ObserveKeptAdoptionPresentation();
     NativePreparedDisplayObservationWire ObservePreparedDisplay();
     QString ObserveOriginalDisplayPresentation();
     QString ObserveNativeDisplayHandoff();
@@ -333,6 +344,9 @@ class NativeEndpoint final : public QObject, protected QDBusContext
                                              const QString &sample_digest, quint64 sampled_boot_ms,
                                              const QString &native_baseline_guard,
                                              const QByteArray &preparation);
+    quint32 AdoptKeptDisplay(const NativeDisplayAttemptQueryWire &, const QString &sample_digest,
+                             quint64 sampled_boot_ms, const QDBusUnixFileDescriptor &grant);
+    quint32 FinishKeptAdoption(const NativeDisplayAttemptQueryWire &);
     quint32 RestoreOriginalDisplay(const NativeDisplayAttemptQueryWire &,
                                    const QString &sample_digest, quint64 sampled_boot_ms,
                                    const QDBusUnixFileDescriptor &original_grant);

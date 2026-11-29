@@ -41,6 +41,7 @@ class Scene final : public ProtectedScene
         assert(scope.deadlineBootMs == 0x123456789abcdef0ULL);
         if (scope.purpose == ProtectedInteraction::Purpose::KeptAdoption) {
             assert(scope.keptAdoption && scope.keptAdoption->rootInvocation == Instance);
+            assert(scope.keptAdoption->materialDigest == std::string(64, 'b'));
             assert(scope.keptAdoption->securityEpoch == 0x1122334455667788ULL);
             assert(scope.keptAdoption->basis ==
                    KeptAdoptionReviewProtection::Basis::ReplacementRecovery);
@@ -325,12 +326,14 @@ class Client final
         listenInteraction();
     }
     void beginKeptAdoption(const char *root = Instance, std::uint32_t basis = 1,
-                           std::uint64_t epoch = 0x1122334455667788ULL)
+                           std::uint64_t epoch = 0x1122334455667788ULL,
+                           std::string material = std::string(64, 'b'))
     {
         const auto value = std::string(64, 'a');
         interaction = linura_protected_display_manager_v1_begin_kept_adoption(
-            manager, value.c_str(), root, basis, static_cast<std::uint32_t>(epoch >> 32U),
-            static_cast<std::uint32_t>(epoch), 0, 10'000, 0x12345678, 0x9abcdef0);
+            manager, value.c_str(), material.c_str(), root, basis,
+            static_cast<std::uint32_t>(epoch >> 32U), static_cast<std::uint32_t>(epoch), 0, 10'000,
+            0x12345678, 0x9abcdef0);
         listenInteraction();
     }
     void listenInteraction()

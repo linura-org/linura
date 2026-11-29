@@ -69,6 +69,138 @@ pub fn protect_before_native_sleep() -> Result<(), String> {
 }
 
 impl NativeSessionChannel {
+    pub fn kept_adoption_boot_ms(&self) -> Result<u64, String> {
+        self.require_role(NativeSessionRole::Control)?;
+        crate::owner::boot_ms()
+    }
+
+    pub fn read_kept_adoption_spend(
+        &self,
+        expected_root: &linura_core::DisplayProtectionInvocationId,
+        dispatch: &ComponentDigest,
+    ) -> Result<(ComponentDigest, bool), String> {
+        let started = Instant::now();
+        self.require_role(NativeSessionRole::Control)?;
+        let role = NativeSessionRole::DisplayProtection;
+        let root = self.trusted_service(role, started)?;
+        let invalid = || "live kept adoption spend unavailable".to_owned();
+        if protection_invocation(&root.invocation)? != *expected_root {
+            return Err(invalid());
+        }
+        let reply = self.call(
+            &root.sender,
+            "/org/linura/DisplayProtection1",
+            "org.linura.DisplayProtection1",
+            "ReadKeptAdoptionSpend",
+            &(dispatch.to_hex(),),
+            started,
+        )?;
+        if reply.header().sender().map(|sender| sender.as_str()) != Some(root.sender.as_str())
+            || reply.body().signature().to_string() != "sb"
+            || reply.body().len() != 76
+            || self.trusted_service(role, started)? != root
+        {
+            return Err(invalid());
+        }
+        let (text, finished) = reply
+            .body()
+            .deserialize::<(String, bool)>()
+            .map_err(|_| invalid())?;
+        let digest = ComponentDigest::parse_hex(&text).map_err(|_| invalid())?;
+        if digest.to_hex() != text || digest == ComponentDigest::from_bytes([0; 32]) {
+            return Err(invalid());
+        }
+        Ok((digest, finished))
+    }
+
+    pub fn arm_kept_adoption_completion(
+        &self,
+        expected_root: &linura_core::DisplayProtectionInvocationId,
+        dispatch: ComponentDigest,
+        reservation: ComponentDigest,
+        expires_at_unix_ms: u64,
+        expires_at_boot_ms: u64,
+    ) -> Result<(), String> {
+        let started = Instant::now();
+        self.require_role(NativeSessionRole::Control)?;
+        let role = NativeSessionRole::DisplayProtection;
+        let root = self.trusted_service(role, started)?;
+        let invalid = || "kept adoption completion arm unavailable".to_owned();
+        if protection_invocation(&root.invocation)? != *expected_root {
+            return Err(invalid());
+        }
+        let reply = self.call(
+            &root.sender,
+            "/org/linura/DisplayProtection1",
+            "org.linura.DisplayProtection1",
+            "ArmKeptAdoptionCompletion",
+            &(
+                dispatch.to_hex(),
+                reservation.to_hex(),
+                expires_at_unix_ms,
+                expires_at_boot_ms,
+            ),
+            started,
+        )?;
+        if reply.header().sender().map(|sender| sender.as_str()) != Some(root.sender.as_str())
+            || reply.body().signature().to_string() != "b"
+            || reply.body().len() != 4
+            || !reply.body().deserialize::<bool>().map_err(|_| invalid())?
+            || self.trusted_service(role, started)? != root
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    pub fn require_kept_adoption_root(
+        &self,
+        expected: &linura_core::DisplayProtectionInvocationId,
+    ) -> Result<(), String> {
+        self.require_role(NativeSessionRole::DisplayProtection)?;
+        let root = self.trusted_service(NativeSessionRole::DisplayProtection, Instant::now())?;
+        if root.pid != std::process::id() || protection_invocation(&root.invocation)? != *expected {
+            return Err("kept adoption belongs to another Root invocation".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn corroborate_kept_adoption_lease(
+        &self,
+        topology: &linura_core::DisplayTopologyId,
+        invocation: &linura_core::DisplayProtectionInvocationId,
+        started: Instant,
+    ) -> Result<(), String> {
+        self.require_role(NativeSessionRole::Control)?;
+        let unavailable = || "current Root kept-adoption lease is unavailable".to_owned();
+        let role = NativeSessionRole::DisplayProtection;
+        let root = self.trusted_service(role, started)?;
+        if protection_invocation(&root.invocation)? != *invocation {
+            return Err(unavailable());
+        }
+        let resource = topology.resource_id().map_err(|_| unavailable())?;
+        let reply = self.call(
+            &root.sender,
+            "/org/linura/DisplayProtection1",
+            "org.linura.DisplayProtection1",
+            "ObserveKeptAdoptionLease",
+            &(resource.as_str(),),
+            started,
+        )?;
+        if reply.header().sender().map(|sender| sender.as_str()) != Some(root.sender.as_str())
+            || reply.body().signature().to_string() != "b"
+            || reply.body().len() != size_of::<u32>()
+            || !reply
+                .body()
+                .deserialize::<bool>()
+                .map_err(|_| unavailable())?
+            || self.trusted_service(role, started)? != root
+        {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
+
     /// A read-only identity observation from the existing fixed supervisor and
     /// kernel-credential attestation. No old record or caller-supplied UUID can
     /// select the actual service invocation. All rechecks share one deadline.
@@ -1419,6 +1551,30 @@ impl NativeSessionChannel {
         dispatch_deadline_unix_ms: u64,
         sampled_boot_ms: u64,
     ) -> Result<std::os::fd::OwnedFd, String> {
+        self.reserve_display_grant_body(
+            role,
+            method,
+            &(bytes, dispatch_deadline_unix_ms, sampled_boot_ms),
+        )
+    }
+
+    pub(crate) fn reserve_kept_adoption_grant(
+        &self,
+        record: &crate::NativeKeptAdoptionCheckpoint,
+    ) -> Result<std::os::fd::OwnedFd, String> {
+        self.reserve_display_grant_body(
+            NativeSessionRole::Executor,
+            "ReserveKeptAdoption",
+            &(record.canonical_bytes(),),
+        )
+    }
+
+    fn reserve_display_grant_body<B: serde::Serialize + zbus::zvariant::DynamicType>(
+        &self,
+        role: NativeSessionRole,
+        method: &'static str,
+        body: &B,
+    ) -> Result<std::os::fd::OwnedFd, String> {
         self.require_role(role)?;
         let started = Instant::now();
         let identity = self.trusted_service(NativeSessionRole::DisplayProtection, started)?;
@@ -1427,7 +1583,7 @@ impl NativeSessionChannel {
             "/org/linura/DisplayProtection1",
             "org.linura.DisplayProtection1",
             method,
-            &(bytes, dispatch_deadline_unix_ms, sampled_boot_ms),
+            body,
             started,
         )?;
         if reply
@@ -2311,9 +2467,42 @@ impl NativeSessionChannel {
         binding: &ExecutionBinding,
         deadline_unix_ms: u64,
     ) -> Result<ExecutionOutcome, String> {
-        self.require_role(NativeSessionRole::Control)?;
         let effect = linura_provider_sdk::display_restoration_effect(material)?;
-        binding.validate_for(&effect).map_err(|e| e.to_string())?;
+        self.handoff_display_preparation(
+            "RestoreOriginalDisplayLayout",
+            material,
+            binding,
+            deadline_unix_ms,
+            &effect,
+        )
+    }
+
+    pub fn handoff_kept_adoption(
+        &self,
+        material: &str,
+        binding: &ExecutionBinding,
+        deadline_unix_ms: u64,
+    ) -> Result<ExecutionOutcome, String> {
+        let effect = linura_provider_sdk::display_kept_adoption_effect(material)?;
+        self.handoff_display_preparation(
+            "AdoptKeptDisplayLayout",
+            material,
+            binding,
+            deadline_unix_ms,
+            &effect,
+        )
+    }
+
+    fn handoff_display_preparation(
+        &self,
+        method: &'static str,
+        material: &str,
+        binding: &ExecutionBinding,
+        deadline_unix_ms: u64,
+        effect: &linura_provider_sdk::EffectDescriptor,
+    ) -> Result<ExecutionOutcome, String> {
+        self.require_role(NativeSessionRole::Control)?;
+        binding.validate_for(effect).map_err(|e| e.to_string())?;
         let identity = self.trusted_service(NativeSessionRole::Executor, Instant::now())?;
         // Separate fixed mechanism budget, including root's service policy and
         // one native probe/dispatch. It cannot extend the human deadline or the
@@ -2322,7 +2511,7 @@ impl NativeSessionChannel {
             &identity.sender,
             "/org/linura/Executor/Session1",
             "org.linura.Executor.Session1",
-            "RestoreOriginalDisplayLayout",
+            method,
             &(
                 material,
                 deadline_unix_ms,
@@ -2341,9 +2530,7 @@ impl NativeSessionChannel {
             .sender()
             .is_none_or(|sender| sender.as_str() != identity.sender)
         {
-            return Err(
-                "original restoration executor result has a different authenticated sender".into(),
-            );
+            return Err("display executor result has a different authenticated sender".into());
         }
         self.decode_executor_outcome(&identity, reply, binding, Instant::now())
     }

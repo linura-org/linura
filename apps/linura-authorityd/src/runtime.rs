@@ -196,6 +196,16 @@ impl Authority1Handler for ManagedRuntime {
         crate::s21_qualification::require_guest().is_ok()
     }
     #[cfg(feature = "s21-display-qualification")]
+    fn s21_qualification_begin_kept_adoption(
+        &mut self,
+        context: Authority1SessionContext,
+        request: RequestId,
+        operation: String,
+        mapping: Vec<(u64, u64, u64, u64)>,
+    ) -> Result<String, String> {
+        self.qualified_begin_kept_adoption(context, request, operation, mapping)
+    }
+    #[cfg(feature = "s21-display-qualification")]
     fn s21_qualification_step(
         &mut self,
         context: Authority1SessionContext,

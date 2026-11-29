@@ -11,12 +11,28 @@ class MutationFixture final : public MutationProtection
 {
   public:
     bool live = true, allowApply = true, allowRestore = true;
+    bool adoptedKept = false, freshApply = true;
+    std::optional<Correlation> terminalKept;
     bool applyPresented = true, restorePresented = true, keepDecision = true;
+    bool completionArmed = false;
+    unsigned completedAdoptions = 0;
     unsigned applies = 0, restores = 0, ends = 0, releases = 0;
     std::function<void()> onApply;
     bool healthy() override
     {
         return live;
+    }
+    bool keptAdoption() const noexcept override
+    {
+        return adoptedKept;
+    }
+    bool replacesTerminalKept(const Correlation &correlation) const noexcept override
+    {
+        return adoptedKept && terminalKept == correlation;
+    }
+    bool freshBeforeApply() override
+    {
+        return freshApply;
     }
     bool beginWrite(Write kind, const Snapshot &) override
     {
@@ -40,6 +56,14 @@ class MutationFixture final : public MutationProtection
     bool consumeKeepDecision() override
     {
         return std::exchange(keepDecision, false);
+    }
+    bool finishKeptAdoption() override
+    {
+        return std::exchange(completionArmed, false);
+    }
+    void keptAdoptionConfirmed() noexcept override
+    {
+        ++completedAdoptions;
     }
     bool consumeRevertDecision() override
     {

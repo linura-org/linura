@@ -5,6 +5,7 @@
 #include "original_finalization_grant.h"
 #include "original_native_release_grant.h"
 #include "ordinary_release_grant.h"
+#include "kept_adoption_grant.h"
 #include "original_completion_grant.h"
 #include "original_power_retirement.h"
 #include "original_current_commit.h"
@@ -258,6 +259,9 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
     std::unique_ptr<OriginalCompletionGrant> successorRoot;
     std::unique_ptr<OriginalCompletionGrant::SuccessorCurrent> successorCurrent;
     std::shared_ptr<NativeData> predecessor;
+    std::unique_ptr<KeptAdoptionGrant> keptAdoptionGrant;
+    bool keptAdoptionConfirmed = false;
+    bool keptAdoptionAttempted = false;
     bool successorAttempted = false, successorPreparing = false;
     bool successorOriginalRequired = true;
     bool finalRetirementAttempted = false;
@@ -386,6 +390,11 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
         const auto clock = compositorClock();
         const bool devices = devicesCurrent();
         if (mutation) {
+            if (keptAdoptionAttempted && (!keptAdoptionGrant || !keptAdoptionGrant->live())) {
+                mutationFault = true;
+                interaction.cancel();
+                return false;
+            }
             if (ordinaryRelease && nativeReleaseSpent &&
                 (!ordinaryGrant || !ordinaryGrant->live())) {
                 mutationFault = true;
@@ -657,6 +666,18 @@ class PinnedMutation final : public MutationProtection
     {
         return data_->mutation && data_->refresh() && !data_->ownerLost && !data_->mutationFault;
     }
+    bool keptAdoption() const noexcept override
+    {
+        return data_->keptAdoptionGrant != nullptr;
+    }
+    bool replacesTerminalKept(const Correlation &prior) const noexcept override
+    {
+        return data_->keptAdoptionGrant && data_->predecessor && data_->predecessor->bound == prior;
+    }
+    bool freshBeforeApply() override
+    {
+        return !data_->keptAdoptionGrant || data_->keptAdoptionGrant->freshForDispatch();
+    }
     bool beginWrite(Write kind, const Snapshot &captured) override
     {
         auto *backend = nativeBackend();
@@ -664,6 +685,8 @@ class PinnedMutation final : public MutationProtection
         if (!data_->mutation || data_->writing || !current || *current != captured ||
             !data_->mutationScope(*current) || (kind == Write::Apply && (wrote_ || !healthy())) ||
             (data_->originalRestoration && (kind != Write::Restore || wrote_ || !healthy())))
+            return false;
+        if (kind == Write::Apply && data_->keptAdoptionGrant && !data_->keptAdoptionGrant->verify())
             return false;
         if (data_->originalRestoration) {
             const auto now = backend->clock();
@@ -751,13 +774,25 @@ class PinnedMutation final : public MutationProtection
     {
         return consumeDecision(ProtectedInteraction::Purpose::Keep);
     }
+    bool finishKeptAdoption() override
+    {
+        // Recheck actual frame/DRM evidence immediately before using the Root
+        // arm. A successful spend still retains every presentation fence.
+        return data_ == mutationFence && data_->keptAdoptionGrant && !heldInput().any &&
+               readKeptAdoptionPresentation() && !heldInput().any &&
+               data_->keptAdoptionGrant->finish();
+    }
+    void keptAdoptionConfirmed() noexcept override
+    {
+        data_->keptAdoptionConfirmed = true;
+    }
     bool consumeRevertDecision() override
     {
         return consumeDecision(ProtectedInteraction::Purpose::Revert);
     }
     void release() noexcept override
     {
-        if (!data_->mutation || wrote_ || data_->successorAttempted)
+        if (!data_->mutation || wrote_ || data_->successorAttempted || data_->keptAdoptionAttempted)
             return; // Any native write retains protection until qualified Control
                     // retirement. Ordinary Keep/Revert are not an exception.
                     // This path only clears never-written pre-effect scenes.
@@ -799,6 +834,76 @@ class PinnedScene final : public ProtectedScene
                     const Snapshot &captured, ClockSample capturedClock) override
     {
         return reserve(bound, baseline, desired, captured, capturedClock, false, {}, {}, {});
+    }
+    std::shared_ptr<MutationProtection>
+    reserveKeptAdoption(OwnedNativeFd descriptor, const Correlation &bound, const Layout &baseline,
+                        const Layout &desired, const Snapshot &captured, ClockSample capturedClock,
+                        std::string_view material, std::uint64_t sampledBoot) override
+    {
+        const auto &scope = data->interaction.scope();
+        if (scope.purpose != ProtectedInteraction::Purpose::KeptAdoption || !scope.keptAdoption ||
+            data->interaction.phase() != ProtectedInteraction::Phase::Consumed ||
+            !data->refresh() || data->keptAdoptionAttempted || heldInput().any ||
+            scope.deadlineUnixMs < bound.deadlineUnixMs ||
+            bound.deadlineUnixMs <= capturedClock.unixMs || capturedClock.bootMs == 0 ||
+            capturedClock.unixMs == 0 ||
+            bound.deadlineUnixMs - capturedClock.unixMs > DisplayTransaction::WindowMs ||
+            capturedClock.bootMs > std::numeric_limits<std::uint64_t>::max() -
+                                       (bound.deadlineUnixMs - capturedClock.unixMs) ||
+            !DisplayTransaction::validLayout(baseline, captured) ||
+            !DisplayTransaction::validLayout(desired, captured) ||
+            data->surfaces.size() != captured.heads.size())
+            return {};
+        const auto intent = KeptAdoptionIntentView::decode(material);
+        if (!intent || intent->root != scope.keptAdoption->rootInvocation ||
+            nativeSha256(material) != std::optional{scope.keptAdoption->materialDigest} ||
+            intent->current.baseline != baseline || intent->current.desired != desired ||
+            nativeBaselineGuard(captured, intent->current.baselineText) !=
+                std::optional{std::string(intent->guard)})
+            return {};
+        const auto prior = mutationFence;
+        if (prior && (scope.keptAdoption->basis !=
+                          KeptAdoptionReviewProtection::Basis::ReplacementRecovery ||
+                      prior == data || !prior->ordinaryRelease || !prior->currentMode ||
+                      !prior->nativePowerRetired || !prior->retiredCurrent ||
+                      !prior->terminalBound || prior->terminalMaterial != intent->priorRelease ||
+                      prior->terminalBound->dispatchDigest != intent->priorDispatch ||
+                      !prior->sameReleasedSource(captured)))
+            return {};
+        const auto deadlineBoot =
+            capturedClock.bootMs + bound.deadlineUnixMs - capturedClock.unixMs;
+        if (deadlineBoot > scope.deadlineBootMs ||
+            nativeBackend()->snapshot() != std::optional{captured})
+            return {};
+        for (std::size_t i = 0; i < captured.heads.size(); ++i)
+            if (!data->surfaces.contains(captured.heads[i].key) ||
+                baseline[i] != captured.heads[i].current)
+                return {};
+        auto grant = KeptAdoptionGrant::receive(
+            std::move(descriptor), bound, sampledBoot, scope.keptAdoption->materialDigest,
+            [protection = *scope.keptAdoption](int fd) {
+                return authenticatesKeptAdoptionGrant(protection, fd);
+            });
+        if (!grant || nativeBackend()->snapshot() != std::optional{captured} || heldInput().any)
+            return {};
+        auto lease = std::make_shared<PinnedMutation>(data);
+        data->mutationInventory = data->stableInventory = captured;
+        data->baseline = baseline;
+        data->desired = desired;
+        data->bound = bound;
+        data->mutationEpoch = data->interaction.epoch();
+        data->mutationDeadlineBootMs = deadlineBoot;
+        data->mutationClock = capturedClock;
+        data->predecessor = prior;
+        data->mutation = data->keptAdoptionAttempted = true;
+        mutationFence = data;
+        // Retain all input and recovery fences even if the spend reply is lost.
+        if (!grant->spend()) {
+            data->mutationFault = true;
+            return {};
+        }
+        data->keptAdoptionGrant = std::move(grant);
+        return lease;
     }
     std::shared_ptr<MutationProtection>
     reserveSuccessorMutation(OwnedNativeFd descriptor, const Correlation &bound,
@@ -1994,7 +2099,7 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor)
         data->cancelInput();
         return false;
     }
-    if (data->originalRestoration || data->ordinaryRelease)
+    if (data->originalRestoration || data->ordinaryRelease || data->keptAdoptionGrant)
         surface->submittedBuffer = std::make_shared<ImmutablePresentationBuffer>(buffer);
     return true;
 }
@@ -2207,6 +2312,73 @@ std::optional<std::string> readOrdinaryHandoffPresentation()
 std::optional<std::string> readOrdinaryCurrentPresentation()
 {
     return ordinaryPresentation(true);
+}
+
+std::optional<std::string> readKeptAdoptionPresentation()
+{
+    const auto data = mutationFence;
+    auto *backend = nativeBackend();
+    const auto started = compositorClock();
+    if (!data || !backend || !started || !data->keptAdoptionGrant || data->ownerLost ||
+        data->mutationFault || data->writing || data->postWriteEpoch == 0 ||
+        data->lastWrite != MutationProtection::Write::Apply ||
+        data->keptAdoptionConfirmed != data->keptAdoptionGrant->finished() ||
+        data->interaction.phase() != ProtectedInteraction::Phase::Consumed || !data->refresh() ||
+        !data->keptAdoptionGrant->verify())
+        return std::nullopt;
+    const auto held = data->stableInventory;
+    const auto kernel = nativeKeptAdoptionFrameKernel(data->bound, held);
+    if (!kernel || kernel->size() != held.heads.size() ||
+        data->desired.size() != held.heads.size() || data->surfaces.size() != held.heads.size())
+        return std::nullopt;
+    std::string heads = "[";
+    for (std::size_t i = 0; i < held.heads.size(); ++i) {
+        const auto &head = held.heads[i];
+        const auto &scanout = (*kernel)[i];
+        const auto found = data->surfaces.find(head.key);
+        if (found == data->surfaces.end() || head.current != data->desired[i] ||
+            head.key != scanout.key || head.current.enabled != scanout.active ||
+            found->second.monitor.lock().get() != nativeOutputMonitor(head.key))
+            return std::nullopt;
+        const auto &surface = found->second;
+        std::uint64_t commit = surface.disableCommit;
+        if (scanout.active) {
+            if (!surface.submittedBuffer || !surface.frame.completed())
+                return std::nullopt;
+            const auto &buffer = surface.submittedBuffer->buffer;
+            if (surface.frame.completedBuffer() != buffer.get() ||
+                nativeHandoffFramebuffer(head.key, buffer) != std::optional{scanout.framebuffer})
+                return std::nullopt;
+            commit = surface.frame.completedCommit();
+        } else if (!surface.disableSubmitted || (commit == 0 && data->baseline[i].enabled)) {
+            return std::nullopt;
+        }
+        if (scanout.active && commit == 0)
+            return std::nullopt;
+        if (i != 0)
+            heads += ',';
+        heads += "[" + std::to_string(head.key.handle) + ',' + std::to_string(head.key.generation) +
+                 ',' + std::to_string(scanout.connector) + ',' + std::to_string(scanout.crtc) +
+                 ',' + std::to_string(scanout.plane) + ',' + std::to_string(scanout.framebuffer) +
+                 ',' + std::to_string(commit) + ']';
+    }
+    if (backend->snapshot() != std::optional{held} || !data->refresh() ||
+        !data->keptAdoptionGrant->verify())
+        return std::nullopt;
+    const auto finished = compositorClock();
+    if (!finished || finished->unixMs < started->unixMs || finished->bootMs < started->bootMs ||
+        finished->unixMs - started->unixMs >= 2000 || finished->bootMs - started->bootMs >= 2000 ||
+        (!data->keptAdoptionConfirmed && (finished->unixMs >= data->bound.deadlineUnixMs ||
+                                          finished->bootMs >= data->mutationDeadlineBootMs)))
+        return std::nullopt;
+    return "{\"schema\":1,\"dispatch\":\"" + data->bound.dispatchDigest + "\",\"reservation\":\"" +
+           data->keptAdoptionGrant->reservationDigest() +
+           "\",\"finished\":" + (data->keptAdoptionConfirmed ? "true" : "false") +
+           ",\"sampled_unix_ms\":" + std::to_string(started->unixMs) +
+           ",\"sampled_boot_ms\":" + std::to_string(started->bootMs) +
+           ",\"security_epoch\":" + std::to_string(held.securityEpoch) +
+           ",\"post_write_epoch\":" + std::to_string(data->postWriteEpoch) + ",\"heads\":" + heads +
+           "]}";
 }
 
 namespace {

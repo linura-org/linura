@@ -144,7 +144,16 @@ impl NativeSessionChannel {
         {
             return Err("native kept protection belongs to another owner".into());
         }
-        if started.elapsed() >= crate::bus::PROBE_BUDGET {
+        // The owner reports its local lease. Also require the exact attested
+        // Root process to hold the other end for this compositor and login.
+        self.corroborate_kept_adoption_lease(topology, facts.root(), started)?;
+        self.revalidate_observation(&owner, &boot, started)?;
+        if started.elapsed() >= crate::bus::PROBE_BUDGET
+            || boot_ms()?
+                .checked_sub(start_boot)
+                .is_none_or(|age| age >= 2000)
+            || DisplayKeptProtectionFacts::from_envelope(&result, topology, unix_ms()?).is_err()
+        {
             return Err("native kept protection exceeded its original budget".into());
         }
         Ok(result)

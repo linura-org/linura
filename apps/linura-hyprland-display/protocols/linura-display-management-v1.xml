@@ -51,6 +51,19 @@
     <request name="get_replacement_protection">
       <arg name="status" type="new_id" interface="linura_display_replacement_protection_v1"/>
     </request>
+    <request name="get_kept_adoption_presentation">
+      <arg name="observation" type="new_id" interface="linura_kept_adoption_observation_v1"/>
+    </request>
+  </interface>
+  <interface name="linura_kept_adoption_observation_v1" version="1">
+    <description summary="Independent pending kept-adoption presentation sample">
+      One bounded sample or unavailable. Enabled heads require completed
+      protected buffers and matching current scanout. This read cannot keep
+      a pending attempt, retire a fence or change native ownership.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <event name="sample"><arg name="facts" type="string"/></event>
+    <event name="unavailable"/>
   </interface>
   <interface name="linura_display_replacement_protection_v1" version="1">
     <description summary="fresh read-only replacement protection comparison">
@@ -291,5 +304,24 @@
     <event name="status">
       <arg name="phase" type="uint" enum="phase"/>
     </event>
+    <request name="adopt_kept">
+      <description summary="spend one prepared kept-adoption grant">
+        The live retained recovery lease, exact consumed review and signed
+        replacement material must agree before the compositor can attempt
+        the protected transition. A status event acknowledges mechanism
+        progress and cannot publish ownership or release protection.
+      </description>
+      <arg name="grant" type="fd"/>
+      <arg name="protection" type="object" interface="linura_protected_display_interaction_v1"/>
+      <arg name="material" type="string"/>
+      <arg name="sampled_boot_hi" type="uint"/>
+      <arg name="sampled_boot_lo" type="uint"/>
+    </request>
+    <request name="finish_kept_adoption">
+      <description summary="complete the exact pending kept-adoption attempt">
+        Requires the original protected owner connection, actual presented
+        frames and the one-use arm from the same live Root witness.
+      </description>
+    </request>
   </interface>
 </protocol>

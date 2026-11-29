@@ -14,6 +14,7 @@ struct KeptAdoptionReviewProtection final
     Basis basis;
     std::string rootInvocation;
     std::uint64_t securityEpoch;
+    std::string materialDigest;
     bool operator==(const KeptAdoptionReviewProtection &) const = default;
 };
 

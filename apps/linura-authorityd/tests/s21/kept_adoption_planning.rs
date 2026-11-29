@@ -8,6 +8,7 @@ use linura_observation::{
     DisplayObservationFacts, DisplayProtectionGenerationFacts,
 };
 use linura_transaction::{TransactionState, TransactionStore};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 #[derive(Debug)]
@@ -220,6 +221,100 @@ struct AdoptionPort<'a> {
     calls: usize,
     dispatch: Option<String>,
 }
+
+#[derive(Debug, Default)]
+struct SimulatedConfirmedNative {
+    sequence: u64,
+}
+impl linura_control::IndependentKeptAdoptionVerifier for SimulatedConfirmedNative {
+    fn observe_kept_adoption(
+        &mut self,
+        _: &AuthenticatedPrincipal,
+        material: &linura_core::DisplayKeptAdoptionMaterial<'_>,
+        _: &str,
+        dispatched_at: u64,
+    ) -> Result<linura_control::KeptAdoptionEvidence, String> {
+        let at = now_unix_ms();
+        if at <= dispatched_at {
+            return Err("simulated compositor sample did not follow dispatch".into());
+        }
+        self.sequence += 1;
+        let inventory = material.mapping().current();
+        let (_, _, _, caps) = layouts();
+        let desired = material
+            .current()
+            .validate_native(inventory, &caps)
+            .map_err(|e| e.to_string())?;
+        let active: BTreeSet<_> = desired
+            .desired()
+            .outputs()
+            .iter()
+            .filter(|output| output.enabled())
+            .map(|output| output.output().clone())
+            .collect();
+        let metadata = inventory
+            .outputs()
+            .iter()
+            .map(|output| {
+                (
+                    output.clone(),
+                    value(DisplayRecoveryMetadata::new(
+                        true,
+                        "a".repeat(64),
+                        "b".repeat(64),
+                    )),
+                )
+            })
+            .collect();
+        let mut session = s17_managed_lock::session_observation(self.sequence);
+        session.observed_at_unix_ms = at;
+        session.valid_for_ms = 2000;
+        let mut display = session.clone();
+        display.provider = value(ProviderId::new("hyprland"));
+        display.resource = value(inventory.topology().resource_id());
+        display.capability = value(CapabilityId::new("display.outputs.observe"));
+        display.attributes = value(display_recovery_observation_attributes(
+            inventory,
+            &caps,
+            desired.desired(),
+            &active,
+            &metadata,
+        ));
+        let mut coverage = s17_managed_lock::lock_observation(false, self.sequence);
+        coverage.observed_at_unix_ms = at;
+        coverage.valid_for_ms = 2000;
+        coverage.capability = value(CapabilityId::new(
+            linura_observation::DISPLAY_COVERAGE_CAPABILITY,
+        ));
+        coverage.attributes.extend([
+            (
+                "display_topology".into(),
+                ObservedValue::Text(display.resource.as_str().into()),
+            ),
+            (
+                "observed_outputs".into(),
+                ObservedValue::Text(
+                    active
+                        .iter()
+                        .map(|output| format!("{}:{}", output.handle(), output.generation()))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ),
+            ),
+            ("covered_outputs".into(), ObservedValue::Text(String::new())),
+        ]);
+        Ok(linura_control::KeptAdoptionEvidence {
+            reservation: linura_provider_sdk::ComponentDigest::from_bytes([5; 32]),
+            native_proof: linura_provider_sdk::ComponentDigest::from_bytes([7; 32]),
+            finished: true,
+            sampled_from_unix_ms: at,
+            sampled_from_boot_ms: 1234 + self.sequence,
+            display,
+            session,
+            coverage,
+        })
+    }
+}
 impl linura_control::KeptDisplayAdoptionPort for AdoptionPort<'_> {
     fn dispatch_kept_adoption(
         &mut self,
@@ -301,6 +396,55 @@ fn verify_adoption_dispatch(
     ));
     assert_eq!(port.calls, 1);
     assert_eq!(port.dispatch.as_ref(), Some(&handoff.dispatch_digest));
+    #[derive(Debug)]
+    struct MissingNativePresentation;
+    impl linura_control::IndependentKeptAdoptionVerifier for MissingNativePresentation {
+        fn observe_kept_adoption(
+            &mut self,
+            _: &AuthenticatedPrincipal,
+            _: &linura_core::DisplayKeptAdoptionMaterial<'_>,
+            _: &str,
+            _: u64,
+        ) -> Result<linura_control::KeptAdoptionEvidence, String> {
+            Err("independent native presentation unavailable".into())
+        }
+    }
+    #[derive(Debug, Default)]
+    struct NoCompletion {
+        calls: usize,
+    }
+    impl linura_control::KeptAdoptionCompletionPort for NoCompletion {
+        fn finish_kept_adoption(
+            &mut self,
+            _: linura_control::AuthorizedKeptAdoptionCompletion<'_>,
+        ) -> Result<(), String> {
+            self.calls += 1;
+            Err("unexpected completion attempt without live evidence".into())
+        }
+    }
+    assert!(
+        control
+            .verify_pending_kept_display_adoption(
+                &principal(),
+                &handoff.request_id,
+                &mut MissingNativePresentation,
+            )
+            .is_err()
+    );
+    assert_eq!(port.calls, 1);
+    let mut completion = NoCompletion::default();
+    assert!(
+        control
+            .complete_kept_display_adoption(
+                &principal(),
+                actor(true),
+                &handoff.request_id,
+                &mut completion,
+                &mut MissingNativePresentation,
+            )
+            .is_err()
+    );
+    assert_eq!(completion.calls, 0);
     let (_, verifier) = authority_material();
     let store = value(SqliteTransactionStore::open(
         database,
@@ -324,7 +468,7 @@ fn verify_adoption_dispatch(
     assert_eq!(approval.calls.load(Ordering::Relaxed), 1);
     drop(control);
     drop(store);
-    let restarted = open(database, machine, 0);
+    let mut restarted = open(database, machine, 0);
     assert_eq!(
         value(restarted.inspect_kept_display_adoption_handoff(&principal(), &handoff.request_id)),
         handoff,
@@ -403,6 +547,46 @@ fn verify_adoption_dispatch(
         handoff,
     );
     assert_eq!(port.calls, 1);
+    // Simulate a lost terminal reply and use the real SQLite commit path.
+    // Durable history alone was insufficient above. Both current witnesses
+    // are supplied by an explicitly simulated integration-test port here.
+    let mut verified_native = SimulatedConfirmedNative::default();
+    assert_eq!(
+        value(restarted.complete_kept_display_adoption(
+            &principal(),
+            actor(true),
+            &handoff.request_id,
+            &mut completion,
+            &mut verified_native,
+        )),
+        handoff
+    );
+    assert_eq!(completion.calls, 0);
+    assert_eq!(verified_native.sequence, 2);
+    drop(restarted);
+    let mut reopened = open(database, machine, 0);
+    assert!(
+        reopened
+            .complete_kept_display_adoption(
+                &principal(),
+                actor(true),
+                &handoff.request_id,
+                &mut completion,
+                &mut MissingNativePresentation,
+            )
+            .is_err()
+    );
+    assert_eq!(
+        value(reopened.complete_kept_display_adoption(
+            &principal(),
+            actor(true),
+            &handoff.request_id,
+            &mut completion,
+            &mut verified_native,
+        )),
+        handoff
+    );
+    assert_eq!(completion.calls, 0);
 }
 
 fn fork_retained_fixture(database: &Path) -> TestDatabase {

@@ -1204,6 +1204,13 @@ pub trait TransactionStore: std::fmt::Debug {
         &self,
         expected: &TransactionSnapshot,
     ) -> Result<ContentDigest, TransactionStoreError>;
+    /// Read the same signed handoff after it was resolved by independent
+    /// intended-state verification. This is evidence for reconciliation and
+    /// cannot be exchanged for an authority-use permit.
+    fn verified_handoff_digest(
+        &self,
+        expected: &TransactionSnapshot,
+    ) -> Result<(u64, ContentDigest), TransactionStoreError>;
     fn verified_commit_material(
         &self,
         transaction_id: &TransactionId,

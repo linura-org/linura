@@ -173,6 +173,7 @@ class WireEndpoint::Impl final
         std::weak_ptr<Client> client;
         OwnerInvocation invocation;
         bool successor = false;
+        bool keptAdoption = false;
     };
     std::map<std::string, Origin> origins;
     static_assert(std::is_standard_layout_v<Client> && offsetof(Client, destroyed) == 0);
@@ -651,6 +652,61 @@ class WireEndpoint::Impl final
             wl_client_post_no_memory(client);
         }
     }
+    static void adoptKept(wl_client *client, wl_resource *resource, int descriptor,
+                          wl_resource *protection, const char *material,
+                          std::uint32_t sampledBootHi, std::uint32_t sampledBootLo)
+    {
+        OwnedNativeFd grant{descriptor};
+        auto &attempt = object<Attempt>(resource);
+        const auto phase = attempt.owner.startup.phase();
+        constexpr std::size_t maxMaterial = 16 * 1024;
+        const std::size_t size = material ? strnlen(material, maxMaterial + 1) : 0;
+        if (attempt.used || attempt.invalid || (phase != 2 && phase != 3) || !attempt.captured ||
+            size == 0 || size > maxMaterial ||
+            attempt.owner.origins.contains(attempt.bound.transaction) ||
+            attempt.owner.origins.size() >= CompositorDisplayService::MaxReservations) {
+            attempt.deny();
+            return;
+        }
+        attempt.used = true;
+        try {
+            const auto invocation =
+                attempt.owner.admitOwner(attempt.client->pid, attempt.client->uid);
+            if (!invocation || *invocation != attempt.client->invocation) {
+                attempt.deny();
+                return;
+            }
+            Layout baseline, desired;
+            for (const auto &head : attempt.captured->sample.heads)
+                baseline.push_back(head.current);
+            for (const auto &[key, target] : attempt.targets) {
+                (void)key;
+                desired.push_back(target);
+            }
+            const auto sampledBoot =
+                (static_cast<std::uint64_t>(sampledBootHi) << 32U) | sampledBootLo;
+            auto fence = ProtectedWireEndpoint::reserveKeptAdoption(
+                protection, client, std::move(grant), attempt.bound, baseline, desired,
+                attempt.captured->sample, attempt.captured->at, std::string_view(material, size),
+                sampledBoot);
+            if (!fence) {
+                linura_display_attempt_v1_send_status(attempt.native, 7);
+                return;
+            }
+            attempt.owner.origins.emplace(attempt.bound.transaction,
+                                          Origin{attempt.client, *invocation, false, true});
+            if (attempt.owner.service.begin(attempt.bound, baseline, desired,
+                                            attempt.captured->sample, attempt.captured->at,
+                                            std::move(fence)) !=
+                CompositorDisplayService::Begin::Started) {
+                linura_display_attempt_v1_send_status(attempt.native, 7);
+                return;
+            }
+            attempt.status();
+        } catch (...) {
+            wl_client_post_no_memory(client);
+        }
+    }
     static void confirm(wl_client *, wl_resource *resource)
     {
         auto &attempt = object<Attempt>(resource);
@@ -663,6 +719,18 @@ class WireEndpoint::Impl final
             return;
         }
         (void)attempt.owner.service.confirm(attempt.bound);
+        attempt.status();
+    }
+    static void finishKeptAdoption(wl_client *, wl_resource *resource)
+    {
+        auto &attempt = object<Attempt>(resource);
+        const auto origin = attempt.owner.origins.find(attempt.bound.transaction);
+        if (attempt.invalid || !attempt.used || origin == attempt.owner.origins.end() ||
+            !origin->second.keptAdoption || !attempt.original()) {
+            attempt.deny();
+            return;
+        }
+        (void)attempt.owner.service.confirmKeptAdoption(attempt.bound);
         attempt.status();
     }
     static void restore(wl_client *, wl_resource *resource)
@@ -753,6 +821,37 @@ class WireEndpoint::Impl final
                 wl_client_post_no_memory(client);
         }
     }
+    static void keptAdoptionPresentation(wl_client *client, wl_resource *resource, uint32_t id)
+    {
+        auto &manager = object<Manager>(resource);
+        auto &self = manager.owner;
+        Resource *result = nullptr;
+        try {
+            result =
+                self.make<Resource>(manager.client, linura_kept_adoption_observation_v1_interface,
+                                    &keptAdoptionObservationImplementation, id);
+            if (!result)
+                return;
+            const auto peer = self.admitOwner(manager.client->pid, manager.client->uid);
+            if (manager.client->alive && peer && *peer == manager.client->invocation) {
+                const auto sample = self.originalRestoration.keptAdoptionPresentation();
+                if (sample && !sample->empty() && sample->size() <= 16 * 1024 &&
+                    self.admitOwner(manager.client->pid, manager.client->uid) == peer) {
+                    linura_kept_adoption_observation_v1_send_sample(result->native,
+                                                                    sample->c_str());
+                    return;
+                }
+            }
+            linura_kept_adoption_observation_v1_send_unavailable(result->native);
+        } catch (...) {
+            if (result)
+                linura_kept_adoption_observation_v1_send_unavailable(result->native);
+            else
+                wl_client_post_no_memory(client);
+        }
+    }
+    static const struct linura_kept_adoption_observation_v1_interface
+        keptAdoptionObservationImplementation;
     static const struct linura_display_manager_v1_interface managerImplementation;
     static const struct linura_display_snapshot_v1_interface snapshotImplementation;
     static const struct linura_display_head_v1_interface headImplementation;
@@ -762,7 +861,8 @@ class WireEndpoint::Impl final
 };
 const struct linura_display_manager_v1_interface WireEndpoint::Impl::managerImplementation
 {
-    release, snapshot, attempt, admitStartup, admitReplacement, replacement
+    release, snapshot, attempt, admitStartup, admitReplacement, replacement,
+        keptAdoptionPresentation
 };
 const struct linura_display_snapshot_v1_interface WireEndpoint::Impl::snapshotImplementation
 {
@@ -775,10 +875,15 @@ const struct linura_display_head_v1_interface WireEndpoint::Impl::headImplementa
 const struct linura_display_attempt_v1_interface WireEndpoint::Impl::attemptImplementation
 {
     release, configure, enable, disable, apply, confirm, restore, status, restoreOriginal,
-        applySuccessor
+        applySuccessor, adoptKept, finishKeptAdoption
 };
 const struct linura_display_replacement_protection_v1_interface
     WireEndpoint::Impl::replacementImplementation
+{
+    release
+};
+const struct linura_kept_adoption_observation_v1_interface
+    WireEndpoint::Impl::keptAdoptionObservationImplementation
 {
     release
 };

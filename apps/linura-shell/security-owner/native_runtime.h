@@ -13,6 +13,7 @@
 #include <optional>
 
 namespace Linura::SecurityOwner {
+class NativeDisplayKeptAdoptionIntent;
 struct NativeDisplayRestorationIntent;
 struct NativeDisplayFinalizationIntent;
 struct NativeDisplayOrdinaryReleaseIntent;
@@ -74,6 +75,7 @@ class NativeRuntime final : public QObject
     [[nodiscard]] std::optional<NativeObservedLockState> observe(const QDBusMessage &received);
     [[nodiscard]] std::optional<NativeDisplaySample> observeDisplay(const QDBusMessage &received);
     [[nodiscard]] std::optional<QString> observeKeptDisplayProtection(const QDBusMessage &received);
+    [[nodiscard]] std::optional<QString> observeKeptAdoptionPresentation(const QDBusMessage &);
     [[nodiscard]] std::optional<NativeDisplaySample>
     observePreparedDisplay(const QDBusMessage &received);
     [[nodiscard]] std::optional<QString>
@@ -97,6 +99,14 @@ class NativeRuntime final : public QObject
     restoreOriginalDisplay(const QDBusMessage &, const NativeDisplayRestorationIntent &,
                            const NativeDisplayCorrelation &, const QString &sampleDigest,
                            quint64 sampledBootMs, int originalGrant);
+    [[nodiscard]] std::optional<quint32> adoptKeptDisplay(const QDBusMessage &,
+                                                          const NativeDisplayKeptAdoptionIntent &,
+                                                          const NativeDisplayCorrelation &,
+                                                          const QString &sampleDigest,
+                                                          quint64 sampledBootMs, int grant);
+    [[nodiscard]] std::optional<quint32> finishKeptAdoption(const QDBusMessage &,
+                                                            const NativeDisplayKeptAdoptionIntent &,
+                                                            const NativeDisplayCorrelation &);
     [[nodiscard]] std::optional<quint32> quiesceOriginalDisplayFinalization(
         const QDBusMessage &, const NativeDisplayFinalizationIntent &,
         const NativeDisplayCorrelation &, const QString &sampleDigest, quint64 sampledBootMs,

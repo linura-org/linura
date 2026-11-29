@@ -232,6 +232,45 @@ void exclusionPrecedesEveryInitialBackendCallback()
     }
     wl_event_loop_destroy(loop);
 }
+
+void replacementKeepsExactPriorTerminalStatus()
+{
+    NativeFixture native;
+    auto *loop = wl_event_loop_create();
+    assert(loop);
+    {
+        CompositorDisplayService service(*loop, native);
+        const Layout baseline{native.current};
+        auto desired = baseline;
+        desired[0].mode = native.small;
+        const auto prior = bound("transaction:prior-kept", 15'000);
+        auto next = bound("transaction:replacement-kept", 15'000);
+        next.dispatchDigest = std::string(64, 'd');
+        assert(begin(service, native, prior, baseline, desired) ==
+               CompositorDisplayService::Begin::Started);
+        const auto replacement = std::make_shared<Test::MutationFixture>();
+        replacement->adoptedKept = true;
+        replacement->terminalKept = prior;
+        const auto tryReplacement = [&] {
+            const auto captured = compositorClock();
+            assert(captured);
+            return service.begin(next, desired, desired, *native.snapshot(), *captured,
+                                 replacement);
+        };
+        assert(tryReplacement() == CompositorDisplayService::Begin::Rejected);
+        assert(service.confirm(prior));
+        replacement->terminalKept = next;
+        assert(tryReplacement() == CompositorDisplayService::Begin::Rejected);
+        assert(service.status(prior) == CompositorDisplayService::Phase::Confirmed);
+        replacement->terminalKept = prior;
+        native.releasePowerInhibitor(); // Independently retired by the old lifetime in production.
+        assert(tryReplacement() == CompositorDisplayService::Begin::Started);
+        assert(service.status(prior) == CompositorDisplayService::Phase::Confirmed);
+        assert(service.status(next) == CompositorDisplayService::Phase::Pending);
+        assert(native.writes == 2);
+    }
+    wl_event_loop_destroy(loop);
+}
 } // namespace
 
 int main()
@@ -240,4 +279,5 @@ int main()
     admissionAndReservationLimits();
     rejectedReservationLimitsWithoutNativeWrite();
     exclusionPrecedesEveryInitialBackendCallback();
+    replacementKeepsExactPriorTerminalStatus();
 }

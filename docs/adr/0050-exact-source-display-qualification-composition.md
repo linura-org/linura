@@ -112,6 +112,40 @@ terminal. Observation endpoints cannot initiate this bootstrap. Deployed
 replacement qualification and the complete managed adoption effect remain
 unfinished.
 
+The protected owner's observation is joined with a separate read from the
+same attested Root process. Root checks its live recovery-only socket against
+the exact compositor and login already admitted on that socket. Control checks
+the original observation deadline across both reads and rechecks the owner.
+The Root reply corroborates the recovery lease without spending it or exposing
+any mechanism to change ownership.
+
+The prepared replacement operation captures its own exact native recovery
+preimage. Root checks it against the admitted replacement compositor and a DRM
+subscription started before sampling, retains a separate power witness, and
+publishes a distinct reservation against the completed kept predecessor. A
+competing same-invocation successor cannot use that predecessor. The native
+socket accepts the replacement compositor's credentials and the reservation
+digest. Root durably records the spend before acknowledging it. The same socket
+then provides a live protection witness. Neither the reserve nor the spend can
+be replayed or used as evidence that the compositor transferred ownership.
+
+The prepared executor sends the descriptor to the same attested protected
+owner after its original sample and the dedicated service policy check. The
+owner redeems the exact protected administrator receipt. The compositor checks
+the full reviewed material digest, both layouts, the native source guard and
+the actual Root peer before it spends that grant. A surviving compositor also
+matches and retains the locally retired kept predecessor. The pending attempt
+keeps its original rollback window. An ambiguous Root spend reports
+indeterminate and retains protection.
+
+The disposable qualification interface accepts an explicit bounded mapping
+between authenticated historical and current output inventories. It routes
+adoption through the canonical Control plan and protected administrator path.
+A separate read joins the live Root reservation, completed protected frames,
+matching DRM scanout, fresh native geometry, logind and lock coverage. This is
+pending-state evidence. Durable completion, transfer to ordinary presentation
+and reference retirement remain separate requirements.
+
 ## Consequences
 
 The private protocol is explicit and source-reviewable; it does not alter the

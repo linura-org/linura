@@ -94,14 +94,26 @@ if(BUILD_TESTING)
     if(NOT EXISTS "${LINURA_DISPLAY_FINALIZATION_FIXTURE}" OR IS_SYMLINK "${LINURA_DISPLAY_FINALIZATION_FIXTURE}")
         message(FATAL_ERROR "Missing or substituted canonical original finalization fixture")
     endif()
+    set(LINURA_DISPLAY_KEPT_ADOPTION_FIXTURE_DIR
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../crates/linura-core/src/display_recovery/fixtures"
+        CACHE PATH "Directory containing canonical cross-language kept adoption fixtures")
+    set(kept_adoption_fixtures)
+    foreach(fixture IN ITEMS kept-adoption-root.txt kept-adoption-compositor.txt)
+        set(fixture_path "${LINURA_DISPLAY_KEPT_ADOPTION_FIXTURE_DIR}/${fixture}")
+        if(NOT EXISTS "${fixture_path}" OR IS_SYMLINK "${fixture_path}" OR IS_DIRECTORY "${fixture_path}")
+            message(FATAL_ERROR "Missing or substituted canonical kept adoption fixture: ${fixture}")
+        endif()
+        list(APPEND kept_adoption_fixtures "${fixture_path}")
+    endforeach()
     add_executable(linura-hyprland-original-restoration-grant-tests tests/original_restoration_grant.cpp)
     target_link_libraries(linura-hyprland-original-restoration-grant-tests PRIVATE
-        OpenSSL::Crypto linura-hyprland-display-mechanism)
+        OpenSSL::Crypto linura-hyprland-display-supervisor Threads::Threads)
     target_include_directories(linura-hyprland-original-restoration-grant-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(linura-hyprland-original-restoration-grant-tests PRIVATE
         -UNDEBUG -Wall -Wextra -Wpedantic -Werror -Wconversion -Wsign-conversion)
     add_test(NAME hyprland-original-restoration-grant COMMAND linura-hyprland-original-restoration-grant-tests
-        "${LINURA_DISPLAY_RECOVERY_FIXTURE}" "${LINURA_DISPLAY_FINALIZATION_FIXTURE}")
+        "${LINURA_DISPLAY_RECOVERY_FIXTURE}" "${LINURA_DISPLAY_FINALIZATION_FIXTURE}"
+        ${kept_adoption_fixtures})
     set_tests_properties(hyprland-original-restoration-grant PROPERTIES TIMEOUT 10)
     # A real DSO constructor and an executable C++ constructor must both
     # observe the filtered vector, before main or any native group reset.

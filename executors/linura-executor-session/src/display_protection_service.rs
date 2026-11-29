@@ -22,7 +22,7 @@ use linura_linux_session::{
     NativeDisplayReleasedCurrentRecord, NativeDisplayRestorationReservation,
     NativeDisplayRetirementPreparation, NativeDisplayRootRetirementPreparation,
     NativeDisplayStartupPeer, NativeDisplayStartupRequest, NativeDisplaySuccessorPreparation,
-    NativeSessionChannel, NativeSessionRole,
+    NativeKeptAdoptionCheckpoint, NativeSessionChannel, NativeSessionRole,
 };
 use linura_provider_sdk::ComponentDigest;
 use sha2::Digest;
@@ -37,6 +37,7 @@ const MAX_STARTUPS: usize = 64;
 mod completion;
 mod current_commit;
 mod final_retirement;
+mod kept_adoption;
 mod ordinary;
 mod ordinary_completion;
 mod ordinary_current;
@@ -96,25 +97,29 @@ struct StartupLease {
 impl StartupLease {
     fn live(&self) -> Result<(), String> {
         self.peer.live()?;
-        let mut event = [rustix::event::PollFd::new(
-            &self._lease,
-            rustix::event::PollFlags::IN,
-        )];
-        if rustix::event::poll(
-            &mut event,
-            Some(&rustix::event::Timespec {
-                tv_sec: 0,
-                tv_nsec: 0,
-            }),
-        )
-        .map_err(|_| "native startup lease observation failed")?
-            != 0
-            || !event[0].revents().is_empty()
-        {
-            return Err("original native startup lease unavailable; no reconnection".into());
-        }
-        Ok(())
+        check_startup_lease_socket(&self._lease)
     }
+}
+
+fn check_startup_lease_socket(socket: &UnixStream) -> Result<(), String> {
+    let mut event = [rustix::event::PollFd::new(
+        socket,
+        rustix::event::PollFlags::IN,
+    )];
+    if rustix::event::poll(
+        &mut event,
+        Some(&rustix::event::Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        }),
+    )
+    .map_err(|_| "native startup lease observation failed")?
+        != 0
+        || !event[0].revents().is_empty()
+    {
+        return Err("original native startup lease unavailable; no reconnection".into());
+    }
+    Ok(())
 }
 #[derive(Default)]
 struct Admission {
@@ -157,6 +162,7 @@ struct Admission {
     final_retirements: BTreeMap<String, FinalRetirementReservation>,
     successors: BTreeMap<String, SuccessorReservation>,
     ordinary_successors: BTreeMap<String, SuccessorReservation>,
+    kept_adoptions: BTreeMap<String, Arc<kept_adoption::Witness>>,
 }
 
 struct SuccessorReservation {
@@ -384,6 +390,31 @@ type OrdinaryRootPowerRead = (Vec<u8>, Vec<u8>, Vec<u8>, bool);
 type OriginalRootPowerRead = (Vec<u8>, Vec<u8>, Vec<u8>, bool);
 
 trait ProtectionPort: Clone + Send + Sync + 'static {
+    fn read_kept_adoption_spend(
+        &self,
+        sender: &str,
+        dispatch: ComponentDigest,
+    ) -> zbus::fdo::Result<(String, bool)>;
+    fn arm_kept_adoption_completion(
+        &self,
+        sender: &str,
+        dispatch: ComponentDigest,
+        reservation: ComponentDigest,
+        expires_at_unix_ms: u64,
+        expires_at_boot_ms: u64,
+    ) -> zbus::fdo::Result<bool>;
+    fn reserve_kept_adoption(
+        &self,
+        sender: &str,
+        record: NativeKeptAdoptionCheckpoint,
+    ) -> zbus::fdo::Result<OwnedFd>;
+
+    fn observe_kept_adoption_lease(
+        &self,
+        sender: &str,
+        topology: &linura_core::DisplayTopologyId,
+    ) -> zbus::fdo::Result<bool>;
+
     fn reserve_ordinary_successor(
         &self,
         sender: &str,
@@ -642,8 +673,22 @@ impl Drop for GrantSlot {
 // retry/regrant, timer renewal or terminal release is offered on this channel.
 fn serve_grant_witness(
     writer: &mut UnixStream,
+    authenticate: impl FnMut(&rustix::net::UCred) -> zbus::fdo::Result<()>,
+    verify: impl FnMut() -> zbus::fdo::Result<()>,
+) -> zbus::fdo::Result<()> {
+    serve_live_grant(
+        writer,
+        authenticate,
+        verify,
+        None::<fn() -> zbus::fdo::Result<()>>,
+    )
+}
+
+fn serve_live_grant(
+    writer: &mut UnixStream,
     mut authenticate: impl FnMut(&rustix::net::UCred) -> zbus::fdo::Result<()>,
     mut verify: impl FnMut() -> zbus::fdo::Result<()>,
+    mut finish: Option<impl FnOnce() -> zbus::fdo::Result<()>>,
 ) -> zbus::fdo::Result<()> {
     writer.set_nonblocking(false).map_err(|_| unavailable())?;
     writer
@@ -692,10 +737,18 @@ fn serve_grant_witness(
                 Err(_) => return Err(unavailable()),
             }
         }
-        if &request[..8] != b"LNRV:1\n\0" || request[8..] != sequence.to_be_bytes() {
+        if request[8..] != sequence.to_be_bytes() {
             return Err(unavailable());
         }
+        let terminal = match &request[..8] {
+            b"LNRV:1\n\0" => None,
+            b"LNKT:1\n\0" => Some(finish.take().ok_or_else(unavailable)?),
+            _ => return Err(unavailable()),
+        };
         verify()?;
+        if let Some(terminal) = terminal {
+            terminal()?;
+        }
         let remaining = pending_deadline
             .and_then(|deadline| deadline.checked_duration_since(Instant::now()))
             .filter(|value| !value.is_zero())
@@ -893,6 +946,61 @@ impl NativeProtection {
 }
 
 impl ProtectionPort for NativeProtection {
+    fn read_kept_adoption_spend(
+        &self,
+        sender: &str,
+        dispatch: ComponentDigest,
+    ) -> zbus::fdo::Result<(String, bool)> {
+        self.observe_kept_adoption_spend(sender, dispatch)
+    }
+    fn arm_kept_adoption_completion(
+        &self,
+        sender: &str,
+        dispatch: ComponentDigest,
+        reservation: ComponentDigest,
+        expires_at_unix_ms: u64,
+        expires_at_boot_ms: u64,
+    ) -> zbus::fdo::Result<bool> {
+        Self::arm_kept_adoption_completion(
+            self,
+            sender,
+            dispatch,
+            reservation,
+            expires_at_unix_ms,
+            expires_at_boot_ms,
+        )
+    }
+    fn reserve_kept_adoption(
+        &self,
+        sender: &str,
+        record: NativeKeptAdoptionCheckpoint,
+    ) -> zbus::fdo::Result<OwnedFd> {
+        self.reserve_kept_adoption_mechanism(sender, record)
+    }
+
+    fn observe_kept_adoption_lease(
+        &self,
+        sender: &str,
+        topology: &linura_core::DisplayTopologyId,
+    ) -> zbus::fdo::Result<bool> {
+        self.admit_control(sender)?;
+        let admission =
+            super::protection_lock::acquire(&self.admission, super::protection_lock::BUDGET)
+                .map_err(|_| unavailable())?;
+        let mut matches = admission
+            .startups
+            .iter()
+            .filter(|lease| lease.peer.matches_topology(topology));
+        let lease = matches.next().ok_or_else(unavailable)?;
+        if matches.next().is_some() || lease.ordinary {
+            return Err(unavailable());
+        }
+        lease.live().map_err(|_| unavailable())?;
+        self.admit_control(sender)?;
+        lease.live().map_err(|_| unavailable())?;
+        Ok(true)
+    }
+
     fn reserve_ordinary_successor(
         &self,
         sender: &str,
@@ -2131,6 +2239,85 @@ impl ProtectionPort for NativeProtection {
 
 #[zbus::interface(name = "org.linura.DisplayProtection1")]
 impl<P: ProtectionPort> ProtectionService<P> {
+    #[zbus(out_args("reservation_digest", "finished"))]
+    async fn read_kept_adoption_spend(
+        &self,
+        dispatch_digest: &str,
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<(String, bool)> {
+        let sender = sender(&header)?;
+        let digest = dispatch(dispatch_digest)?;
+        let slot = StartupSlot::enter(&self.original_pending)?;
+        let service = self.clone();
+        blocking::unblock(move || {
+            let _slot = slot;
+            service.port.read_kept_adoption_spend(&sender, digest)
+        })
+        .await
+    }
+    #[zbus(out_args("armed"))]
+    async fn arm_kept_adoption_completion(
+        &self,
+        dispatch_digest: &str,
+        reservation_digest: &str,
+        expires_at_unix_ms: u64,
+        expires_at_boot_ms: u64,
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<bool> {
+        let sender = sender(&header)?;
+        let dispatch_digest = dispatch(dispatch_digest)?;
+        let reservation = dispatch(reservation_digest)?;
+        let slot = StartupSlot::enter(&self.original_pending)?;
+        let service = self.clone();
+        blocking::unblock(move || {
+            let _slot = slot;
+            service.port.arm_kept_adoption_completion(
+                &sender,
+                dispatch_digest,
+                reservation,
+                expires_at_unix_ms,
+                expires_at_boot_ms,
+            )
+        })
+        .await
+    }
+    #[zbus(out_args("grant"))]
+    async fn reserve_kept_adoption(
+        &self,
+        checkpoint: &[u8],
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<OwnedFd> {
+        let sender = sender(&header)?;
+        let record = NativeKeptAdoptionCheckpoint::decode(checkpoint).map_err(|_| unavailable())?;
+        let slot = StartupSlot::enter(&self.restoration_pending)?;
+        let service = self.clone();
+        blocking::unblock(move || {
+            let _slot = slot;
+            service.port.reserve_kept_adoption(&sender, record)
+        })
+        .await
+    }
+
+    #[zbus(out_args("live"))]
+    async fn observe_kept_adoption_lease(
+        &self,
+        topology: &str,
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<bool> {
+        let sender = sender(&header)?;
+        let topology = linura_core::DisplayTopologyId::from_resource(
+            &linura_core::ResourceId::new(topology).map_err(|_| unavailable())?,
+        )
+        .map_err(|_| unavailable())?;
+        let slot = StartupSlot::enter(&self.original_pending)?;
+        let service = self.clone();
+        blocking::unblock(move || {
+            let _slot = slot;
+            service.port.observe_kept_adoption_lease(&sender, &topology)
+        })
+        .await
+    }
+
     #[zbus(out_args("preparation"))]
     async fn reserve_ordinary_successor(
         &self,
@@ -2991,6 +3178,39 @@ mod tests {
     #[derive(Clone)]
     struct DenyProtection;
     impl ProtectionPort for DenyProtection {
+        fn read_kept_adoption_spend(
+            &self,
+            _: &str,
+            _: ComponentDigest,
+        ) -> zbus::fdo::Result<(String, bool)> {
+            Err(unavailable())
+        }
+        fn arm_kept_adoption_completion(
+            &self,
+            _: &str,
+            _: ComponentDigest,
+            _: ComponentDigest,
+            _: u64,
+            _: u64,
+        ) -> zbus::fdo::Result<bool> {
+            Err(unavailable())
+        }
+        fn reserve_kept_adoption(
+            &self,
+            _: &str,
+            _: NativeKeptAdoptionCheckpoint,
+        ) -> zbus::fdo::Result<OwnedFd> {
+            Err(unavailable())
+        }
+
+        fn observe_kept_adoption_lease(
+            &self,
+            _: &str,
+            _: &linura_core::DisplayTopologyId,
+        ) -> zbus::fdo::Result<bool> {
+            Err(unavailable())
+        }
+
         fn reserve_ordinary_successor(
             &self,
             _: &str,
@@ -3278,11 +3498,13 @@ mod tests {
         assert!(xml.contains("org.linura.DisplayProtection1"));
         let canonical = include_str!("../../../interfaces/dbus/org.linura.DisplayProtection1.xml");
         for text in [&xml, canonical] {
-            assert_eq!(text.matches("<method ").count(), 40);
+            assert_eq!(text.matches("<method ").count(), 44);
             for marker in [
                 "name=\"request\" type=\"(sussss)\" direction=\"in\"",
                 "name=\"lease\" type=\"h\" direction=\"out\"",
                 "name=\"ordinary_allowed\" type=\"b\" direction=\"out\"",
+                "name=\"topology\" type=\"s\" direction=\"in\"",
+                "name=\"live\" type=\"b\" direction=\"out\"",
                 "name=\"dispatch_digest\" type=\"s\" direction=\"in\"",
                 "name=\"checkpoint\" type=\"ay\" direction=\"in\"",
                 "name=\"recovery_scope\" type=\"s\" direction=\"in\"",
@@ -3303,6 +3525,10 @@ mod tests {
             }
         }
         for method in [
+            "ReadKeptAdoptionSpend",
+            "ArmKeptAdoptionCompletion",
+            "ReserveKeptAdoption",
+            "ObserveKeptAdoptionLease",
             "ReserveSuccessor",
             "ReadSuccessor",
             "ReserveOrdinarySuccessor",
@@ -3347,6 +3573,20 @@ mod tests {
         for forbidden in ["Apply", "Confirm", "Revert", "Execute", "Unlock", "Suspend"] {
             assert!(!xml.contains(&format!("name=\"{forbidden}\"")));
         }
+    }
+
+    #[test]
+    fn recovery_lease_observation_rejects_hangup_and_protocol_bytes() -> std::io::Result<()> {
+        let (held, peer) = UnixStream::pair()?;
+        assert!(check_startup_lease_socket(&held).is_ok());
+        drop(peer);
+        assert!(check_startup_lease_socket(&held).is_err());
+
+        let (held, mut peer) = UnixStream::pair()?;
+        peer.write_all(b"unexpected")?;
+        assert!(check_startup_lease_socket(&held).is_err());
+        assert!(check_startup_lease_socket(&held).is_err());
+        Ok(())
     }
 
     #[test]
@@ -4268,6 +4508,62 @@ mod grant_tests {
             assert_eq!(
                 worker.join().unwrap_or_else(|_| unreachable!()),
                 if lost { 2 } else { 1 }
+            );
+        }
+    }
+    #[test]
+    fn kept_completion_is_purpose_separated_and_one_use() {
+        for mode in [None, Some(false), Some(true)] {
+            let (mut root, mut native) = UnixStream::pair().unwrap_or_else(|_| unreachable!());
+            rustix::net::sockopt::set_socket_passcred(&root, true)
+                .unwrap_or_else(|_| unreachable!());
+            native
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap_or_else(|_| unreachable!());
+            let worker = std::thread::spawn(move || {
+                let mut completions = 0;
+                let result = serve_live_grant(
+                    &mut root,
+                    |_| Ok(()),
+                    || Ok(()),
+                    mode.map(|armed| {
+                        let completions = &mut completions;
+                        move || {
+                            *completions += 1;
+                            if armed { Ok(()) } else { Err(unavailable()) }
+                        }
+                    }),
+                );
+                assert!(result.is_err());
+                completions
+            });
+            let mut request = probe(1);
+            request[..8].copy_from_slice(b"LNKT:1\n\0");
+            native
+                .write_all(&request)
+                .unwrap_or_else(|_| unreachable!());
+            let mut ack = [0; 16];
+            if mode == Some(true) {
+                native
+                    .read_exact(&mut ack)
+                    .unwrap_or_else(|_| unreachable!());
+                assert_eq!(ack, request);
+                native
+                    .write_all(&probe(2))
+                    .unwrap_or_else(|_| unreachable!());
+                native
+                    .read_exact(&mut ack)
+                    .unwrap_or_else(|_| unreachable!());
+                assert_eq!(ack, probe(2));
+                request[8..].copy_from_slice(&3_u64.to_be_bytes());
+                native
+                    .write_all(&request)
+                    .unwrap_or_else(|_| unreachable!());
+            }
+            assert!(native.read_exact(&mut ack).is_err());
+            assert_eq!(
+                worker.join().unwrap_or_else(|_| unreachable!()),
+                usize::from(mode.is_some())
             );
         }
     }

@@ -656,6 +656,45 @@ void scenePreparationCannotRenewTheDispatchBudget()
     assert(native.writes == 0 && !native.inhibited && protection->ends == 1 &&
            protection->releases == 1);
 }
+
+void identicalGeometryRequiresFreshKeptAdoptionProtection()
+{
+    Fixture native;
+    const auto layout = native.baseline();
+    auto protection = std::make_shared<Test::MutationFixture>();
+    assert(
+        !DisplayTransaction::start(native, Bound, layout, layout, native.facts, Start, protection));
+    assert(native.writes == 0 && protection->applies == 0);
+    protection->adoptedKept = true;
+    protection->onApply = [&] { protection->freshApply = false; };
+    assert(
+        !DisplayTransaction::start(native, Bound, layout, layout, native.facts, Start, protection));
+    assert(native.writes == 0 && protection->applies == 1 && protection->ends == 1);
+    protection->onApply = {};
+    protection->freshApply = true;
+    const auto releasesBeforeDispatch = protection->releases;
+    auto attempt =
+        DisplayTransaction::start(native, Bound, layout, layout, native.facts, Start, protection);
+    assert(attempt && attempt->phase() == DisplayTransaction::Phase::Pending && native.writes == 1);
+    const ClockSample justAfter{100'100, 50'100};
+    assert(!attempt->confirm(Bound, justAfter) && protection->keepDecision);
+    assert(!attempt->confirmKeptAdoption(Bound, justAfter));
+    protection->completionArmed = true;
+    protection->applyPresented = false;
+    assert(!attempt->confirmKeptAdoption(Bound, justAfter) && protection->completionArmed);
+    protection->applyPresented = true;
+    auto other = Bound;
+    other.dispatchDigest[0] = 'a';
+    assert(!attempt->confirmKeptAdoption(other, justAfter) && protection->completionArmed);
+    assert(!attempt->confirmKeptAdoption(Bound, {100'100, 65'000}) && protection->completionArmed);
+    assert(attempt->confirmKeptAdoption(Bound, justAfter));
+    assert(!protection->completionArmed && protection->completedAdoptions == 1);
+    assert(!attempt->confirmKeptAdoption(Bound, justAfter));
+    attempt->tick(std::nullopt);
+    assert(attempt->phase() == DisplayTransaction::Phase::Confirmed && attempt->fenced());
+    assert(native.inhibited && native.writes == 1 &&
+           protection->releases == releasesBeforeDispatch);
+}
 } // namespace
 
 int main()
@@ -674,6 +713,7 @@ int main()
     nativeProtectionIsRequiredAndRetainedThroughRecovery();
     ambiguousWriteAlwaysCompletesItsProtectionStack();
     scenePreparationCannotRenewTheDispatchBudget();
+    identicalGeometryRequiresFreshKeptAdoptionProtection();
     protectedMultiOutputChangesRequireIndependentRetirement();
     failedProtectedRestorationNeverReplaysOrReleasesItsFence();
 }

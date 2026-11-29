@@ -13,6 +13,7 @@ const TRANSFERRED: u8 = 3;
 const FRAME_BYTES: usize = 48;
 const PURPOSE: &[u8; 8] = b"LNRW:1\n\0";
 const ORDINARY_PURPOSE: &[u8; 8] = b"LNOW:1\n\0";
+const KEPT_ADOPTION_PURPOSE: &[u8; 8] = b"LNKW:1\n\0";
 const BUDGET: Duration = Duration::from_secs(1);
 
 fn unavailable() -> zbus::fdo::Error {
@@ -136,6 +137,25 @@ pub(super) fn serve_ordinary(
     )
 }
 
+pub(super) fn serve_kept_adoption(
+    stream: &mut UnixStream,
+    digest: &[u8; 32],
+    lifetime: Lifetime,
+    authenticate: impl FnMut(&rustix::net::UCred) -> zbus::fdo::Result<()>,
+    verify: impl FnMut() -> zbus::fdo::Result<()>,
+    persist_spent: impl FnMut() -> zbus::fdo::Result<()>,
+) -> zbus::fdo::Result<Lifetime> {
+    serve_purpose(
+        stream,
+        digest,
+        lifetime,
+        KEPT_ADOPTION_PURPOSE,
+        authenticate,
+        verify,
+        persist_spent,
+    )
+}
+
 fn serve_purpose(
     stream: &mut UnixStream,
     digest: &[u8; 32],
@@ -229,6 +249,47 @@ mod tests {
             Err(unavailable())
         }
     }
+    #[test]
+    fn kept_adoption_uses_its_own_purpose_and_never_acks_a_failed_spend() {
+        for (purpose, can_persist, expected) in [
+            (ORDINARY_PURPOSE, true, false),
+            (KEPT_ADOPTION_PURPOSE, false, false),
+            (KEPT_ADOPTION_PURPOSE, true, true),
+        ] {
+            let (mut root, mut native) = pair();
+            let state = ChannelState::reserved();
+            let lifetime = Lifetime::new(state.clone());
+            let worker = std::thread::spawn(move || {
+                serve_kept_adoption(
+                    &mut root,
+                    &[9; 32],
+                    lifetime,
+                    same_sender,
+                    || Ok(()),
+                    || {
+                        if can_persist {
+                            Ok(())
+                        } else {
+                            Err(unavailable())
+                        }
+                    },
+                )
+            });
+            let mut request = frame([9; 32]);
+            request[..8].copy_from_slice(purpose);
+            value(native.write_all(&request));
+            let mut acknowledgement = [0; FRAME_BYTES];
+            let acknowledged = native.read_exact(&mut acknowledgement).is_ok();
+            let result = value(worker.join());
+            assert_eq!(acknowledged, expected);
+            assert_eq!(result.is_ok(), expected);
+            assert_eq!(state.held(), expected);
+            if expected {
+                assert_eq!(acknowledgement, request);
+            }
+        }
+    }
+
     #[test]
     fn ordinary_purpose_authenticates_every_fragment_and_persists_before_ack() {
         let (mut root, mut native) = pair();

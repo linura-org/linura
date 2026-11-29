@@ -40,6 +40,7 @@ class CompositorDisplayService final
                               std::shared_ptr<MutationProtection>);
     [[nodiscard]] std::optional<Phase> status(const Correlation &) const;
     [[nodiscard]] bool confirm(const Correlation &);
+    [[nodiscard]] bool confirmKeptAdoption(const Correlation &);
     [[nodiscard]] bool restore(const Correlation &);
     [[nodiscard]] bool fenced() const noexcept;
 

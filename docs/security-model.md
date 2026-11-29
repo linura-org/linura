@@ -1353,6 +1353,29 @@ no observation endpoint triggers admission. This transport protection supplies
 no approval, adopted ownership, ordinary presentation, reference retirement or
 permission to remove historical records.
 
+The protected owner's kept-adoption observation is corroborated by the same
+independently attested Root invocation. Root checks the continuously held
+recovery-only socket for the identified compositor and login, along with the
+original process and installed image. Control rechecks the owner and the
+original wall and boot deadlines after the Root query. This read mints no
+lease, grants no authority, and supplies no new-ownership postcondition.
+
+The kept-adoption dispatch carries its exact reviewed material through the
+supervised executor, protected owner and compositor. The compositor verifies
+the live recovery peer and checks the native source guard against its own
+captured inventory. Root persists the one-use spend before acknowledging it.
+The pending layout remains fenced under the original rollback deadline.
+Control's independent reader joins the spent Root witness and physical protected
+frames with current layout, logind and lock coverage. The exact supervised
+Control sender can arm completion once after that comparison. The original
+native connection must present its retained attempt and its current frames
+before spending the arm on the same Root socket. Both clocks and the original
+rollback deadline constrain the spend. Root synchronizes the spend before
+acknowledgement. Control independently verifies confirmed native protection and
+the matching live Root state before recording signed verification and commitment.
+Restart reconciliation requires both live witnesses and the signed spend.
+Commitment retains the protection and predecessor references.
+
 New approved-request journals authenticate the full ordered set of retained
 row tags as well as each row. The journal updates the set seal and appended row
 in one durable SQLite transaction. Inventory reads verify both inside one

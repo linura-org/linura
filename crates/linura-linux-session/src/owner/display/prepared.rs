@@ -28,6 +28,84 @@ fn validate_handoff(
 }
 
 impl NativeSessionChannel {
+    /// A fresh replacement preimage for the dedicated Root reservation. No
+    /// ordinary Apply checkpoint or permit can be derived from this sample.
+    pub fn dispatch_prepared_kept_adoption(
+        &self,
+        material: &str,
+        binding: &ExecutionBinding,
+        deadline: u64,
+    ) -> Result<u32, String> {
+        self.require_role(NativeSessionRole::Executor)?;
+        binding
+            .validate_for(&linura_provider_sdk::display_kept_adoption_effect(
+                material,
+            )?)
+            .map_err(|error| error.to_string())?;
+        let adoption = linura_core::DisplayKeptAdoptionMaterial::decode(material)
+            .map_err(|error| error.to_string())?;
+        self.begin_display_protection(&binding.dispatch_digest)?;
+        let sample = self.prepared_display_material(adoption.current(), 1)?;
+        let now = unix_ms()?;
+        if deadline <= now || deadline - now > 15_000 {
+            return Err("kept adoption dispatch deadline is expired or unsupported".into());
+        }
+        self.revalidate_observation(&sample.owner, &sample.boot, sample.started)?;
+        if boot_ms()?
+            .checked_sub(sample.sampled_boot_ms)
+            .is_none_or(|age| age >= 2000)
+        {
+            return Err("kept adoption preimage exceeded its original window".into());
+        }
+        let record = NativeDisplayRecoveryCheckpoint::capture_kept_adoption(
+            material, binding, deadline, &sample,
+        )?;
+        let grant = self.reserve_kept_adoption_grant(&record)?;
+        self.revalidate_observation(&sample.owner, &sample.boot, sample.started)?;
+        if unix_ms()? >= deadline
+            || boot_ms()?
+                .checked_sub(sample.sampled_boot_ms)
+                .is_none_or(|age| age >= 2000)
+        {
+            return Err("kept adoption grant exceeded its original window".into());
+        }
+        let reply = self.call_with_budget(
+            &sample.owner.unique_name,
+            ENDPOINT,
+            INTERFACE,
+            "AdoptKeptDisplay",
+            &(
+                (
+                    material,
+                    binding.transaction_id.as_str(),
+                    binding.effect_digest.to_hex(),
+                    binding.dispatch_digest.to_hex(),
+                    deadline,
+                ),
+                sample.digest.to_hex(),
+                sample.sampled_boot_ms,
+                zbus::zvariant::OwnedFd::from(grant),
+            ),
+            owner_reply_budget(sample.started.elapsed())?,
+        )?;
+        if reply.header().sender().map(|sender| sender.as_str())
+            != Some(sample.owner.unique_name.as_str())
+            || reply.body().signature().to_string() != "u"
+            || reply.body().len() != size_of::<u32>()
+        {
+            return Err("kept adoption outcome has another owner or shape".into());
+        }
+        let phase: u32 = reply
+            .body()
+            .deserialize()
+            .map_err(|_| "invalid kept adoption phase")?;
+        self.revalidate_observation(&sample.owner, &sample.boot, sample.started)?;
+        if !(1..=8).contains(&phase) {
+            return Err("unsupported kept adoption phase".into());
+        }
+        Ok(phase)
+    }
+
     /// Narrow root executor mechanism after separate Control/service admission.
     /// Binding hashes correlate the prepared effect; they are not credentials.
     /// All metadata validation, dispatch and post-reply revalidation consume the

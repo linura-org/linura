@@ -749,3 +749,76 @@ fn checkpoint_retains_original_binding_owner_and_clocks_without_logging_preimage
         NativeDisplayRecoveryCheckpoint::capture(&material, &binding, 25_000, &sample).is_err()
     );
 }
+
+#[test]
+fn replacement_checkpoint_binds_the_live_preimage_to_its_own_operation() {
+    let text = include_str!(
+        "../../../../../linura-core/src/display_recovery/fixtures/kept-adoption-root.txt"
+    )
+    .trim_end();
+    let material = linura_core::DisplayKeptAdoptionMaterial::decode(text)
+        .unwrap_or_else(|error| unreachable!("{error}"));
+    let effect = linura_provider_sdk::display_kept_adoption_effect(text)
+        .unwrap_or_else(|error| unreachable!("{error}"));
+    let binding = ExecutionBinding::new(
+        "transaction:kept-adoption-checkpoint",
+        0,
+        1,
+        ComponentDigest::from_bytes([1; 32]),
+        ComponentDigest::from_bytes([2; 32]),
+        &effect,
+    )
+    .unwrap_or_else(|error| unreachable!("{error}"));
+    let lock = material.current().lock();
+    let (mut saved, _) = inputs();
+    let row = saved["heads"][0].clone();
+    let heads: Vec<_> = material
+        .mapping()
+        .current()
+        .outputs()
+        .iter()
+        .enumerate()
+        .map(|(index, output)| {
+            let mut current = row.clone();
+            current["handle"] = json!(output.handle().to_string());
+            current["generation"] = json!(output.generation().to_string());
+            current["kernel_drm"] = json!([226, 0, index + 1]);
+            current
+        })
+        .collect();
+    saved["heads"] = json!(heads);
+    saved["generation"] = json!(material.current().topology().generation().to_string());
+    let mut sample = PreparedSample {
+        owner: crate::owner::NativeOwnerIdentity {
+            unique_name: ":1.42".into(),
+            uid: lock.epoch().uid(),
+            pid: 42,
+            invocation: lock.security_owner_invocation().clone(),
+        },
+        boot: lock.epoch().boot().clone(),
+        started: Instant::now(),
+        digest: ComponentDigest::from_bytes([3; 32]),
+        sampled_boot_ms: 100,
+        native_baseline_guard: ComponentDigest::parse_hex(material.current_source_guard()).ok(),
+        recovery_preimage: saved.to_string(),
+    };
+    let checkpoint =
+        NativeDisplayRecoveryCheckpoint::capture_kept_adoption(text, &binding, 25_000, &sample)
+            .unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(checkpoint.binding(), &binding);
+    assert!(
+        NativeDisplayRecoveryCheckpoint::stored_dispatch(checkpoint.canonical_bytes()).is_err()
+    );
+    assert!(
+        NativeKeptAdoptionCheckpoint::decode(
+            &checkpoint.canonical_bytes()[..checkpoint.canonical_bytes().len() - 1]
+        )
+        .is_err()
+    );
+    saved["heads"][0]["generation"] = json!("100");
+    sample.recovery_preimage = saved.to_string();
+    assert!(
+        NativeDisplayRecoveryCheckpoint::capture_kept_adoption(text, &binding, 25_000, &sample)
+            .is_err()
+    );
+}

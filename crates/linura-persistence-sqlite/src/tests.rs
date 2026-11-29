@@ -238,8 +238,9 @@ fn handoff_recovery_verified_commit_and_restart_resume_are_authenticated() {
     let (signer, mut store) = open_store(&db.path);
     assert_eq!(
         store.indeterminate_handoff_digest(&indeterminate),
-        Ok(handoff.authority_use_digest)
+        Ok(handoff.authority_use_digest.clone())
     );
+    assert_eq!(store.verified_handoff_digest(&indeterminate), Err(TransactionStoreError::StateConflict));
     assert_eq!(
         store.indeterminate_handoff_digest(&TransactionSnapshot {
             state_version: indeterminate.state_version + 1,
@@ -276,6 +277,11 @@ fn handoff_recovery_verified_commit_and_restart_resume_are_authenticated() {
     drop(store);
 
     let (signer, mut reopened) = open_store(&db.path);
+    let spent = (handoff.state_version, handoff.authority_use_digest);
+    assert_eq!(reopened.verified_handoff_digest(&verified), Ok(spent.clone()));
+    assert_eq!(reopened.verified_handoff_digest(&TransactionSnapshot {
+        current_generation: verified.current_generation + 1, ..verified.clone()
+    }), Err(TransactionStoreError::StateConflict));
     let material = reopened
         .verified_commit_material(&verified.transaction_id)
         .unwrap_or_else(|error| unreachable!("{error}"));
@@ -295,6 +301,8 @@ fn handoff_recovery_verified_commit_and_restart_resume_are_authenticated() {
         .commit(&commit)
         .unwrap_or_else(|error| unreachable!("{error}"));
     assert_eq!(committed.state, TransactionState::Committed);
+    assert_eq!(reopened.verified_handoff_digest(&committed), Ok(spent));
+    assert_eq!(reopened.verified_handoff_digest(&verified), Err(TransactionStoreError::StateConflict));
     reopened
         .integrity_check()
         .unwrap_or_else(|error| unreachable!("{error}"));

@@ -605,7 +605,7 @@ int main(int argc, char **argv)
         if (xml.name() == QLatin1String("annotation"))
             annotations++;
     }
-    assert(!xml.hasError() && methods == 46 && signals == 1 && annotations == 3);
+    assert(!xml.hasError() && methods == 49 && signals == 1 && annotations == 3);
     assert(introspection.contains(QStringLiteral("DispatchPreparedSuccessorDisplay")));
     for (const char *method :
          {"ArmDisplayApproval", "DisplayApprovalReady", "ConsumeDisplayApproval",
@@ -629,6 +629,9 @@ int main(int argc, char **argv)
     assert(introspection.contains(QStringLiteral("ObserveOrdinaryDisplayHandoff")));
     assert(introspection.contains(QStringLiteral("ObserveOrdinaryDisplayCurrent")));
     assert(introspection.contains(QStringLiteral("ObserveKeptDisplayProtection")));
+    assert(introspection.contains(QStringLiteral("ObserveKeptAdoptionPresentation")));
+    assert(introspection.contains(QStringLiteral("AdoptKeptDisplay")));
+    assert(introspection.contains(QStringLiteral("FinishKeptAdoption")));
     assert(introspection.contains(QStringLiteral("ObserveNativeDisplayCurrent")));
     assert(introspection.contains(QStringLiteral("RetainedVerifiedRelease")));
     assert(introspection.contains(QStringLiteral("(sssssssu)")) &&

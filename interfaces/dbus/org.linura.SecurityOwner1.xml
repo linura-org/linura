@@ -120,6 +120,9 @@
     <method name="ObserveKeptDisplayProtection">
       <arg name="facts" type="s" direction="out"/>
     </method>
+    <method name="ObserveKeptAdoptionPresentation">
+      <arg name="facts" type="s" direction="out"/>
+    </method>
     <!-- Read-only; independently supervised Control only. Fresh private KMS and
          immutable post-write hardware frame facts. Never release authority. -->
     <method name="ObserveOriginalDisplayPresentation">
@@ -167,6 +170,18 @@
       <arg name="sampled_boot_ms" type="t" direction="in"/>
       <arg name="native_baseline_guard" type="s" direction="in"/>
       <arg name="preparation" type="ay" direction="in"/>
+      <arg name="phase" type="u" direction="out"/>
+    </method>
+    <method name="AdoptKeptDisplay">
+      <!-- Prepared session executor only. Status carries no ownership claim. -->
+      <arg name="query" type="(sssst)" direction="in"/>
+      <arg name="sample_digest" type="s" direction="in"/>
+      <arg name="sampled_boot_ms" type="t" direction="in"/>
+      <arg name="grant" type="h" direction="in"/>
+      <arg name="phase" type="u" direction="out"/>
+    </method>
+    <method name="FinishKeptAdoption">
+      <arg name="query" type="(sssst)" direction="in"/>
       <arg name="phase" type="u" direction="out"/>
     </method>
     <!-- Distinct prepared Recovery purpose and one-use original Root endpoint.

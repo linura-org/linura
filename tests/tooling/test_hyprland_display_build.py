@@ -405,6 +405,10 @@ class HyprlandDisplayBuildTests(unittest.TestCase):
             ),
             2,
         )
+        self.assertEqual(
+            script.count("-DLINURA_DISPLAY_KEPT_ADOPTION_FIXTURE_DIR=/home/linura/s21"),
+            2,
+        )
         self.assertIn("ctest --test-dir mechanism-build --output-on-failure", script)
         self.assertIn("ctest --test-dir compositor-build --output-on-failure", script)
         self.assertIn("cmake --build compositor-build --parallel 1", script)
@@ -572,13 +576,18 @@ class HyprlandDisplayBuildTests(unittest.TestCase):
             self.assertEqual(read.call_count, 3)
             retain.assert_not_called()
 
-    def test_shared_original_baseline_is_packaged_without_repository_relative_paths(
+    def test_shared_display_fixtures_are_packaged_without_repository_relative_paths(
         self,
     ) -> None:
         fixture_root = build.ROOT / "crates/linura-core/src/display_recovery/fixtures"
         canonical = {
             name: (fixture_root / name).read_bytes()
-            for name in ("original-baseline.txt", "original-finalization.txt")
+            for name in (
+                "original-baseline.txt",
+                "original-finalization.txt",
+                "kept-adoption-root.txt",
+                "kept-adoption-compositor.txt",
+            )
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -611,13 +620,16 @@ class HyprlandDisplayBuildTests(unittest.TestCase):
                     )
                 )
 
-    def test_missing_substituted_or_oversized_original_fixture_refuses_packaging(
+    def test_missing_substituted_or_oversized_display_fixture_refuses_packaging(
         self,
     ) -> None:
-        for name, maximum in (
-            ("original-baseline.txt", 12 * 1024),
-            ("original-finalization.txt", 14 * 1024),
-        ):
+        limits = {
+            "original-baseline.txt": 12 * 1024,
+            "original-finalization.txt": 14 * 1024,
+            "kept-adoption-root.txt": 16 * 1024,
+            "kept-adoption-compositor.txt": 16 * 1024,
+        }
+        for name, maximum in limits.items():
             for failure in ("missing", "symlink", "empty", "oversized", "directory"):
                 with (
                     self.subTest(fixture=name, failure=failure),
@@ -631,12 +643,8 @@ class HyprlandDisplayBuildTests(unittest.TestCase):
                         root / "crates/linura-core/src/display_recovery/fixtures"
                     )
                     fixture_root.mkdir(parents=True)
-                    other = (
-                        "original-baseline.txt"
-                        if name == "original-finalization.txt"
-                        else "original-finalization.txt"
-                    )
-                    (fixture_root / other).write_bytes(b"bounded other fixture")
+                    for other in limits.keys() - {name}:
+                        (fixture_root / other).write_bytes(b"bounded other fixture")
                     fixture = fixture_root / name
                     if failure == "symlink":
                         fixture.symlink_to(native / "backend.cpp")
@@ -653,7 +661,7 @@ class HyprlandDisplayBuildTests(unittest.TestCase):
                         patch.object(build.source, "stage"),
                     ):
                         with self.assertRaisesRegex(
-                            ValueError, "canonical original display fixture"
+                            ValueError, f"canonical display fixture.*{name}"
                         ):
                             build.package_inputs(
                                 root / "verified-source.tar.gz", temporary

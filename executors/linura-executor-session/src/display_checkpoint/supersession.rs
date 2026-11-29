@@ -67,8 +67,18 @@ impl TerminalLineage {
                     .original_dispatch(),
             )?;
         }
+        // Kept adoption claims the same predecessor slot as ordinary and
+        // recovery succession. Include reservations when detecting sibling
+        // claims. This graph only rejects conflicting history and cannot
+        // release any predecessor or establish a current owner.
+        let mut kept = Vec::new();
+        for (parent, record) in &self.kept_adoption_reserved {
+            let child = record.binding().dispatch_digest.to_hex();
+            spent.insert(child.clone(), parent)?;
+            kept.push((child, record.topology().clone()));
+        }
         spent.validate()?;
-        let mut owners = Vec::new();
+        let mut owners = kept;
         for (dispatch, record) in &self.ordinary_releases {
             owners.push((
                 dispatch.clone(),

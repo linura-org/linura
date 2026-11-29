@@ -87,7 +87,10 @@ CompositorDisplayService::begin(const Correlation &correlation, const Layout &ba
                    ? Begin::Existing
                    : Begin::Rejected;
     }
-    if (!protection || fenced() || dispatches_.contains(correlation.dispatchDigest) ||
+    if (!protection || starting_ ||
+        (active_ && (active_->phase() != DisplayTransaction::Phase::Confirmed ||
+                     !protection->replacesTerminalKept(active_->correlation()))) ||
+        dispatches_.contains(correlation.dispatchDigest) ||
         reservations_.size() >= MaxReservations || correlation.transaction.size() > 256 ||
         correlation.effectDigest.size() > 64 || correlation.dispatchDigest.size() > 64 ||
         baseline.size() > DisplayTransaction::MaxHeads ||
@@ -116,6 +119,11 @@ CompositorDisplayService::begin(const Correlation &correlation, const Layout &ba
             active = false;
         }
     } startingFence{starting_};
+    // The exact already-final kept predecessor may have lost its Root while
+    // this compositor survived. Its immutable status remains queryable and
+    // the new protection retains the old source. A Confirmed destructor does
+    // not compensate or release that source.
+    active_.reset();
     active_ = DisplayTransaction::start(backend_, correlation, baseline, desired, capturedSnapshot,
                                         captured, std::move(protection));
     if (!active_) {
@@ -137,6 +145,14 @@ bool CompositorDisplayService::confirm(const Correlation &correlation)
 {
     const auto now = compositorClock();
     if (!active_ || !now || !active_->confirm(correlation, *now))
+        return false;
+    recordPhase();
+    return true;
+}
+bool CompositorDisplayService::confirmKeptAdoption(const Correlation &correlation)
+{
+    const auto now = compositorClock();
+    if (!active_ || !now || !active_->confirmKeptAdoption(correlation, *now))
         return false;
     recordPhase();
     return true;

@@ -22,6 +22,7 @@ struct NativeDisplayPromptScope final
     // Both original Control deadlines; never remapped at owner/native admission.
     quint64 deadlineUnixMs = 0, deadlineBootMs = 0;
     QString keptRoot = {};
+    QString keptMaterialDigest = {};
     [[nodiscard]] bool valid() const noexcept;
     bool operator==(const NativeDisplayPromptScope &) const = default;
 };

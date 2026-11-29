@@ -1161,6 +1161,25 @@ std::optional<QString> NativeRuntime::observeKeptDisplayProtection(const QDBusMe
     return encoded.size() <= 2048 ? std::optional{QString::fromUtf8(encoded)} : std::nullopt;
 }
 
+std::optional<QString> NativeRuntime::observeKeptAdoptionPresentation(const QDBusMessage &received)
+{
+    NativeDeadline deadline(std::chrono::milliseconds(2000),
+                            NativeDeadline::Stage::DisplayDispatch);
+    const auto peer = impl_->caller(received, NativePeerPurpose::ControlApproval);
+    const auto started = NativeDisplayClock::sample();
+    if (!peer || !started || !impl_->currentSession())
+        return std::nullopt;
+    const auto facts = impl_->backend->keptAdoptionPresentation();
+    if (!facts || !impl_->currentSession() ||
+        !impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, *peer))
+        return std::nullopt;
+    const auto end = NativeDisplayClock::sample();
+    if (!end || end->unixMs < started->unixMs || end->bootMs < started->bootMs ||
+        end->unixMs - started->unixMs >= 2000 || end->bootMs - started->bootMs >= 2000)
+        return std::nullopt;
+    return facts;
+}
+
 std::optional<NativeDisplaySample>
 NativeRuntime::observePreparedDisplay(const QDBusMessage &received)
 {
@@ -1394,6 +1413,56 @@ std::optional<quint32> NativeRuntime::restoreOriginalDisplay(
     // the one-use native request. The compositor authenticates Root itself.
     return impl_->backend->restoreOriginalDisplay(intent, correlation, sampledBootMs,
                                                   originalGrant);
+}
+
+std::optional<quint32>
+NativeRuntime::adoptKeptDisplay(const QDBusMessage &received,
+                                const NativeDisplayKeptAdoptionIntent &intent,
+                                const NativeDisplayCorrelation &correlation,
+                                const QString &sampleDigest, quint64 sampledBootMs, int grant)
+{
+    NativeDeadline deadline(std::chrono::milliseconds(2000),
+                            NativeDeadline::Stage::DisplayDispatch);
+    const auto executor = impl_->caller(received, NativePeerPurpose::PreparedSessionDispatch);
+    const auto clock = NativeDisplayClock::sample();
+    if (!executor || !clock || grant < 0 || intent.current().lock != identity() ||
+        impl_->approvalScope || impl_->transitionFence.active() || impl_->sleepFence.active() ||
+        impl_->unlockRequestLock || impl_->transitionRequest ||
+        !correlation.dispatchWindow(sampledBootMs, clock->bootMs, clock->unixMs))
+        return std::nullopt;
+    const auto root = impl_->peers->namedPeer(NativePeerPurpose::DisplayProtection);
+    if (!root || root->serviceInvocation != intent.protectionInvocation())
+        return std::nullopt;
+    const auto sample = displaySample(received, NativePeerPurpose::PreparedSessionDispatch);
+    if (!sample || sample->correlationDigest() != sampleDigest || !impl_->currentSession() ||
+        !impl_->peers->stillCurrent(NativePeerPurpose::PreparedSessionDispatch, *executor) ||
+        !impl_->peers->stillCurrent(NativePeerPurpose::DisplayProtection, *root))
+        return std::nullopt;
+    const auto finished = NativeDisplayClock::sample();
+    if (!finished ||
+        !correlation.dispatchWindow(sampledBootMs, finished->bootMs, finished->unixMs) ||
+        !impl_->display || !impl_->display->redeemKeptAdoption(intent.canonicalText(), correlation))
+        return std::nullopt;
+    return impl_->backend->adoptKeptDisplay(intent, correlation, sampledBootMs, grant);
+}
+
+std::optional<quint32>
+NativeRuntime::finishKeptAdoption(const QDBusMessage &received,
+                                  const NativeDisplayKeptAdoptionIntent &intent,
+                                  const NativeDisplayCorrelation &correlation)
+{
+    NativeDeadline deadline(std::chrono::milliseconds(2000),
+                            NativeDeadline::Stage::DisplayDispatch);
+    const auto peer = impl_->caller(received, NativePeerPurpose::ControlApproval);
+    const auto root = impl_->peers->namedPeer(NativePeerPurpose::DisplayProtection);
+    if (!peer || !root || root->serviceInvocation != intent.protectionInvocation() ||
+        intent.current().lock != identity() || impl_->approvalScope ||
+        impl_->transitionFence.active() || impl_->sleepFence.active() || impl_->unlockRequestLock ||
+        impl_->transitionRequest || !impl_->currentSession() ||
+        !impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, *peer) ||
+        !impl_->peers->stillCurrent(NativePeerPurpose::DisplayProtection, *root))
+        return std::nullopt;
+    return impl_->backend->finishKeptAdoption(intent, correlation);
 }
 
 std::optional<quint32> NativeRuntime::quiesceOriginalDisplayFinalization(

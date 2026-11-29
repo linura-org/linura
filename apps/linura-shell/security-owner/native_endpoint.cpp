@@ -2,6 +2,7 @@
 #include "native_display_restoration.h"
 #include "native_display_finalization.h"
 #include "native_display_ordinary_release.h"
+#include "native_display_kept_adoption.h"
 #include "native_runtime.h"
 #include "native_display_flow.h"
 
@@ -353,6 +354,17 @@ QString NativeEndpoint::ObserveKeptDisplayProtection()
     return {};
 }
 
+QString NativeEndpoint::ObserveKeptAdoptionPresentation()
+{
+    if (calledFromDBus()) {
+        if (const auto facts = runtime_.observeKeptAdoptionPresentation(message()))
+            return *facts;
+        sendErrorReply(QStringLiteral("org.linura.Private.NativeUnavailable"),
+                       QStringLiteral("Kept adoption presentation unavailable"));
+    }
+    return {};
+}
+
 QString NativeEndpoint::ObserveOriginalDisplayPresentation()
 {
     if (calledFromDBus()) {
@@ -505,6 +517,45 @@ quint32 NativeEndpoint::DispatchPreparedSuccessorDisplay(const NativeDisplayAtte
         sendErrorReply(QStringLiteral("org.linura.Private.NativeUnavailable"),
                        QStringLiteral("Native prepared display dispatch unavailable"));
     return 7; // Unknown, never a no-dispatch acknowledgement.
+}
+
+quint32 NativeEndpoint::AdoptKeptDisplay(const NativeDisplayAttemptQueryWire &query,
+                                         const QString &sampleDigest, quint64 sampledBootMs,
+                                         const QDBusUnixFileDescriptor &grant)
+{
+    if (calledFromDBus() && query.intent.size() <= NativeDisplayKeptAdoptionIntent::MaxBytes &&
+        query.transaction.size() <= 256 && query.effectDigest.size() == 64 &&
+        query.dispatchDigest.size() == 64 && sampleDigest.size() == 64 && grant.isValid()) {
+        const auto intent = NativeDisplayKeptAdoptionIntent::parse(query.intent);
+        const NativeDisplayCorrelation correlation{query.transaction, query.effectDigest,
+                                                   query.dispatchDigest, query.deadlineUnixMs};
+        const auto result =
+            intent ? runtime_.adoptKeptDisplay(message(), *intent, correlation, sampleDigest,
+                                               sampledBootMs, grant.fileDescriptor())
+                   : std::nullopt;
+        if (result)
+            return *result;
+    }
+    if (calledFromDBus())
+        sendErrorReply(QStringLiteral("org.linura.Private.NativeUnavailable"),
+                       QStringLiteral("Native kept display adoption unavailable"));
+    return 7;
+}
+
+quint32 NativeEndpoint::FinishKeptAdoption(const NativeDisplayAttemptQueryWire &query)
+{
+    if (!calledFromDBus())
+        return 7;
+    const NativeDisplayCorrelation correlation{query.transaction, query.effectDigest,
+                                               query.dispatchDigest, query.deadlineUnixMs};
+    const auto intent = NativeDisplayKeptAdoptionIntent::parse(query.intent);
+    if (intent && correlation.valid()) {
+        if (const auto phase = runtime_.finishKeptAdoption(message(), *intent, correlation))
+            return *phase;
+    }
+    sendErrorReply(QStringLiteral("org.linura.Private.NativeUnavailable"),
+                   QStringLiteral("Native kept adoption completion unavailable"));
+    return 7;
 }
 
 quint32 NativeEndpoint::RestoreOriginalDisplay(const NativeDisplayAttemptQueryWire &query,

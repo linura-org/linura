@@ -135,6 +135,16 @@ pub trait Authority1Handler: Send + 'static {
         false
     }
     #[cfg(feature = "s21-display-qualification")]
+    fn s21_qualification_begin_kept_adoption(
+        &mut self,
+        _context: Authority1SessionContext,
+        _request: linura_core::RequestId,
+        _operation: String,
+        _mapping: Vec<(u64, u64, u64, u64)>,
+    ) -> Result<String, String> {
+        Err("S21 qualification kept adoption is unavailable".into())
+    }
+    #[cfg(feature = "s21-display-qualification")]
     fn s21_qualification_step(
         &mut self,
         _context: Authority1SessionContext,

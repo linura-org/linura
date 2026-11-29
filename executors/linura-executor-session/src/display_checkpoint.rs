@@ -17,7 +17,7 @@ use linura_linux_session::{
     NativeDisplayPowerRetirementPreparation, NativeDisplayRecoveryCheckpoint,
     NativeDisplayReleasedCurrentRecord, NativeDisplayRestorationReservation,
     NativeDisplayRetirementPreparation, NativeDisplayRootRetirementPreparation,
-    NativeDisplaySuccessorPreparation,
+    NativeDisplaySuccessorPreparation, NativeKeptAdoptionCheckpoint,
 };
 use linura_provider_sdk::ComponentDigest;
 use rustix::fs::{self, FileType, FlockOperation, Mode, OFlags};
@@ -61,6 +61,9 @@ const ORDINARY_SUCCESSOR_PREPARED_MAGIC: &[u8] = b"LNOM:1\n";
 const ORDINARY_SUCCESSOR_SPENT_MAGIC: &[u8] = b"LNON:1\n";
 const SUCCESSOR_PREPARED_MAGIC: &[u8] = b"LNST:1\n";
 const SUCCESSOR_SPENT_MAGIC: &[u8] = b"LNSX:1\n";
+const KEPT_ADOPTION_RESERVED_MAGIC: &[u8] = b"LNKR:1\n";
+const KEPT_ADOPTION_SPENT_MAGIC: &[u8] = b"LNKS:1\n";
+const KEPT_ADOPTION_FINISHED_MAGIC: &[u8] = b"LNKF:1\n";
 const MAX_PAYLOAD: usize = 384 * 1024;
 const MAX_RECORDS: usize = 256;
 const HEADER: usize = MAGIC.len() + 32 + 8;
@@ -70,6 +73,9 @@ mod supersession;
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Kind {
     Original,
+    KeptAdoptionReserved,
+    KeptAdoptionSpent,
+    KeptAdoptionFinished,
     OrdinaryFinalPrepared,
     OrdinaryFinalSpent,
     OrdinaryReleased,
@@ -108,6 +114,9 @@ impl Kind {
     fn prefix(self) -> &'static str {
         match self {
             Self::Original => "attempt-",
+            Self::KeptAdoptionReserved => "kept-adoption-reserved-",
+            Self::KeptAdoptionSpent => "kept-adoption-spent-",
+            Self::KeptAdoptionFinished => "kept-adoption-finished-",
             Self::OrdinaryFinalPrepared => "ordinary-final-prepared-",
             Self::OrdinaryFinalSpent => "ordinary-final-spent-",
             Self::OrdinaryReleased => "ordinary-released-",
@@ -146,6 +155,9 @@ impl Kind {
     fn magic(self) -> &'static [u8] {
         match self {
             Self::Original => MAGIC,
+            Self::KeptAdoptionReserved => KEPT_ADOPTION_RESERVED_MAGIC,
+            Self::KeptAdoptionSpent => KEPT_ADOPTION_SPENT_MAGIC,
+            Self::KeptAdoptionFinished => KEPT_ADOPTION_FINISHED_MAGIC,
             Self::OrdinaryFinalPrepared => ORDINARY_FINAL_PREPARED_MAGIC,
             Self::OrdinaryFinalSpent => ORDINARY_FINAL_SPENT_MAGIC,
             Self::OrdinaryReleased => ORDINARY_RELEASED_MAGIC,
@@ -183,6 +195,11 @@ impl Kind {
     }
     fn dispatch(self, payload: &[u8]) -> Result<ComponentDigest, String> {
         match self {
+            Self::KeptAdoptionReserved | Self::KeptAdoptionSpent | Self::KeptAdoptionFinished => {
+                Ok(NativeKeptAdoptionCheckpoint::decode(payload)?
+                    .binding()
+                    .dispatch_digest)
+            }
             Self::OrdinarySuccessorPrepared | Self::OrdinarySuccessorSpent => {
                 Ok(NativeDisplayOrdinarySuccessorPreparation::decode(payload)?
                     .binding()
@@ -329,6 +346,9 @@ impl Kind {
 /// structure grants neither current native authority nor permission to retire.
 #[derive(Default)]
 struct TerminalLineage {
+    kept_adoption_reserved: BTreeMap<String, NativeKeptAdoptionCheckpoint>,
+    kept_adoption_spent: BTreeMap<String, NativeKeptAdoptionCheckpoint>,
+    kept_adoption_finished: BTreeMap<String, NativeKeptAdoptionCheckpoint>,
     ordinary_successor_prepared: BTreeMap<String, NativeDisplayOrdinarySuccessorPreparation>,
     ordinary_successor_spent: BTreeMap<String, NativeDisplayOrdinarySuccessorPreparation>,
     ordinary_final_prepared: BTreeMap<String, NativeDisplayOrdinaryFinalPreparation>,
@@ -368,6 +388,25 @@ struct TerminalLineage {
 impl TerminalLineage {
     fn observe(&mut self, kind: Kind, bytes: &[u8]) -> Result<(), String> {
         match kind {
+            Kind::KeptAdoptionReserved | Kind::KeptAdoptionSpent | Kind::KeptAdoptionFinished => {
+                let record = NativeKeptAdoptionCheckpoint::decode(bytes)?;
+                let key = record
+                    .material()?
+                    .release()
+                    .lineage()
+                    .original_dispatch
+                    .to_owned();
+                let records = match kind {
+                    Kind::KeptAdoptionReserved => &mut self.kept_adoption_reserved,
+                    Kind::KeptAdoptionSpent => &mut self.kept_adoption_spent,
+                    Kind::KeptAdoptionFinished => &mut self.kept_adoption_finished,
+                    _ => return Err(unavailable()),
+                };
+                if records.insert(key, record).is_some() {
+                    return Err(unavailable());
+                }
+                Ok(())
+            }
             Kind::OrdinarySuccessorPrepared | Kind::OrdinarySuccessorSpent => {
                 let record = NativeDisplayOrdinarySuccessorPreparation::decode(bytes)?;
                 let key = record
@@ -926,6 +965,43 @@ impl TerminalLineage {
             }
         }
         let mut targets = std::collections::BTreeSet::new();
+        for (scope, record) in &self.kept_adoption_reserved {
+            let parent = self.ordinary_released.get(scope).ok_or_else(unavailable)?;
+            let committed = parent.parent().parent();
+            let release = parent.parent().parent().parent().parent().parent().parent();
+            let material = record.material()?;
+            if material.release_text() != release.material()
+                || material.lineage().release_dispatch != release.binding().dispatch_digest.to_hex()
+                || material.lineage().release_binding != committed.control_binding().to_hex()
+                || material.lineage().release_generation != committed.control_generation()
+                || material.lineage().release_state_version != committed.control_version()
+                || self.ordinary_successor_prepared.contains_key(scope)
+                || self
+                    .originals
+                    .contains_key(&record.binding().dispatch_digest.to_hex())
+                || !targets.insert(record.binding().dispatch_digest.to_hex())
+            {
+                return Err(unavailable());
+            }
+        }
+        for (scope, record) in &self.kept_adoption_spent {
+            let reserved = self
+                .kept_adoption_reserved
+                .get(scope)
+                .ok_or_else(unavailable)?;
+            if reserved.canonical_bytes() != record.canonical_bytes() {
+                return Err(unavailable());
+            }
+        }
+        for (scope, record) in &self.kept_adoption_finished {
+            let spent = self
+                .kept_adoption_spent
+                .get(scope)
+                .ok_or_else(unavailable)?;
+            if spent.canonical_bytes() != record.canonical_bytes() {
+                return Err(unavailable());
+            }
+        }
         for (scope, record) in &self.ordinary_successor_prepared {
             let parent = self.ordinary_released.get(scope).ok_or_else(unavailable)?;
             if record.parent().canonical_bytes() != parent.canonical_bytes()
@@ -977,6 +1053,9 @@ impl TerminalLineage {
 fn named_kind(name: &[u8]) -> Result<(Kind, ComponentDigest), String> {
     for kind in [
         Kind::Original,
+        Kind::KeptAdoptionReserved,
+        Kind::KeptAdoptionSpent,
+        Kind::KeptAdoptionFinished,
         Kind::OrdinaryFinalPrepared,
         Kind::OrdinaryFinalSpent,
         Kind::OrdinaryReleased,
@@ -1893,6 +1972,70 @@ pub(super) fn reserve_restoration(
         &record.canonical_bytes(),
         Kind::Restoration,
     )
+}
+
+pub(super) fn retain_kept_adoption(
+    record: &NativeKeptAdoptionCheckpoint,
+    spent: bool,
+) -> Result<(), String> {
+    reserve_kind_at(
+        &open()?,
+        0,
+        &record.binding().dispatch_digest,
+        record.canonical_bytes(),
+        if spent {
+            Kind::KeptAdoptionSpent
+        } else {
+            Kind::KeptAdoptionReserved
+        },
+    )
+}
+
+pub(super) fn finish_kept_adoption(record: &NativeKeptAdoptionCheckpoint) -> Result<(), String> {
+    reserve_kind_at(
+        &open()?,
+        0,
+        &record.binding().dispatch_digest,
+        record.canonical_bytes(),
+        Kind::KeptAdoptionFinished,
+    )
+}
+
+pub(super) fn validate_kept_adoption(
+    record: &NativeKeptAdoptionCheckpoint,
+    spent: bool,
+) -> Result<(), String> {
+    check_kept_adoption(record, if spent { 2 } else { 1 })
+}
+
+pub(super) fn validate_finished_kept_adoption(
+    record: &NativeKeptAdoptionCheckpoint,
+) -> Result<(), String> {
+    check_kept_adoption(record, 3)
+}
+
+fn check_kept_adoption(record: &NativeKeptAdoptionCheckpoint, count: usize) -> Result<(), String> {
+    let fd = open()?;
+    directory(&fd, 0, false)?;
+    fs::flock(&fd, FlockOperation::NonBlockingLockShared).map_err(|_| unavailable())?;
+    let result = (|| {
+        let phases = [
+            Kind::KeptAdoptionReserved,
+            Kind::KeptAdoptionSpent,
+            Kind::KeptAdoptionFinished,
+        ];
+        for kind in phases.into_iter().take(count) {
+            let name = std::ffi::CString::new(kind.name(&record.binding().dispatch_digest))
+                .map_err(|_| unavailable())?;
+            let (_, _, bytes) = read_named_record(&fd, 0, &name)?;
+            if bytes != record.canonical_bytes() {
+                return Err(unavailable());
+            }
+        }
+        Ok(())
+    })();
+    fs::flock(&fd, FlockOperation::Unlock).map_err(|_| unavailable())?;
+    result
 }
 
 pub(super) fn reserve_finalization(

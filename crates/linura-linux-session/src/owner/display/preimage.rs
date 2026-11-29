@@ -270,6 +270,113 @@ pub struct NativeDisplayRecoveryCheckpoint {
     dispatch: ComponentDigest,
     kernel_outputs: Vec<[u32; 3]>,
 }
+
+const APPLY_PREIMAGE: &str = "linura.native-display.recovery-preimage.v1";
+const KEPT_ADOPTION_PREIMAGE: &str = "linura.native-display.kept-adoption-preimage.v1";
+
+/// Complete private replacement preimage. It cannot be decoded as an ordinary
+/// Apply checkpoint or be used as an original witness by another operation.
+pub struct NativeKeptAdoptionCheckpoint {
+    payload: Vec<u8>,
+    binding: ExecutionBinding,
+    material: String,
+    topology: DisplayTopologyId,
+    root: linura_core::DisplayProtectionInvocationId,
+    integration: ComponentDigest,
+    deadline_unix_ms: u64,
+    sampled_boot_ms: u64,
+    kernel_outputs: Vec<[u32; 3]>,
+}
+
+impl std::fmt::Debug for NativeKeptAdoptionCheckpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeKeptAdoptionCheckpoint")
+            .field("bytes", &self.payload.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl NativeKeptAdoptionCheckpoint {
+    pub fn decode(payload: &[u8]) -> Result<Self, String> {
+        let (fields, binding, saved) =
+            NativeDisplayRecoveryCheckpoint::decode_checkpoint(payload, KEPT_ADOPTION_PREIMAGE)?;
+        if saved.schema != 2 {
+            return Err(invalid());
+        }
+        let adoption =
+            linura_core::DisplayKeptAdoptionMaterial::decode(fields[8]).map_err(|_| invalid())?;
+        let current = adoption.mapping().current();
+        if saved.heads.len() != current.outputs().len()
+            || saved.heads.iter().any(|head| {
+                !current.outputs().iter().any(|output| {
+                    head.handle == output.handle().to_string()
+                        && head.generation == output.generation().to_string()
+                })
+            })
+        {
+            return Err(invalid());
+        }
+        let kernel_outputs = saved
+            .heads
+            .into_iter()
+            .map(|head| {
+                lineage(&head.base_rule)?;
+                Ok(head.kernel_drm)
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Self {
+            payload: payload.into(),
+            binding,
+            material: fields[8].into(),
+            topology: adoption.current().topology().clone(),
+            root: adoption.protection().clone(),
+            integration: ComponentDigest::parse_hex(&saved.integration).map_err(|_| invalid())?,
+            deadline_unix_ms: number(fields[9])?,
+            sampled_boot_ms: number(fields[15])?,
+            kernel_outputs,
+        })
+    }
+
+    pub fn material(&self) -> Result<linura_core::DisplayKeptAdoptionMaterial<'_>, String> {
+        linura_core::DisplayKeptAdoptionMaterial::decode(&self.material).map_err(|_| invalid())
+    }
+
+    pub fn canonical_bytes(&self) -> &[u8] {
+        &self.payload
+    }
+
+    pub const fn binding(&self) -> &ExecutionBinding {
+        &self.binding
+    }
+
+    pub const fn topology(&self) -> &DisplayTopologyId {
+        &self.topology
+    }
+
+    pub const fn root(&self) -> &linura_core::DisplayProtectionInvocationId {
+        &self.root
+    }
+
+    pub fn material_digest(&self) -> ComponentDigest {
+        ComponentDigest::from_bytes(Sha256::digest(self.material.as_bytes()).into())
+    }
+
+    pub const fn integration(&self) -> &ComponentDigest {
+        &self.integration
+    }
+
+    pub const fn deadline_unix_ms(&self) -> u64 {
+        self.deadline_unix_ms
+    }
+
+    pub const fn sampled_boot_ms(&self) -> u64 {
+        self.sampled_boot_ms
+    }
+
+    pub fn kernel_outputs(&self) -> &[[u32; 3]] {
+        &self.kernel_outputs
+    }
+}
 impl std::fmt::Debug for NativeDisplayRecoveryCheckpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NativeDisplayRecoveryCheckpoint")
@@ -543,7 +650,7 @@ impl NativeDisplayRecoveryCheckpoint {
             .map_err(|_| invalid())?;
             let (field, rest) = body.split_at_checked(length).ok_or_else(invalid)?;
             let field = std::str::from_utf8(field).map_err(|_| invalid())?;
-            if index == 0 && field != "linura.native-display.recovery-preimage.v1" {
+            if index == 0 && field != APPLY_PREIMAGE {
                 return Err(invalid());
             }
             if index == 7 {
@@ -564,7 +671,18 @@ impl NativeDisplayRecoveryCheckpoint {
     /// execution binding and native scope. This creates no current observation,
     /// prepared effect, replacement mapping or restoration permission.
     pub fn validate_stored(payload: &[u8], expected: &ComponentDigest) -> Result<(), String> {
-        if Self::stored_dispatch(payload)? != *expected {
+        let (_, binding, _) = Self::decode_checkpoint(payload, APPLY_PREIMAGE)?;
+        if binding.dispatch_digest != *expected {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn decode_checkpoint<'a>(
+        payload: &'a [u8],
+        domain: &str,
+    ) -> Result<(Vec<&'a str>, ExecutionBinding, Preimage), String> {
+        if payload.is_empty() || payload.len() > MAX_CHECKPOINT {
             return Err(invalid());
         }
         let mut remaining = payload;
@@ -578,6 +696,9 @@ impl NativeDisplayRecoveryCheckpoint {
             let (field, rest) = body.split_at_checked(length).ok_or_else(invalid)?;
             fields.push(std::str::from_utf8(field).map_err(|_| invalid())?);
             remaining = rest;
+        }
+        if !remaining.is_empty() || fields[0] != domain {
+            return Err(invalid());
         }
         let parse_digest = |field: &str| {
             if !digest(field) {
@@ -594,10 +715,25 @@ impl NativeDisplayRecoveryCheckpoint {
             effect_digest: parse_digest(fields[6])?,
             dispatch_digest: parse_digest(fields[7])?,
         };
-        let effect = linura_provider_sdk::display_layout_effect(fields[8])?;
-        binding.validate_for(&effect).map_err(|_| invalid())?;
-        let material =
-            linura_core::DisplayLayoutMaterial::decode(fields[8]).map_err(|_| invalid())?;
+        let adoption;
+        let material = if domain == KEPT_ADOPTION_PREIMAGE {
+            adoption = linura_core::DisplayKeptAdoptionMaterial::decode(fields[8])
+                .map_err(|_| invalid())?;
+            if adoption.current_source_guard() != fields[17] {
+                return Err(invalid());
+            }
+            binding
+                .validate_for(&linura_provider_sdk::display_kept_adoption_effect(
+                    fields[8],
+                )?)
+                .map_err(|_| invalid())?;
+            adoption.current().clone()
+        } else {
+            binding
+                .validate_for(&linura_provider_sdk::display_layout_effect(fields[8])?)
+                .map_err(|_| invalid())?;
+            linura_core::DisplayLayoutMaterial::decode(fields[8]).map_err(|_| invalid())?
+        };
         let boot = linura_core::BootId::new(fields[10]).map_err(|_| invalid())?;
         let owner =
             linura_core::SecurityOwnerInvocationId::new(fields[14]).map_err(|_| invalid())?;
@@ -648,7 +784,7 @@ impl NativeDisplayRecoveryCheckpoint {
                 historical_lineage(&head.base_rule)?;
             }
         }
-        Ok(())
+        Ok((fields, binding, saved))
     }
 
     /// Compare an authenticated original prepared transfer with the independent
@@ -731,9 +867,49 @@ impl NativeDisplayRecoveryCheckpoint {
         deadline: u64,
         sample: &PreparedSample,
     ) -> Result<Self, String> {
+        Ok(Self {
+            canonical: Self::encode_checkpoint(
+                APPLY_PREIMAGE,
+                material,
+                binding,
+                deadline,
+                sample,
+            )?,
+            dispatch: binding.dispatch_digest,
+            kernel_outputs: serde_json::from_str::<Preimage>(&sample.recovery_preimage)
+                .map_err(|_| invalid())?
+                .heads
+                .iter()
+                .map(|head| head.kernel_drm)
+                .collect(),
+        })
+    }
+
+    pub(super) fn capture_kept_adoption(
+        material: &str,
+        binding: &ExecutionBinding,
+        deadline: u64,
+        sample: &PreparedSample,
+    ) -> Result<NativeKeptAdoptionCheckpoint, String> {
+        NativeKeptAdoptionCheckpoint::decode(&Self::encode_checkpoint(
+            KEPT_ADOPTION_PREIMAGE,
+            material,
+            binding,
+            deadline,
+            sample,
+        )?)
+    }
+
+    fn encode_checkpoint(
+        domain: &str,
+        material: &str,
+        binding: &ExecutionBinding,
+        deadline: u64,
+        sample: &PreparedSample,
+    ) -> Result<Vec<u8>, String> {
         let mut canonical = Vec::new();
         for field in [
-            "linura.native-display.recovery-preimage.v1",
+            domain,
             binding.transaction_id.as_str(),
             &binding.generation.to_string(),
             &binding.state_version.to_string(),
@@ -763,16 +939,7 @@ impl NativeDisplayRecoveryCheckpoint {
         if canonical.len() > MAX_CHECKPOINT {
             return Err(invalid());
         }
-        Ok(Self {
-            canonical,
-            dispatch: binding.dispatch_digest,
-            kernel_outputs: serde_json::from_str::<Preimage>(&sample.recovery_preimage)
-                .map_err(|_| invalid())?
-                .heads
-                .iter()
-                .map(|head| head.kernel_drm)
-                .collect(),
-        })
+        Ok(canonical)
     }
 }
 

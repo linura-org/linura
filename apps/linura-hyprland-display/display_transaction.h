@@ -103,11 +103,28 @@ class MutationProtection
     enum class Write { Apply, Restore };
     virtual ~MutationProtection() = default;
     [[nodiscard]] virtual bool healthy() = 0;
+    [[nodiscard]] virtual bool keptAdoption() const noexcept
+    {
+        return false;
+    }
+    [[nodiscard]] virtual bool replacesTerminalKept(const Correlation &) const noexcept
+    {
+        return false;
+    }
+    [[nodiscard]] virtual bool freshBeforeApply()
+    {
+        return true;
+    }
     [[nodiscard]] virtual bool beginWrite(Write, const Snapshot &) = 0;
     virtual void endWrite(Write) noexcept = 0;
     // Geometry/acknowledgement alone cannot retire a per-output visual fence.
     [[nodiscard]] virtual bool presented(Write) = 0;
     [[nodiscard]] virtual bool consumeKeepDecision() = 0;
+    [[nodiscard]] virtual bool finishKeptAdoption()
+    {
+        return false;
+    }
+    virtual void keptAdoptionConfirmed() noexcept {}
     [[nodiscard]] virtual bool consumeRevertDecision() = 0;
     // Only a verified terminal state (or a rejection before effects) releases.
     virtual void release() noexcept = 0;
@@ -133,6 +150,7 @@ class DisplayTransaction final
     start(Backend &, const Correlation &, const Layout &baseline, const Layout &desired,
           const Snapshot &captured, ClockSample now, std::shared_ptr<MutationProtection>);
     [[nodiscard]] bool confirm(const Correlation &, ClockSample now);
+    [[nodiscard]] bool confirmKeptAdoption(const Correlation &, ClockSample now);
     [[nodiscard]] bool requestRestore(const Correlation &, ClockSample now);
     void restore();
     void tick(std::optional<ClockSample> now);
@@ -146,6 +164,7 @@ class DisplayTransaction final
                        ClockSample armed, std::uint64_t deadlineBootMs,
                        std::shared_ptr<MutationProtection>);
     [[nodiscard]] bool scopeMatches(const Snapshot &);
+    [[nodiscard]] bool confirmExact(const Correlation &, ClockSample now, bool adoption);
     [[nodiscard]] bool expired(ClockSample now) const;
     [[nodiscard]] bool matches(const Layout &, const Snapshot &) const;
     void verifyRestoration();

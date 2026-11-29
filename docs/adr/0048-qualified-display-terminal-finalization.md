@@ -1219,3 +1219,21 @@ current S17/logind/KMS/source qualification, actual replacement/loss, canonical
 managed plan/review, fresh protected approval, durable preparation/revalidation,
 new Root/native lifetime, independent completion and reference-aware bounded
 cleanup remain required. Public display mutations remain Unsupported.
+
+### Protected kept replacement completion
+
+The kept replacement owns a separate live Root grant. Control compares the exact
+signed spend with fresh Root, protected compositor, DRM, logind and coverage
+evidence before arming completion. The arm is bound to the current supervised
+Control sender and expires on both wall time and BOOTTIME. The original native
+owner must present the exact pending attempt with its actual frames before it can
+spend the arm. Root persists the terminal spend before replying. A missing reply
+cannot renew or replay the arm, and a stored terminal marker cannot recreate it.
+
+Signed durable verification and commitment require a fresh matching comparison
+of the finished Root witness and confirmed native protection. Recovery after
+Control restart authenticates the original dispatch from the signed audit chain
+and repeats the live comparison. The kept replacement retains both its current
+protection and predecessor references through commitment. Reference retirement
+and archival require their own authority and evidence. This source path still
+requires real Level A execution and review.

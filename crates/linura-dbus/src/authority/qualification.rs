@@ -21,6 +21,16 @@ pub enum S21QualificationStep {
     VerifyCurrent,
     RetireFinal,
     CompleteReleased,
+    VerifyPendingKeptAdoption,
+    CompleteKeptAdoption,
+}
+
+fn canonical_hex(text: &str) -> bool {
+    text.len() == 64
+        && text.bytes().any(|b| b != b'0')
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 impl S21QualificationStep {
@@ -34,6 +44,8 @@ impl S21QualificationStep {
             Self::VerifyCurrent => "verify-current",
             Self::RetireFinal => "retire-final",
             Self::CompleteReleased => "complete-released",
+            Self::VerifyPendingKeptAdoption => "verify-pending-kept-adoption",
+            Self::CompleteKeptAdoption => "complete-kept-adoption",
         }
     }
 
@@ -47,23 +59,20 @@ impl S21QualificationStep {
             "verify-current" => Self::VerifyCurrent,
             "retire-final" => Self::RetireFinal,
             "complete-released" => Self::CompleteReleased,
+            "verify-pending-kept-adoption" => Self::VerifyPendingKeptAdoption,
+            "complete-kept-adoption" => Self::CompleteKeptAdoption,
             _ => return Err("unknown S21 qualification step".into()),
         };
-        let prefix = if step == Self::BeginOrdinaryRelease {
-            linura_protocol::DISPLAY_LAYOUT_REQUEST_PREFIX
-        } else {
-            "request:v010:display-ordinary-release:"
+        let prefix = match step {
+            Self::BeginOrdinaryRelease => linura_protocol::DISPLAY_LAYOUT_REQUEST_PREFIX,
+            Self::VerifyPendingKeptAdoption | Self::CompleteKeptAdoption => {
+                "request:v010:display-kept-adoption:"
+            }
+            _ => "request:v010:display-ordinary-release:",
         };
-        let hex = |text: &str| {
-            text.len() == 64
-                && text.bytes().any(|b| b != b'0')
-                && text
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        };
-        if !request.strip_prefix(prefix).is_some_and(hex)
+        if !request.strip_prefix(prefix).is_some_and(canonical_hex)
             || if step == Self::BeginOrdinaryRelease {
-                !hex(operation)
+                !canonical_hex(operation)
             } else {
                 !operation.is_empty()
             }
@@ -80,6 +89,42 @@ struct Service {
 
 #[zbus::interface(name = "org.linura.S21Qualification1")]
 impl Service {
+    #[zbus(out_args("request_id"))]
+    async fn begin_kept_adoption(
+        &self,
+        release_request: &str,
+        operation_id: &str,
+        mapping: Vec<(u64, u64, u64, u64)>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<String> {
+        if !release_request
+            .strip_prefix("request:v010:display-ordinary-release:")
+            .is_some_and(canonical_hex)
+            || !canonical_hex(operation_id)
+            || mapping.is_empty()
+            || mapping.len() > 16
+        {
+            return Err(fdo_failed("invalid qualification kept-adoption scope"));
+        }
+        let request = linura_core::RequestId::new(release_request)
+            .map_err(|error| fdo_failed(error.to_string()))?;
+        let context = session_context(connection, &header).await?;
+        let handler = Arc::clone(&self.handler);
+        let operation = operation_id.to_owned();
+        blocking::unblock(move || {
+            let mut handler = handler
+                .try_lock()
+                .map_err(|_| fdo_failed("S21 qualification authority is busy or poisoned"))?;
+            if !handler.s21_qualification_ready() {
+                return Err(fdo_failed("S21 qualification environment is unavailable"));
+            }
+            handler
+                .s21_qualification_begin_kept_adoption(context, request, operation, mapping)
+                .map_err(fdo_failed)
+        })
+        .await
+    }
     #[zbus(out_args("request_id", "acknowledged_step"))]
     async fn step(
         &self,
@@ -180,11 +225,18 @@ mod tests {
             assert!(canonical.contains(&format!("name=\"{name}\" value=\"{value}\"")));
         }
         assert!(live.contains("interface name=\"org.linura.S21Qualification1\""));
-        assert_eq!(live.matches("<method ").count(), 1);
-        assert_eq!(live.matches("<arg ").count(), 5);
+        assert_eq!(live.matches("<method ").count(), 2);
+        assert_eq!(live.matches("<arg ").count(), 9);
         assert!(!live.contains("principal"));
         assert!(!live.contains("executor"));
-        for name in ["stage", "request_id", "operation_id", "acknowledged_step"] {
+        for name in [
+            "stage",
+            "request_id",
+            "operation_id",
+            "acknowledged_step",
+            "release_request",
+            "mapping",
+        ] {
             assert!(live.contains(&format!("name=\"{name}\"")));
             assert!(canonical.contains(&format!("name=\"{name}\"")));
         }
@@ -229,5 +281,14 @@ mod tests {
                 .is_err()
             );
         }
+        let stage = S21QualificationStep::VerifyPendingKeptAdoption;
+        let request = format!("request:v010:display-kept-adoption:{}", "1".repeat(64));
+        assert_eq!(
+            S21QualificationStep::decode(stage.as_str(), &request, ""),
+            Ok(stage)
+        );
+        assert!(S21QualificationStep::decode(stage.as_str(), &request, &"2".repeat(64)).is_err());
+        let ordinary = request.replace("display-kept-adoption", "display-ordinary-release");
+        assert!(S21QualificationStep::decode(stage.as_str(), &ordinary, "").is_err());
     }
 }

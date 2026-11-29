@@ -276,6 +276,7 @@ matrix() {
         for operation in (
             "apply-display-layout",
             "restore-original-display-layout",
+            "adopt-kept-display-layout",
             "quiesce-original-display-finalization",
         ):
             action_id = f"org.linura.executor.session.{operation}"
@@ -290,6 +291,7 @@ matrix() {
         for operation in (
             "apply-display-layout",
             "restore-original-display-layout",
+            "adopt-kept-display-layout",
             "quiesce-original-display-finalization",
         ):
             self.assertIn(

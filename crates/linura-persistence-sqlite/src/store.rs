@@ -1162,6 +1162,46 @@ impl TransactionStore for SqliteTransactionStore {
         Ok(digest)
     }
 
+    fn verified_handoff_digest(
+        &self,
+        expected: &TransactionSnapshot,
+    ) -> Result<(u64, ContentDigest), TransactionStoreError> {
+        let read = self.connection.unchecked_transaction().map_err(sqlite)?;
+        let (_, generation, snapshot, _) = crate::validation_base::load_current_with_audit(
+            &read,
+            &self.integrity_key,
+            &expected.transaction_id,
+        )?;
+        if snapshot != *expected || !matches!(snapshot.state, TransactionState::Verified | TransactionState::Committed) {
+            return Err(TransactionStoreError::StateConflict);
+        }
+        validate_audit_chain(
+            &read, &self.integrity_key, &snapshot.transaction_id, &generation, &snapshot, self.limits,
+        )?;
+        let events = crate::validation_base::load_all_audit_events(&read, &self.integrity_key, &snapshot.transaction_id)?;
+        let mut events = events.iter().rev();
+        if snapshot.state == TransactionState::Committed
+            && events.next().is_none_or(|event| event.event_kind != "committed")
+        {
+            return Err(TransactionStoreError::StateConflict);
+        }
+        let verify = events.next().ok_or(TransactionStoreError::StateConflict)?;
+        let spend = events.next().ok_or(TransactionStoreError::StateConflict)?;
+        if verify.event_kind != "recovery-verified" || spend.event_kind != "handoff-indeterminate"
+            || verify.generation != snapshot.current_generation || spend.generation != verify.generation
+            || spend.state_version.checked_add(1) != Some(verify.state_version)
+        {
+            return Err(TransactionStoreError::StateConflict);
+        }
+        let digest = ContentDigest::new(&spend.payload_digest)
+            .map_err(|error| TransactionStoreError::Corruption(error.to_string()))?;
+        if digest == ContentDigest::zero() {
+            return Err(TransactionStoreError::Corruption("verified handoff has no authority-use digest".into()));
+        }
+        read.commit().map_err(sqlite)?;
+        Ok((spend.state_version, digest))
+    }
+
     fn verified_commit_material(
         &self,
         transaction_id: &TransactionId,

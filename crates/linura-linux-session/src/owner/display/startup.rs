@@ -91,10 +91,14 @@ impl NativeDisplayStartupPeer {
         topology: &DisplayTopologyId,
         integration: &ComponentDigest,
     ) -> bool {
+        self.matches_topology(topology) && &self.integration == integration
+    }
+    /// Compare only the compositor and login of this already attested live
+    /// peer. The compositor independently owns the current topology generation.
+    pub fn matches_topology(&self, topology: &DisplayTopologyId) -> bool {
         self.epoch == *topology.session()
             && self.seat == topology.seat()
             && self.compositor == *topology.compositor()
-            && &self.integration == integration
     }
     /// Unknown poll results are live for exclusion purposes: uncertainty cannot
     /// authorize overlapping native invocations in one login. Independent

@@ -207,7 +207,8 @@ def build_script(jobs: int) -> str:
 cd /home/linura/s21
 cmake -S native -B mechanism-build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \\
     -DLINURA_DISPLAY_RECOVERY_FIXTURE=/home/linura/s21/original-baseline.txt \\
-    -DLINURA_DISPLAY_FINALIZATION_FIXTURE=/home/linura/s21/original-finalization.txt
+    -DLINURA_DISPLAY_FINALIZATION_FIXTURE=/home/linura/s21/original-finalization.txt \\
+    -DLINURA_DISPLAY_KEPT_ADOPTION_FIXTURE_DIR=/home/linura/s21
 cmake --build mechanism-build --parallel {jobs}
 ctest --test-dir mechanism-build --output-on-failure
 cmake -S upstream/hyprland-source -B compositor-build -G Ninja \\
@@ -215,6 +216,7 @@ cmake -S upstream/hyprland-source -B compositor-build -G Ninja \\
     -DCMAKE_SKIP_RPATH=ON \\
     -DLINURA_DISPLAY_RECOVERY_FIXTURE=/home/linura/s21/original-baseline.txt \\
     -DLINURA_DISPLAY_FINALIZATION_FIXTURE=/home/linura/s21/original-finalization.txt \\
+    -DLINURA_DISPLAY_KEPT_ADOPTION_FIXTURE_DIR=/home/linura/s21 \\
     -DLINURA_DISPLAY_INTEGRATION_DIR=/home/linura/s21/native \\
     -DFETCHCONTENT_FULLY_DISCONNECTED=ON -DFETCHCONTENT_UPDATES_DISCONNECTED=ON
 # Compile the integration against real private headers first for useful SDK
@@ -259,6 +261,8 @@ def package_inputs(archive: Path, temporary: Path) -> Path:
     fixtures = (
         (fixture_root / "original-baseline.txt", 12 * 1024),
         (fixture_root / "original-finalization.txt", 14 * 1024),
+        (fixture_root / "kept-adoption-root.txt", 16 * 1024),
+        (fixture_root / "kept-adoption-compositor.txt", 16 * 1024),
     )
     for fixture, maximum in fixtures:
         if (
@@ -267,7 +271,7 @@ def package_inputs(archive: Path, temporary: Path) -> Path:
             or not 0 < fixture.stat().st_size <= maximum
         ):
             raise ValueError(
-                "canonical original display fixture must be a bounded regular file"
+                f"canonical display fixture must be a bounded regular file: {fixture.name}"
             )
     packed = temporary / "build-input.tar"
     with tarfile.open(packed, "x") as output:

@@ -6,6 +6,32 @@
     <annotation name="org.linura.Stability" value="experimental"/>
     <!-- Private bounded original-witness and prepared handoff mechanisms.
          Control owns authority/orchestration; this process never writes outputs. -->
+    <method name="ReadKeptAdoptionSpend">
+      <!-- Exact supervised Control and the same live spent replacement witness. -->
+      <arg name="dispatch_digest" type="s" direction="in"/>
+      <arg name="reservation_digest" type="s" direction="out"/>
+      <arg name="finished" type="b" direction="out"/>
+    </method>
+    <method name="ArmKeptAdoptionCompletion">
+      <!-- Only supervised Control after independent live presentation verification. -->
+      <arg name="dispatch_digest" type="s" direction="in"/>
+      <arg name="reservation_digest" type="s" direction="in"/>
+      <arg name="expires_at_unix_ms" type="t" direction="in"/>
+      <arg name="expires_at_boot_ms" type="t" direction="in"/>
+      <arg name="armed" type="b" direction="out"/>
+    </method>
+    <method name="ReserveKeptAdoption">
+      <!-- Exact supervised executor and fresh replacement preimage only.
+           Root retains a separate, credential-bound one-use native grant. -->
+      <arg name="checkpoint" type="ay" direction="in"/>
+      <arg name="grant" type="h" direction="out"/>
+    </method>
+    <method name="ObserveKeptAdoptionLease">
+      <!-- Supervised Control only. Checks the live retained kernel endpoint of
+           the exact recovery startup invocation. No ownership or grant. -->
+      <arg name="topology" type="s" direction="in"/>
+      <arg name="live" type="b" direction="out"/>
+    </method>
     <method name="ReserveSuccessor">
       <!-- Supervised executor only, after fresh canonical managed preparation.
            The new protected checkpoint is retained before predecessor spend. -->

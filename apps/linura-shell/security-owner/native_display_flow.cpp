@@ -72,6 +72,11 @@ NativeDisplayFlow::create(NativeApprovalScope scope, NativeWaylandLock &backend,
                               authentication, std::move(control), std::move(revalidate)));
     flow->last_ = *clock;
     flow->prompt_.keptRoot = std::move(keptRoot);
+    if (!flow->prompt_.keptRoot.isEmpty())
+        flow->prompt_.keptMaterialDigest =
+            QString::fromLatin1(QCryptographicHash::hash(flow->scope_.display->material.toUtf8(),
+                                                         QCryptographicHash::Sha256)
+                                    .toHex());
     flow->deadlineBoot_ = flow->scope_.display->deadlineBootMs;
     flow->pageCount_ = pages->size();
     if (!flow->refreshPresentation() ||
@@ -428,6 +433,12 @@ bool NativeDisplayFlow::redeemOriginal(const NativeDisplayRestorationIntent &int
     return scope_.purpose == ApprovalPurpose::RestoreOriginalDisplay &&
            NativeDisplayRestorationIntent::parse(intent.encode()) &&
            redeemReceipt(intent.encode(), correlation);
+}
+bool NativeDisplayFlow::redeemKeptAdoption(const QString &material,
+                                           const NativeDisplayCorrelation &correlation)
+{
+    return scope_.purpose == ApprovalPurpose::AdoptKeptDisplay &&
+           NativeDisplayKeptAdoptionIntent::parse(material) && redeemReceipt(material, correlation);
 }
 bool NativeDisplayFlow::redeemReceipt(const QString &material,
                                       const NativeDisplayCorrelation &correlation)

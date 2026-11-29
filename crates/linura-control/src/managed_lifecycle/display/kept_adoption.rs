@@ -1,12 +1,18 @@
 //! Canonical authorization for a new kept-display ownership lifetime.
 use super::*;
+use crate::DisplayLayoutSafetyReview;
 use crate::display_kept_adoption_plan::KeptAdoptionPlanningContext;
 use linura_core::{
     CapabilityId, DisplayKeptAdoptionMapping, DisplayKeptAdoptionMaterial, SemanticReason,
 };
 use linura_observation::{DISPLAY_OUTPUTS_CAPABILITY, DISPLAY_PROVIDER, DISPLAY_RECOVERY_PROVIDER};
+use linura_planner::{
+    DesiredResource, DeterministicPlanner, PlanningFreshness, PlanningObservation,
+};
 use linura_protocol::ObservationRequest;
-use linura_transaction::{RetainedRequest, TransactionStoreError, digest_bytes};
+use linura_transaction::{
+    RetainedRequest, TransactionSnapshot, TransactionStoreError, digest_bytes,
+};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -83,6 +89,70 @@ pub trait KeptDisplayAdoptionPort: Debug + Send {
     ) -> Result<ExecutionOutcome, String>;
 }
 
+pub trait IndependentKeptAdoptionVerifier: Debug + Send {
+    fn observe_kept_adoption(
+        &mut self,
+        principal: &AuthenticatedPrincipal,
+        material: &DisplayKeptAdoptionMaterial<'_>,
+        dispatch_digest: &str,
+        after_unix_ms: u64,
+    ) -> Result<KeptAdoptionEvidence, String>;
+}
+
+/// Joined evidence from the supervised Root witness and actual protected DRM
+/// presentation, followed by the authoritative display and lock comparison.
+#[derive(Debug)]
+pub struct KeptAdoptionEvidence {
+    pub reservation: ComponentDigest,
+    pub native_proof: ComponentDigest,
+    pub finished: bool,
+    pub sampled_from_unix_ms: u64,
+    pub sampled_from_boot_ms: u64,
+    pub display: ObservationEnvelope,
+    pub session: ObservationEnvelope,
+    pub coverage: ObservationEnvelope,
+}
+
+/// This token is produced only while Control holds a freshly verified pending
+/// comparison for the original authenticated transaction. It is consumed by
+/// the fixed Root and native continuation, never a general execution permit.
+#[derive(Debug)]
+pub struct AuthorizedKeptAdoptionCompletion<'a> {
+    material: &'a str,
+    handoff: &'a KeptDisplayAdoptionHandoff,
+    reservation: ComponentDigest,
+    deadline_unix_ms: u64,
+    expires_at_unix_ms: u64,
+    expires_at_boot_ms: u64,
+}
+
+impl<'a> AuthorizedKeptAdoptionCompletion<'a> {
+    pub fn into_native_request(
+        self,
+    ) -> (
+        &'a str,
+        &'a KeptDisplayAdoptionHandoff,
+        ComponentDigest,
+        u64,
+        (u64, u64),
+    ) {
+        (
+            self.material,
+            self.handoff,
+            self.reservation,
+            self.deadline_unix_ms,
+            (self.expires_at_unix_ms, self.expires_at_boot_ms),
+        )
+    }
+}
+
+pub trait KeptAdoptionCompletionPort: Debug + Send {
+    fn finish_kept_adoption(
+        &mut self,
+        completion: AuthorizedKeptAdoptionCompletion<'_>,
+    ) -> Result<(), String>;
+}
+
 /// A durable spent handoff awaiting independent verification. Returned even
 /// after an ambiguous transport response. This carries no native success.
 #[derive(Debug, Eq, PartialEq)]
@@ -92,8 +162,158 @@ pub struct KeptDisplayAdoptionHandoff {
     pub dispatch_digest: String,
 }
 
+#[derive(PartialEq)]
+struct KeptAdoptionHistory {
+    handoff: KeptDisplayAdoptionHandoff,
+    text: String,
+    dispatched_at: u64,
+    deadline: u64,
+    request: PlanDesiredStateRequest,
+    snapshot: TransactionSnapshot,
+}
+
+impl KeptAdoptionEvidence {
+    fn envelope(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        history: &KeptAdoptionHistory,
+        material: &DisplayKeptAdoptionMaterial<'_>,
+        started_at: u64,
+        now: u64,
+    ) -> Result<ObservationEnvelope, ManagedLifecycleError> {
+        let current = material.current();
+        let zero = ComponentDigest::from_bytes([0; 32]);
+        if self.reservation == zero || self.native_proof == zero || self.sampled_from_boot_ms == 0 {
+            return Err(contract_error(
+                "kept adoption comparison omitted native evidence",
+            ));
+        }
+        let facts = linura_observation::DisplayObservationFacts::from_envelope(
+            &self.display,
+            current.topology(),
+            now,
+        )
+        .map_err(contract_error)?;
+        if facts
+            .recovery_metadata()
+            .is_none_or(|metadata| metadata.values().any(|output| !output.linura_owned()))
+        {
+            return Err(contract_error(
+                "kept adoption lacks complete native output ownership",
+            ));
+        }
+        let desired = current
+            .validate_native(facts.inventory(), facts.capabilities())
+            .map_err(contract_error)?;
+        DisplayLayoutSafetyReview::review_current_postcondition(
+            principal,
+            desired.desired(),
+            current.lock(),
+            &self.display,
+            &self.session,
+            &self.coverage,
+            history.dispatched_at,
+            now,
+        )
+        .map_err(contract_error)?;
+        let mut end = started_at
+            .checked_add(2000)
+            .ok_or_else(|| contract_error("kept adoption clock overflow"))?;
+        let mut attributes = BTreeMap::from([
+            (
+                "control.kept_adoption.dispatch".into(),
+                ObservedValue::Text(history.handoff.dispatch_digest.clone()),
+            ),
+            (
+                "control.kept_adoption.root".into(),
+                ObservedValue::Text(material.protection().as_str().into()),
+            ),
+            (
+                "control.kept_adoption.reservation".into(),
+                ObservedValue::Text(self.reservation.to_hex()),
+            ),
+            (
+                "control.kept_adoption.native_proof".into(),
+                ObservedValue::Text(self.native_proof.to_hex()),
+            ),
+            (
+                "control.kept_adoption.finished".into(),
+                ObservedValue::Bool(self.finished),
+            ),
+            (
+                "control.kept_adoption.started_boot_ms".into(),
+                ObservedValue::U64(self.sampled_from_boot_ms),
+            ),
+        ]);
+        for (name, source) in [
+            ("display", &self.display),
+            ("session", &self.session),
+            ("coverage", &self.coverage),
+        ] {
+            let deadline = source
+                .observed_at_unix_ms
+                .checked_add(source.valid_for_ms)
+                .ok_or_else(|| contract_error("kept adoption source clock overflow"))?;
+            end = end.min(deadline);
+            attributes.insert(
+                format!("control.kept_adoption.{name}_digest"),
+                ObservedValue::Text(
+                    crate::durable_authority::digest_observation(source)?
+                        .as_str()
+                        .into(),
+                ),
+            );
+        }
+        if !self.finished {
+            end = end.min(history.deadline);
+        }
+        let valid_for_ms = end
+            .checked_sub(started_at)
+            .and_then(|window| window.checked_sub(1))
+            .ok_or_else(|| contract_error("kept adoption verification window expired"))?;
+        let observation = ObservationEnvelope {
+            provider: history.request.provider.clone(),
+            resource: history.request.resource.clone(),
+            capability: history.request.observation_capability.clone(),
+            authority: ObservationAuthority::NativeApi,
+            observed_at_unix_ms: started_at,
+            valid_for_ms,
+            sequence: self.display.sequence,
+            attributes,
+        };
+        observation.require_current(now).map_err(contract_error)?;
+        Ok(observation)
+    }
+}
+
+fn kept_adoption_postcondition_plan(
+    actor: Actor,
+    request: &PlanDesiredStateRequest,
+    observation: &ObservationEnvelope,
+) -> Result<linura_planner::ReconciliationPlan, ManagedLifecycleError> {
+    let desired = DesiredResource {
+        provider: request.provider.clone(),
+        resource: request.resource.clone(),
+        observation_capability: request.observation_capability.clone(),
+        state: request.desired_state.clone(),
+        reason: request.reason.clone(),
+    };
+    let current = PlanningObservation {
+        provider: observation.provider.clone(),
+        resource: observation.resource.clone(),
+        observation_capability: observation.capability.clone(),
+        authority: observation.authority.as_str().into(),
+        evidence_id: observation.evidence_id(),
+        freshness: PlanningFreshness::Current,
+        attributes: request.desired_state.clone(),
+    };
+    DeterministicPlanner
+        .plan_resource(request.request_id.clone(), actor, desired, &current)
+        .map_err(contract_error)
+}
+
 impl<S: TransactionStore> ManagedLifecycleControl<S> {
-    /// Read the exact indeterminate handoff after restart or a lost response.
+    /// Read the exact authenticated handoff after restart or a lost response.
     /// This uses only authenticated history and cannot rearm dispatch, renew an
     /// approval or establish the current native result.
     pub fn inspect_kept_display_adoption_handoff(
@@ -101,6 +321,149 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         principal: &AuthenticatedPrincipal,
         request_id: &RequestId,
     ) -> Result<KeptDisplayAdoptionHandoff, ManagedLifecycleError> {
+        self.retained_kept_display_adoption_handoff(principal, request_id)
+            .map(|history| history.handoff)
+    }
+
+    /// Observe the exact pending dispatch. This comparison cannot authorize
+    /// Keep, admit ordinary presentation, or change reference ownership.
+    pub fn verify_pending_kept_display_adoption(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        request_id: &RequestId,
+        verifier: &mut dyn IndependentKeptAdoptionVerifier,
+    ) -> Result<KeptDisplayAdoptionHandoff, ManagedLifecycleError> {
+        let history = self.retained_kept_display_adoption_handoff(principal, request_id)?;
+        let (evidence, _) = self.observe_kept_adoption(principal, &history, verifier)?;
+        if history.snapshot.state != TransactionState::Indeterminate
+            || evidence.finished
+            || now_ms()? >= history.deadline
+        {
+            return Err(contract_error("kept adoption pending window expired"));
+        }
+        Ok(history.handoff)
+    }
+
+    fn observe_kept_adoption(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        history: &KeptAdoptionHistory,
+        verifier: &mut dyn IndependentKeptAdoptionVerifier,
+    ) -> Result<(KeptAdoptionEvidence, ObservationEnvelope), ManagedLifecycleError> {
+        let started = std::time::Instant::now();
+        let start_wall = now_ms()?;
+        let material =
+            DisplayKeptAdoptionMaterial::decode(&history.text).map_err(contract_error)?;
+        let evidence = verifier
+            .observe_kept_adoption(
+                principal,
+                &material,
+                &history.handoff.dispatch_digest,
+                history.dispatched_at,
+            )
+            .map_err(contract_error)?;
+        let current =
+            self.retained_kept_display_adoption_handoff(principal, &history.handoff.request_id)?;
+        let now = now_ms()?;
+        if current != *history
+            || !((start_wall..=now).contains(&evidence.sampled_from_unix_ms))
+            || started.elapsed() >= Duration::from_secs(2)
+        {
+            return Err(contract_error(
+                "kept adoption history or observation window changed",
+            ));
+        }
+        let observation = evidence.envelope(principal, history, &material, start_wall, now)?;
+        Ok((evidence, observation))
+    }
+
+    /// Finish only the exact live adoption. Missing or mismatched postconditions
+    /// leave the transaction indeterminate. Subsequent calls can reconcile a
+    /// lost reply from the same live witnesses without repeating the effect.
+    pub fn complete_kept_display_adoption(
+        &mut self,
+        principal: &AuthenticatedPrincipal,
+        actor: Actor,
+        request_id: &RequestId,
+        port: &mut dyn KeptAdoptionCompletionPort,
+        verifier: &mut dyn IndependentKeptAdoptionVerifier,
+    ) -> Result<KeptDisplayAdoptionHandoff, ManagedLifecycleError> {
+        if actor.kind != ActorKind::Human || !actor.interactive {
+            return Err(ManagedLifecycleError::ApprovalBoundary(
+                "kept adoption completion requires the authenticated interactive human".into(),
+            ));
+        }
+        let mut history = self.retained_kept_display_adoption_handoff(principal, request_id)?;
+        let (evidence, mut observation) =
+            self.observe_kept_adoption(principal, &history, verifier)?;
+        if !evidence.finished {
+            let expires_at_unix_ms = observation
+                .observed_at_unix_ms
+                .checked_add(observation.valid_for_ms)
+                .ok_or_else(|| contract_error("kept adoption freshness overflow"))?
+                .min(history.deadline);
+            if history.snapshot.state != TransactionState::Indeterminate
+                || now_ms()? >= expires_at_unix_ms
+            {
+                return Err(contract_error("kept adoption completion window expired"));
+            }
+            let outcome = port.finish_kept_adoption(AuthorizedKeptAdoptionCompletion {
+                material: &history.text,
+                handoff: &history.handoff,
+                reservation: evidence.reservation,
+                deadline_unix_ms: history.deadline,
+                expires_at_unix_ms,
+                expires_at_boot_ms: evidence
+                    .sampled_from_boot_ms
+                    .checked_add(2000)
+                    .ok_or_else(|| contract_error("kept adoption BOOTTIME overflow"))?,
+            });
+            let (terminal, fresh) = self.observe_kept_adoption(principal, &history, verifier)?;
+            if !terminal.finished || terminal.reservation != evidence.reservation {
+                outcome.map_err(contract_error)?;
+                return Err(contract_error(
+                    "native kept adoption completion is not verified",
+                ));
+            }
+            observation = fresh;
+        }
+        if history.snapshot.state == TransactionState::Committed {
+            return Ok(history.handoff);
+        }
+        let verified = if history.snapshot.state == TransactionState::Indeterminate {
+            let plan = kept_adoption_postcondition_plan(actor, &history.request, &observation)?;
+            let verified = self.authority.verify_display_current_plan_without_replay(
+                principal,
+                &history.request,
+                &history.snapshot,
+                plan,
+                observation,
+            )?;
+            history = self.retained_kept_display_adoption_handoff(principal, request_id)?;
+            let (current, fresh) = self.observe_kept_adoption(principal, &history, verifier)?;
+            if !current.finished || current.reservation != evidence.reservation {
+                return Err(contract_error(
+                    "verified kept adoption has lost its live protection",
+                ));
+            }
+            observation = fresh;
+            verified
+        } else {
+            self.authority
+                .resume_verified(principal, &history.handoff.transaction_id)?
+        };
+        observation
+            .require_current(now_ms()?)
+            .map_err(contract_error)?;
+        self.authority.commit_verified(principal, verified)?;
+        Ok(history.handoff)
+    }
+
+    fn retained_kept_display_adoption_handoff(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        request_id: &RequestId,
+    ) -> Result<KeptAdoptionHistory, ManagedLifecycleError> {
         let pid = PrincipalId::new(principal.as_str()).map_err(contract_error)?;
         let checked = self.checked_display_history()?;
         let row = checked
@@ -123,9 +486,6 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         let snapshot = self
             .authority
             .matching_request_snapshot(principal, &request)?;
-        if snapshot.state != TransactionState::Indeterminate {
-            return Err(contract_error("kept adoption handoff is not indeterminate"));
-        }
         let key = material_key(row.digest())?;
         let full = checked.journal.load(&pid, &key).map_err(contract_error)?;
         if full.principal() != &pid || full.request_id() != &key {
@@ -165,11 +525,20 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         let spent = Record::load(checked.journal, &pid, row.digest(), Phase::Dispatched)?
             .ok_or_else(|| contract_error("kept adoption dispatch publication absent"))?;
         spent.validate_after(Some(&reserved))?;
-        let authority_use = self.authority.indeterminate_handoff_digest(&snapshot)?;
+        let (handoff_version, authority_use) = match snapshot.state {
+            TransactionState::Indeterminate => (
+                snapshot.state_version,
+                self.authority.indeterminate_handoff_digest(&snapshot)?,
+            ),
+            TransactionState::Verified | TransactionState::Committed => {
+                self.authority.verified_handoff_digest(&snapshot)?
+            }
+            _ => return Err(contract_error("kept adoption has no signed spent handoff")),
+        };
         let binding = ExecutionBinding::new(
             snapshot.transaction_id.as_str(),
             snapshot.current_generation,
-            snapshot.state_version,
+            handoff_version,
             ComponentDigest::parse_hex(snapshot.binding_digest.hex()).map_err(contract_error)?,
             ComponentDigest::parse_hex(authority_use.hex()).map_err(contract_error)?,
             &effect,
@@ -183,10 +552,17 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 "kept adoption dispatch differs from the authenticated handoff",
             ));
         }
-        Ok(KeptDisplayAdoptionHandoff {
-            request_id: request_id.clone(),
-            transaction_id: spent.transaction_id,
-            dispatch_digest,
+        Ok(KeptAdoptionHistory {
+            handoff: KeptDisplayAdoptionHandoff {
+                request_id: request_id.clone(),
+                transaction_id: spent.transaction_id,
+                dispatch_digest,
+            },
+            text: text.to_owned(),
+            dispatched_at: spent.recorded_at_unix_ms,
+            deadline: spent.deadline_unix_ms,
+            request,
+            snapshot,
         })
     }
 

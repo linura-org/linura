@@ -31,7 +31,8 @@
     <request name="begin_kept_adoption">
       <description summary="review kept intent on current replacement protection">
         The supervised protected owner requests a distinct review tied to the
-        current Root invocation and the exact native security epoch. The
+        complete reviewed material digest, current Root invocation and exact
+        native security epoch. The
         compositor checks the corresponding live protective lease. Basis 0
         selects the retained startup recovery connection. Basis 1 selects
         the current replacement Root recovery connection. Neither can admit
@@ -40,6 +41,7 @@
       </description>
       <arg name="interaction" type="new_id" interface="linura_protected_display_interaction_v1"/>
       <arg name="scope_digest" type="string"/>
+      <arg name="material_digest" type="string"/>
       <arg name="root_invocation" type="string"/>
       <arg name="basis" type="uint"/>
       <arg name="security_epoch_hi" type="uint"/>

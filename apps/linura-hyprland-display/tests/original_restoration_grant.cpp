@@ -1,4 +1,5 @@
 #include "original_restoration_grant.h"
+#include "kept_adoption_grant.h"
 #include "original_finalization_intent.h"
 #include "original_finalization_grant.h"
 #include "original_native_release_grant.h"
@@ -16,6 +17,7 @@
 #include <cassert>
 #include <fstream>
 #include <iterator>
+#include <thread>
 
 using namespace Linura::HyprlandDisplay;
 namespace ReleaseCodec = OriginalNativeReleaseGrantCodec;
@@ -1029,10 +1031,109 @@ void guardComparisonVector()
     assert(!OriginalGrantCodec::freshSample(10, 9));
     assert(!OriginalGrantCodec::freshSample(0, 1));
 }
+void replacementGrantRequiresActualPeerAndOneSpend()
+{
+    const auto now = compositorClock();
+    assert(now.has_value());
+    const Correlation bound{"transaction:kept-adoption", std::string(64, 'a'), std::string(64, 'b'),
+                            now->unixMs + 2000};
+    const std::string materialDigest(64, 'c');
+    const auto append = [](std::string &bytes, std::uint64_t value) {
+        for (unsigned shift = 64; shift != 0; shift -= 8)
+            bytes += static_cast<char>((value >> (shift - 8)) & 255U);
+    };
+    const auto frame = [&](std::string_view dispatch) {
+        std::string result("LNKG:1\n\0", 8);
+        result += std::string(32, 'k');
+        result += dispatch;
+        result += bound.effectDigest;
+        result += materialDigest;
+        append(result, bound.deadlineUnixMs);
+        append(result, now->bootMs);
+        result += "LNKG-END:1\n";
+        return result;
+    };
+    const auto pair = [] {
+        int fds[2];
+        assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) == 0);
+        return std::pair{OwnedNativeFd{fds[0]}, OwnedNativeFd{fds[1]}};
+    };
+    const auto sendFrame = [](int fd, std::string_view bytes) {
+        assert(send(fd, bytes.data(), bytes.size(), MSG_NOSIGNAL) ==
+               static_cast<ssize_t>(bytes.size()));
+    };
+    const auto peer = [](int fd) {
+        ucred actual{};
+        socklen_t size = sizeof(actual);
+        return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &actual, &size) == 0 &&
+               size == sizeof(actual) && actual.pid == getpid() && actual.uid == getuid();
+    };
+    {
+        auto [root, native] = pair();
+        sendFrame(root.get(), frame(bound.dispatchDigest));
+        assert(!KeptAdoptionGrant::receive(std::move(native), bound, now->bootMs, materialDigest,
+                                           [](int) { return false; }));
+    }
+    {
+        auto [root, native] = pair();
+        sendFrame(root.get(), frame(std::string(64, 'c')));
+        assert(!KeptAdoptionGrant::receive(std::move(native), bound, now->bootMs, materialDigest,
+                                           peer));
+    }
+    {
+        auto [root, native] = pair();
+        sendFrame(root.get(), frame(bound.dispatchDigest));
+        assert(!KeptAdoptionGrant::receive(std::move(native), bound, now->bootMs,
+                                           std::string(64, 'd'), peer));
+    }
+    {
+        auto [root, native] = pair();
+        sendFrame(root.get(), frame(bound.dispatchDigest));
+        auto grant =
+            KeptAdoptionGrant::receive(std::move(native), bound, now->bootMs, materialDigest, peer);
+        assert(grant);
+        auto worker = std::jthread([&] {
+            for (const auto &[purpose, size] :
+                 {std::pair{std::string_view{"LNKW:1\n\0", 8}, 48U},
+                  std::pair{std::string_view{"LNRV:1\n\0", 8}, 16U},
+                  std::pair{std::string_view{"LNKT:1\n\0", 8}, 16U},
+                  std::pair{std::string_view{"LNRV:1\n\0", 8}, 16U}}) {
+                std::string request(size, '\0');
+                assert(recv(root.get(), request.data(), request.size(), MSG_WAITALL) ==
+                       static_cast<ssize_t>(request.size()));
+                assert(request.starts_with(purpose));
+                sendFrame(root.get(), request);
+            }
+        });
+        assert(grant->spend());
+        assert(grant->verify());
+        assert(!grant->finished());
+        assert(grant->finish() && grant->finished());
+        assert(!grant->finish());
+        assert(grant->verify() && grant->live());
+        assert(!grant->spend());
+        assert(!grant->live());
+    }
+}
 } // namespace
 int main(int argc, char **argv)
 {
-    assert(argc == 3);
+    replacementGrantRequiresActualPeerAndOneSpend();
+    assert(argc == 5);
+    for (int index = 3; index < argc; ++index) {
+        std::ifstream adoptionInput(argv[index]);
+        assert(adoptionInput.good());
+        std::string adoption{std::istreambuf_iterator<char>(adoptionInput),
+                             std::istreambuf_iterator<char>()};
+        assert(adoption.ends_with('\n'));
+        adoption.pop_back();
+        const auto decoded = KeptAdoptionIntentView::decode(adoption);
+        assert(decoded && decoded->current.baseline.size() == 3 &&
+               decoded->current.desired.size() == 3);
+        assert(!KeptAdoptionIntentView::decode(
+            std::string_view(adoption).substr(0, adoption.size() - 1)));
+        assert(!KeptAdoptionIntentView::decode(adoption + ";"));
+    }
     std::ifstream input(argv[1]);
     assert(input.good());
     std::string material{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};

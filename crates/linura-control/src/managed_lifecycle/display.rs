@@ -5,8 +5,10 @@ use super::*;
 mod kept_adoption;
 use crate::display_recovery_journal::{Phase, Record};
 pub use kept_adoption::{
-    AuthorizedKeptDisplayAdoption, KeptDisplayAdoptionAuthorizer, KeptDisplayAdoptionHandoff,
-    KeptDisplayAdoptionPort, KeptDisplayAdoptionRequest, KeptDisplayAdoptionReview,
+    AuthorizedKeptAdoptionCompletion, AuthorizedKeptDisplayAdoption,
+    IndependentKeptAdoptionVerifier, KeptAdoptionCompletionPort, KeptAdoptionEvidence,
+    KeptDisplayAdoptionAuthorizer, KeptDisplayAdoptionHandoff, KeptDisplayAdoptionPort,
+    KeptDisplayAdoptionRequest, KeptDisplayAdoptionReview,
 };
 use linura_core::DisplayLayoutMaterial;
 use linura_observation::{ObservationAuthority, ObservationEnvelope, ObservedValue};

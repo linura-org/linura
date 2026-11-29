@@ -73,11 +73,12 @@ pub use display_kernel::{NativeDisplayKernelSubscription, NativeDisplayKernelWit
 pub use display_observer::NativeDisplayObserver;
 pub use observer::{NativeLockObserver, NativePowerPermissionObserver};
 pub use owner::{
-    NativeApprovalPurpose, NativeApprovalRequest, NativeAuthenticationSubject,
-    NativeDisplayApprovalPurpose, NativeDisplayApprovalRequest, NativeDisplayContinuation,
-    NativeDisplayDecisionRequest, NativeDisplayPowerFence, NativeDisplayRecoveryCheckpoint,
-    NativeDisplayRetiredPowerFence, NativeDisplaySafetyRequest, NativeDisplayStartupPeer,
-    NativeDisplayStartupRequest, NativeOwnerIdentity,
+    KeptAdoptionPresentation, NativeApprovalPurpose, NativeApprovalRequest,
+    NativeAuthenticationSubject, NativeDisplayApprovalPurpose, NativeDisplayApprovalRequest,
+    NativeDisplayContinuation, NativeDisplayDecisionRequest, NativeDisplayPowerFence,
+    NativeDisplayRecoveryCheckpoint, NativeDisplayRetiredPowerFence, NativeDisplaySafetyRequest,
+    NativeDisplayStartupPeer, NativeDisplayStartupRequest, NativeKeptAdoptionCheckpoint,
+    NativeOwnerIdentity,
 };
 pub use service::protect_before_native_sleep;
 pub use sleep_gate::NativeSleepEntry;

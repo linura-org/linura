@@ -2,6 +2,7 @@
 #include "native_display_restoration.h"
 #include "native_display_finalization.h"
 #include "native_display_ordinary_release.h"
+#include "native_display_kept_adoption.h"
 #include "sealed_native_material.h"
 #include "original_power_retirement.h"
 #include "original_current_commit.h"
@@ -987,6 +988,13 @@ bool NativeWaylandLock::showProtectedDisplay(const NativeDisplayPromptScope &sco
             current->securityEpoch == 0 ||
             current->securityEpoch == std::numeric_limits<quint64>::max())
             return false;
+        if (impl_->protectedInteraction) {
+            if (current->startupPhase != 3 || !impl_->finalRetirementAttempted)
+                return false;
+            // The compositor keeps the old retired source and independently
+            // joins its exact kept release with the new grant before a write.
+            impl_->cancelProtected();
+        }
         expected = &intent.baseline;
     } else if (scope.purpose == NativeDisplayPromptScope::Purpose::Recovery) {
         if (current->startupPhase != 2 || !current->fenced)
@@ -1054,7 +1062,8 @@ bool NativeWaylandLock::showProtectedDisplay(const NativeDisplayPromptScope &sco
     const auto bootLo = static_cast<quint32>(scope.deadlineBootMs);
     if (scope.purpose == NativeDisplayPromptScope::Purpose::KeptAdoption) {
         impl_->protectedInteraction = linura_protected_display_manager_v1_begin_kept_adoption(
-            impl_->protectedManager, digest.constData(), scope.keptRoot.toLatin1().constData(),
+            impl_->protectedManager, digest.constData(),
+            scope.keptMaterialDigest.toLatin1().constData(), scope.keptRoot.toLatin1().constData(),
             current->startupPhase == 3 ? 1U : 0U,
             static_cast<quint32>(current->securityEpoch >> 32U),
             static_cast<quint32>(current->securityEpoch), wallHi, wallLo, bootHi, bootLo);
@@ -2099,6 +2108,54 @@ std::optional<quint32> NativeWaylandLock::dispatchPreparedSuccessorDisplay(
     return impl_->displayConnection->applySuccessor(correlation, intent.baseline, intent.desired,
                                                     descriptor->get(), impl_->protectedInteraction);
 }
+std::optional<quint32>
+NativeWaylandLock::adoptKeptDisplay(const NativeDisplayKeptAdoptionIntent &intent,
+                                    const NativeDisplayCorrelation &correlation,
+                                    quint64 sampledBootMs, int grant)
+{
+    if (grant < 0 || thread() != QThread::currentThread() || !impl_->initialized ||
+        impl_->painting || impl_->pumping || !correlation.valid() ||
+        requestedSecure() != secureCoverage() || !impl_->displayConnection ||
+        !impl_->protectedInteraction || !impl_->protectedScope ||
+        impl_->protectedScope->purpose != NativeDisplayPromptScope::Purpose::KeptAdoption ||
+        impl_->protectedScope->keptRoot != intent.protectionInvocation())
+        return std::nullopt;
+    const bool secure = secureCoverage();
+    const auto current = impl_->displayConnection->sample();
+    const auto clock = NativeDisplayClock::sample();
+    if (!current || !clock || !current->fenced ||
+        (current->startupPhase != 2 && current->startupPhase != 3) ||
+        !correlation.dispatchWindow(sampledBootMs, clock->bootMs, clock->unixMs) ||
+        current->coverage != (secure ? 1U : 0U) || requestedSecure() != secure ||
+        secureCoverage() != secure || (secure && !impl_->inputCovered()) ||
+        current->compositor != impl_->displayInvocation ||
+        !intent.matchesCurrent(current->topology, intent.current().baseline.topology,
+                               intent.current().lock, impl_->protectedScope->keptRoot))
+        return std::nullopt;
+    return impl_->displayConnection->adoptKept(correlation, intent.current().baseline,
+                                               intent.current().desired, intent.canonicalText(),
+                                               grant, sampledBootMs, impl_->protectedInteraction);
+}
+
+std::optional<QString> NativeWaylandLock::keptAdoptionPresentation()
+{
+    if (thread() != QThread::currentThread() || !impl_->initialized || impl_->painting ||
+        impl_->pumping || !impl_->displayConnection || requestedSecure() != secureCoverage())
+        return std::nullopt;
+    return impl_->displayConnection->keptAdoptionPresentation();
+}
+
+std::optional<quint32>
+NativeWaylandLock::finishKeptAdoption(const NativeDisplayKeptAdoptionIntent &intent,
+                                      const NativeDisplayCorrelation &correlation)
+{
+    if (thread() != QThread::currentThread() || !impl_->initialized || impl_->painting ||
+        impl_->pumping || !impl_->displayConnection || requestedSecure() != secureCoverage() ||
+        (secureCoverage() && !impl_->inputCovered()))
+        return std::nullopt;
+    return impl_->displayConnection->finishKeptAdoption(correlation, intent.canonicalText());
+}
+
 std::optional<quint32>
 NativeWaylandLock::restoreOriginalDisplay(const NativeDisplayRestorationIntent &intent,
                                           const NativeDisplayCorrelation &correlation,

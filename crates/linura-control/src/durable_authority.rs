@@ -1475,6 +1475,14 @@ where
             .indeterminate_handoff_digest(expected)
             .map_err(Into::into)
     }
+    pub(crate) fn verified_handoff_digest(
+        &self,
+        expected: &TransactionSnapshot,
+    ) -> Result<(u64, ContentDigest), DurableAuthorityError> {
+        self.transactions
+            .verified_handoff_digest(expected)
+            .map_err(Into::into)
+    }
     pub fn integrity_check(&self) -> Result<(), DurableAuthorityError> {
         self.transactions.integrity_check().map_err(Into::into)
     }
@@ -1540,7 +1548,7 @@ where
             observation,
         )
     }
-    fn verify_display_current_plan_without_replay(
+    pub(crate) fn verify_display_current_plan_without_replay(
         &mut self,
         principal: &AuthenticatedPrincipal,
         request: &PlanDesiredStateRequest,

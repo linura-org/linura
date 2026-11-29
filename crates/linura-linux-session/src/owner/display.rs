@@ -46,13 +46,15 @@ mod current_commit;
 mod final_retirement;
 mod finalization;
 mod handoff;
+mod kept_presentation;
 mod kept_protection;
+pub use kept_presentation::KeptAdoptionPresentation;
 mod original;
 mod prepared;
 mod presentation;
 pub use continuation::NativeDisplayContinuation;
 pub use power::{NativeDisplayPowerFence, NativeDisplayRetiredPowerFence};
-pub use preimage::NativeDisplayRecoveryCheckpoint;
+pub use preimage::{NativeDisplayRecoveryCheckpoint, NativeKeptAdoptionCheckpoint};
 
 type Wire = (String, String, String, u64, String, String, bool);
 

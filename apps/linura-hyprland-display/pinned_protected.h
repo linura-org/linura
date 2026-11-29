@@ -18,6 +18,7 @@ namespace Monitor {
 class CMonitor;
 }
 namespace Linura::HyprlandDisplay {
+[[nodiscard]] std::optional<std::string> readKeptAdoptionPresentation();
 struct Correlation;
 struct OriginalRestorationFrame final
 {

@@ -27,6 +27,7 @@ const ACTION: &str = "org.linura.executor.session.set-secure";
 const TRANSITION_ACTION: &str = "org.linura.executor.session.execute-transition";
 const DISPLAY_ACTION: &str = "org.linura.executor.session.apply-display-layout";
 const ORIGINAL_DISPLAY_ACTION: &str = "org.linura.executor.session.restore-original-display-layout";
+const KEPT_ADOPTION_ACTION: &str = "org.linura.executor.session.adopt-kept-display-layout";
 const FINALIZATION_DISPLAY_ACTION: &str =
     "org.linura.executor.session.quiesce-original-display-finalization";
 const OBJECT_PATH: &str = "/org/linura/Executor/Session1";
@@ -61,6 +62,9 @@ pub fn transition_effect(target: &SessionTransitionId) -> Result<EffectDescripto
 // Private mechanism seam also permits denial-only component fixtures without
 // creating a fake trusted system bus or weakening NativeSessionChannel.
 trait SessionDispatch: Clone + Send + Sync + 'static {
+    fn adopt_kept(&self, _: &str, _: &ExecutionBinding, _: u64) -> Result<u32, String> {
+        Err("kept display adoption is unavailable".into())
+    }
     fn require_control(&self, sender: &str) -> Result<(), String>;
     fn dispatch(&self, lock: &SessionLockId, secure: bool) -> Result<bool, String>;
     fn transition(&self, target: &SessionTransitionId) -> Result<bool, String>;
@@ -106,6 +110,15 @@ struct NativeSessionDispatch {
     channel: NativeSessionChannel,
 }
 impl SessionDispatch for NativeSessionDispatch {
+    fn adopt_kept(
+        &self,
+        material: &str,
+        binding: &ExecutionBinding,
+        deadline_unix_ms: u64,
+    ) -> Result<u32, String> {
+        self.channel
+            .dispatch_prepared_kept_adoption(material, binding, deadline_unix_ms)
+    }
     fn display_ordinary_successor(
         &self,
         material: &str,
@@ -760,6 +773,82 @@ impl<C: SessionDispatch> SessionExecutor<C> {
     }
     #[allow(clippy::too_many_arguments)]
     #[zbus(out_args("outcome"))]
+    async fn adopt_kept_display_layout(
+        &self,
+        material: &str,
+        deadline_unix_ms: u64,
+        transaction_id: &str,
+        generation: u64,
+        state_version: u64,
+        authority_binding_digest: &str,
+        authority_use_digest: &str,
+        effect_digest: &str,
+        dispatch_digest: &str,
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<(OutcomeWire,)> {
+        let sender = header
+            .sender()
+            .ok_or_else(|| {
+                zbus::fdo::Error::AccessDenied("kept adoption has no authenticated sender".into())
+            })?
+            .as_str()
+            .to_owned();
+        if material.len() > linura_core::MAX_DISPLAY_KEPT_ADOPTION_BYTES
+            || transaction_id.len() > 256
+            || [
+                authority_binding_digest,
+                authority_use_digest,
+                effect_digest,
+                dispatch_digest,
+            ]
+            .iter()
+            .any(|value| value.len() != 64)
+        {
+            return Err(zbus::fdo::Error::InvalidArgs(
+                "kept adoption exceeds its bound".into(),
+            ));
+        }
+        let effect = linura_provider_sdk::display_kept_adoption_effect(material)
+            .map_err(zbus::fdo::Error::InvalidArgs)?;
+        let parse = |text| {
+            ComponentDigest::parse_hex(text)
+                .map_err(|e| zbus::fdo::Error::InvalidArgs(e.to_string()))
+        };
+        let binding = ExecutionBinding {
+            transaction_id: transaction_id.into(),
+            generation,
+            state_version,
+            authority_binding_digest: parse(authority_binding_digest)?,
+            authority_use_digest: parse(authority_use_digest)?,
+            effect_digest: parse(effect_digest)?,
+            dispatch_digest: parse(dispatch_digest)?,
+        };
+        binding
+            .validate_for(&effect)
+            .map_err(|e| zbus::fdo::Error::InvalidArgs(e.to_string()))?;
+        let material = material.to_owned();
+        let channel = self.channel.clone();
+        blocking::unblock(move || {
+            channel
+                .require_control(&sender)
+                .map_err(zbus::fdo::Error::AccessDenied)?;
+            authorize_service(&sender, ServiceAction::KeptAdoption)
+                .map_err(zbus::fdo::Error::AccessDenied)?;
+            channel
+                .require_control(&sender)
+                .map_err(zbus::fdo::Error::AccessDenied)?;
+            let (disposition, detail) =
+                display_disposition(channel.adopt_kept(&material, &binding, deadline_unix_ms));
+            Ok(((
+                disposition.into(),
+                binding.dispatch_digest.to_hex(),
+                detail.into(),
+            ),))
+        })
+        .await
+    }
+    #[allow(clippy::too_many_arguments)]
+    #[zbus(out_args("outcome"))]
     async fn restore_original_display_layout(
         &self,
         material: &str,
@@ -950,6 +1039,7 @@ enum ServiceAction {
     Transition,
     Display,
     OriginalDisplay,
+    KeptAdoption,
     FinalizationDisplay,
 }
 
@@ -967,6 +1057,12 @@ fn authorize_service(sender: &str, action: ServiceAction) -> Result<(), String> 
             ServiceAction::OriginalDisplay => [
                 "--action-id",
                 ORIGINAL_DISPLAY_ACTION,
+                "--system-bus-name",
+                sender,
+            ],
+            ServiceAction::KeptAdoption => [
+                "--action-id",
+                KEPT_ADOPTION_ACTION,
                 "--system-bus-name",
                 sender,
             ],
@@ -1271,8 +1367,8 @@ mod tests {
             assert_eq!(live.matches(&marker).count(), 1);
             assert_eq!(canonical.matches(&marker).count(), 1);
         }
-        assert_eq!(live.matches("<method ").count(), 8);
-        assert_eq!(canonical.matches("<method ").count(), 8);
+        assert_eq!(live.matches("<method ").count(), 9);
+        assert_eq!(canonical.matches("<method ").count(), 9);
         for (name, kind, direction) in [
             ("resource", "s", "in"),
             ("material", "s", "in"),
@@ -1300,9 +1396,9 @@ mod tests {
                 | "confirm"
                 | "phase" => 1,
                 "resource" | "predecessor_scope" => 2,
-                "material" | "deadline_unix_ms" => 6,
-                "transaction_id" | "dispatch_digest" => 8,
-                _ => 7,
+                "material" | "deadline_unix_ms" => 7,
+                "transaction_id" | "dispatch_digest" => 9,
+                _ => 8,
             };
             assert_eq!(live.matches(&marker).count(), expected, "live {name}");
             assert_eq!(
@@ -1317,6 +1413,7 @@ mod tests {
         assert!(live.contains("<method name=\"ApplySuccessorDisplayLayout\">"));
         assert!(live.contains("<method name=\"ApplyOrdinarySuccessorDisplayLayout\">"));
         assert!(live.contains("<method name=\"RestoreOriginalDisplayLayout\">"));
+        assert!(live.contains("<method name=\"AdoptKeptDisplayLayout\">"));
         assert!(live.contains("<method name=\"QuiesceOriginalDisplayFinalization\">"));
         assert!(live.contains("<method name=\"ContinueDisplayLayout\">"));
         // The actual tuple codecs depend on argument ORDER as well as counts.
@@ -1353,31 +1450,36 @@ mod tests {
                 }
                 assert_eq!(successor.matches("<arg ").count(), 12);
             }
-            let terminal = contract
-                .split("<method name=\"QuiesceOriginalDisplayFinalization\">")
-                .nth(1)
-                .and_then(|rest| rest.split("</method>").next())
-                .unwrap_or_else(|| unreachable!("terminal method is absent"));
-            let mut previous = 0;
             for name in [
-                "material",
-                "deadline_unix_ms",
-                "transaction_id",
-                "generation",
-                "state_version",
-                "authority_binding_digest",
-                "authority_use_digest",
-                "effect_digest",
-                "dispatch_digest",
-                "outcome",
+                "QuiesceOriginalDisplayFinalization",
+                "AdoptKeptDisplayLayout",
             ] {
-                let offset = terminal
-                    .find(&format!("name=\"{name}\""))
-                    .unwrap_or_else(|| unreachable!("terminal argument is absent"));
-                assert!(offset > previous, "terminal argument order: {name}");
-                previous = offset;
+                let terminal = contract
+                    .split(&format!("<method name=\"{name}\">"))
+                    .nth(1)
+                    .and_then(|rest| rest.split("</method>").next())
+                    .unwrap_or_else(|| unreachable!("terminal method is absent"));
+                let mut previous = 0;
+                for name in [
+                    "material",
+                    "deadline_unix_ms",
+                    "transaction_id",
+                    "generation",
+                    "state_version",
+                    "authority_binding_digest",
+                    "authority_use_digest",
+                    "effect_digest",
+                    "dispatch_digest",
+                    "outcome",
+                ] {
+                    let offset = terminal
+                        .find(&format!("name=\"{name}\""))
+                        .unwrap_or_else(|| unreachable!("terminal argument is absent"));
+                    assert!(offset > previous, "terminal argument order: {name}");
+                    previous = offset;
+                }
+                assert_eq!(terminal.matches("<arg ").count(), 10);
             }
-            assert_eq!(terminal.matches("<arg ").count(), 10);
             let method = contract
                 .split("<method name=\"ContinueDisplayLayout\">")
                 .nth(1)

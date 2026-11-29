@@ -1067,11 +1067,13 @@ std::optional<std::uint32_t> nativeHandoffFramebuffer(OutputKey key,
 }
 
 namespace {
-enum class FrameScope { First, Current, OrdinaryFirst };
+enum class FrameScope { First, Current, OrdinaryFirst, KeptAdoption };
 bool frameScopeLive(FrameScope scope)
 {
     if (scope == FrameScope::OrdinaryFirst)
         return startupFence.ordinaryAllowed() && nativePowerFenceHeld();
+    if (scope == FrameScope::KeptAdoption)
+        return startupBlocked() && nativePowerFenceHeld();
     return scope == FrameScope::First ? startupFence.recoveryAvailable()
                                       : startupFence.currentAvailable();
 }
@@ -1079,6 +1081,11 @@ bool frameSourceLive(const Correlation &original, FrameScope scope)
 {
     if (!backend || backend->writing || backend->commitFailed || !frameScopeLive(scope))
         return false;
+    if (scope == FrameScope::KeptAdoption) {
+        const auto phase = service ? service->status(original) : std::nullopt;
+        return phase == CompositorDisplayService::Phase::Pending ||
+               phase == CompositorDisplayService::Phase::Confirmed;
+    }
     if (scope == FrameScope::OrdinaryFirst ||
         (scope == FrameScope::Current && !backend->originalRecovery)) {
         const auto phase = service ? service->status(original) : std::nullopt;
@@ -1239,6 +1246,11 @@ nativeOrdinaryFrameKernel(const Correlation &original, const Snapshot &expected)
 {
     return frameKernel(original, expected, FrameScope::OrdinaryFirst);
 }
+std::optional<std::vector<NativeFirstFrameGate::NativeScanout>>
+nativeKeptAdoptionFrameKernel(const Correlation &adoption, const Snapshot &expected)
+{
+    return frameKernel(adoption, expected, FrameScope::KeptAdoption);
+}
 NativeFirstFrameArm nativeOrdinaryFirstFrameArm(const Correlation &original,
                                                 const Snapshot &expected)
 {
@@ -1381,11 +1393,11 @@ void initialize(wl_display &display, wl_event_loop &loop)
                 startupAdmissionChanged();
                 return true; // Exact FD retained even if event setup failed.
             }},
-        NativeOriginalRestorationPort{restoreOriginalNative, originalNativeStatus,
-                                      [] { return backend->originalPresentation(); },
-                                      readNativeHandoffPresentation, readNativeCurrentPresentation,
-                                      readOrdinaryHandoffPresentation,
-                                      readOrdinaryCurrentPresentation});
+        NativeOriginalRestorationPort{
+            restoreOriginalNative, originalNativeStatus,
+            [] { return backend->originalPresentation(); }, readNativeHandoffPresentation,
+            readNativeCurrentPresentation, readOrdinaryHandoffPresentation,
+            readOrdinaryCurrentPresentation, readKeptAdoptionPresentation});
     initializeProtectedDisplay(display);
 }
 void shutdown()
@@ -1425,6 +1437,14 @@ bool keptAdoptionReviewProtectionCurrent(const KeptAdoptionReviewProtection &pro
 {
     return backend && replacementProtection.permitsReview(startupFence, startupRootInvocation,
                                                           backend->securityEpoch, protection);
+}
+bool authenticatesKeptAdoptionGrant(const KeptAdoptionReviewProtection &protection, int fd)
+{
+    if (!keptAdoptionReviewProtectionCurrent(protection))
+        return false;
+    return protection.basis == KeptAdoptionReviewProtection::Basis::StartupRecovery
+               ? startupFence.authenticatesGrantPeer(fd)
+               : replacementProtection.authenticatesGrantPeer(fd);
 }
 bool startupBlocked()
 {

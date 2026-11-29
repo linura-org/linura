@@ -137,6 +137,7 @@ class NativeDisplayConnection::Impl final
         NativeDisplayCorrelation bound;
         std::optional<quint32> phase;
         bool original = false, restoration = false, decisionUsed = false;
+        QString keptMaterial;
         quint64 startedUnixMs = 0, startedBootMs = 0;
         quint64 deadlineBootMs = 0;
         ~Attempt()
@@ -746,14 +747,28 @@ NativeDisplayConnection::applySuccessor(const NativeDisplayCorrelation &bound,
         return std::nullopt;
     return submit(bound, baseline, desired, protection, std::nullopt, preparation);
 }
+std::optional<quint32> NativeDisplayConnection::adoptKept(
+    const NativeDisplayCorrelation &bound, const NativeDisplayLayout &baseline,
+    const NativeDisplayLayout &desired, const QString &material, int grant, quint64 sampledBoot,
+    linura_protected_display_interaction_v1 *protection)
+{
+    if (grant < 0 || sampledBoot == 0)
+        return std::nullopt;
+    return submit(bound, baseline, desired, protection, {}, {},
+                  KeptAdoptionDispatch{grant, material, sampledBoot});
+}
 std::optional<quint32> NativeDisplayConnection::submit(
     const NativeDisplayCorrelation &bound, const NativeDisplayLayout &baseline,
     const NativeDisplayLayout &desired, linura_protected_display_interaction_v1 *protection,
-    std::optional<int> originalGrant, std::optional<int> successorPreparation)
+    std::optional<int> originalGrant, std::optional<int> successorPreparation,
+    std::optional<KeptAdoptionDispatch> kept)
 {
     if (!protection || !impl_->capture || impl_->capture->invalid || !impl_->capture->done ||
         (originalGrant && successorPreparation) ||
-        (successorPreparation
+        (kept && (originalGrant || successorPreparation)) ||
+        (kept ? (!impl_->capture->sample.fenced || (impl_->capture->sample.startupPhase != 2 &&
+                                                    impl_->capture->sample.startupPhase != 3))
+         : successorPreparation
              ? (!impl_->capture->sample.fenced || impl_->capture->sample.startupPhase != 5 ||
                 baseline.encode() == desired.encode())
          : originalGrant
@@ -794,6 +809,8 @@ std::optional<quint32> NativeDisplayConnection::submit(
     // cannot recreate an original attempt or grant another apply/decision.
     attempt->original = true;
     attempt->restoration = originalGrant.has_value();
+    if (kept)
+        attempt->keptMaterial = kept->material;
     attempt->startedUnixMs = *wall;
     attempt->startedBootMs = *boot;
     // The compositor uses this SAME original native snapshot clock pair.
@@ -826,7 +843,13 @@ std::optional<quint32> NativeDisplayConnection::submit(
         }
     }
     attempt->phase.reset();
-    if (successorPreparation)
+    if (kept) {
+        const auto material = kept->material.toUtf8();
+        linura_display_attempt_v1_adopt_kept(attempt->native, kept->grant, protection,
+                                             material.constData(),
+                                             static_cast<quint32>(kept->sampledBoot >> 32U),
+                                             static_cast<quint32>(kept->sampledBoot));
+    } else if (successorPreparation)
         linura_display_attempt_v1_apply_successor(attempt->native, *successorPreparation,
                                                   protection);
     else if (originalGrant)
@@ -844,6 +867,66 @@ std::optional<quint32> NativeDisplayConnection::status(const NativeDisplayCorrel
     linura_display_attempt_v1_get_status(attempt->native);
     return impl_->completed(*attempt);
 }
+
+std::optional<quint32>
+NativeDisplayConnection::finishKeptAdoption(const NativeDisplayCorrelation &bound,
+                                            const QString &material)
+{
+    const auto retained = impl_->attempts.find(bound.transaction);
+    const auto wall = milliseconds(CLOCK_REALTIME), boot = milliseconds(CLOCK_BOOTTIME);
+    if (!impl_->healthy || retained == impl_->attempts.end() || !wall || !boot ||
+        material.isEmpty())
+        return std::nullopt;
+    auto &attempt = *retained->second;
+    if (!attempt.original || attempt.bound != bound || attempt.keptMaterial != material ||
+        attempt.decisionUsed || attempt.phase != 2 || *boot >= attempt.deadlineBootMs ||
+        !bound.decisionWindow(attempt.startedUnixMs, attempt.startedBootMs, *wall, *boot))
+        return std::nullopt;
+    attempt.decisionUsed = true;
+    attempt.phase.reset();
+    linura_display_attempt_v1_finish_kept_adoption(attempt.native);
+    return impl_->completed(attempt);
+}
+
+std::optional<QString> NativeDisplayConnection::keptAdoptionPresentation()
+{
+    if (!impl_->healthy || !impl_->manager)
+        return std::nullopt;
+    struct Sample final
+    {
+        QByteArray bytes;
+        bool invalid = false;
+    } sample;
+    auto *observation = linura_display_manager_v1_get_kept_adoption_presentation(impl_->manager);
+    if (!observation)
+        return std::nullopt;
+    static const linura_kept_adoption_observation_v1_listener listener{
+        [](void *data, linura_kept_adoption_observation_v1 *, const char *text) {
+            auto &sample = *static_cast<Sample *>(data);
+            try {
+                constexpr std::size_t maxSize = 16 * 1024;
+                const auto size = text ? strnlen(text, maxSize + 1) : 0;
+                if (sample.invalid || !sample.bytes.isEmpty() || size == 0 || size > maxSize) {
+                    sample.invalid = true;
+                    return;
+                }
+                sample.bytes = QByteArray(text, static_cast<qsizetype>(size));
+            } catch (...) {
+                sample.invalid = true;
+            }
+        },
+        [](void *data, linura_kept_adoption_observation_v1 *) {
+            static_cast<Sample *>(data)->invalid = true;
+        }};
+    const bool synchronized =
+        linura_kept_adoption_observation_v1_add_listener(observation, &listener, &sample) == 0 &&
+        impl_->sync();
+    linura_kept_adoption_observation_v1_destroy(observation);
+    if (!synchronized || sample.invalid || sample.bytes.isEmpty())
+        return std::nullopt;
+    const auto decoded = QString::fromUtf8(sample.bytes);
+    return decoded.toUtf8() == sample.bytes ? std::optional{decoded} : std::nullopt;
+}
 std::optional<quint64>
 NativeDisplayConnection::decisionBootDeadline(const NativeDisplayCorrelation &bound) const
 {
@@ -852,8 +935,8 @@ NativeDisplayConnection::decisionBootDeadline(const NativeDisplayCorrelation &bo
     if (!impl_->healthy || found == impl_->attempts.end() || !wall || !boot)
         return std::nullopt;
     const auto &attempt = *found->second;
-    if (!attempt.original || attempt.restoration || attempt.bound != bound || !attempt.phase ||
-        *attempt.phase != 2 || attempt.decisionUsed ||
+    if (!attempt.original || attempt.restoration || !attempt.keptMaterial.isEmpty() ||
+        attempt.bound != bound || !attempt.phase || *attempt.phase != 2 || attempt.decisionUsed ||
         !bound.decisionWindow(attempt.startedUnixMs, attempt.startedBootMs, *wall, *boot) ||
         attempt.deadlineBootMs == 0 || *boot >= attempt.deadlineBootMs)
         return std::nullopt;
@@ -909,7 +992,8 @@ std::optional<quint32> NativeDisplayConnection::decide(const NativeDisplayCorrel
     const auto retained = impl_->attempts.find(bound.transaction);
     if (retained == impl_->attempts.end() || retained->second->bound != bound ||
         !retained->second->original || retained->second->restoration ||
-        retained->second->decisionUsed || !impl_->healthy)
+        !retained->second->keptMaterial.isEmpty() || retained->second->decisionUsed ||
+        !impl_->healthy)
         return std::nullopt;
     const auto wall = milliseconds(CLOCK_REALTIME), boot = milliseconds(CLOCK_BOOTTIME);
     const auto &original = *retained->second;

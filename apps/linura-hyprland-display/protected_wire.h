@@ -73,6 +73,12 @@ class ProtectedScene
         ClockSample, const std::map<OutputKey, std::string> &restoredSources,
         const std::string &authenticatedMaterial, std::function<bool()> originalAlive) = 0;
     virtual void close() noexcept = 0;
+    [[nodiscard]] virtual std::shared_ptr<MutationProtection>
+    reserveKeptAdoption(OwnedNativeFd, const Correlation &, const Layout &, const Layout &,
+                        const Snapshot &, ClockSample, std::string_view, std::uint64_t)
+    {
+        return {};
+    }
 };
 
 class ProtectedWireEndpoint final
@@ -95,6 +101,10 @@ class ProtectedWireEndpoint final
     reserveSuccessorMutation(wl_resource *, wl_client *, OwnedNativeFd, const Correlation &,
                              const Layout &baseline, const Layout &desired, const Snapshot &,
                              ClockSample captured);
+    [[nodiscard]] static std::shared_ptr<MutationProtection>
+    reserveKeptAdoption(wl_resource *, wl_client *, OwnedNativeFd, const Correlation &,
+                        const Layout &, const Layout &, const Snapshot &, ClockSample,
+                        std::string_view, std::uint64_t);
     [[nodiscard]] static std::shared_ptr<MutationProtection>
     reserveOriginalRestoration(wl_resource *, wl_client *, const Correlation &,
                                const Layout &baseline, const Layout &desired, const Snapshot &,

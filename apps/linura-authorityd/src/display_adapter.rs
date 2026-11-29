@@ -22,6 +22,21 @@ fn native_component_digest(
     linura_provider_sdk::ComponentDigest::parse_hex(digest.hex()).map_err(|error| error.to_string())
 }
 
+impl linura_control::KeptDisplayAdoptionPort for SessionExecutorClient {
+    fn dispatch_kept_adoption(
+        &mut self,
+        request: linura_control::AuthorizedKeptDisplayAdoption,
+    ) -> Result<linura_provider_sdk::ExecutionOutcome, String> {
+        let (authorization, material, deadline) = request.into_executor_request();
+        let (effect, binding) = authorization.into_executor_request();
+        if effect != linura_provider_sdk::display_kept_adoption_effect(&material)? {
+            return Err("prepared kept adoption differs from the canonical intent".into());
+        }
+        self.channel
+            .handoff_kept_adoption(&material, &binding, deadline)
+    }
+}
+
 impl linura_control::OriginalDisplayRestorationPort for SessionExecutorClient {
     fn dispatch_original(
         &mut self,
@@ -423,6 +438,131 @@ impl IndependentDisplayVerifier for FreshSessionVerifier {
             Err(error) => return Err(error.to_string()),
         }
         .map_err(|e| e.to_string())
+    }
+}
+
+impl linura_control::IndependentKeptAdoptionVerifier for FreshSessionVerifier {
+    fn observe_kept_adoption(
+        &mut self,
+        _: &AuthenticatedPrincipal,
+        material: &linura_core::DisplayKeptAdoptionMaterial<'_>,
+        dispatch_digest: &str,
+        after_unix_ms: u64,
+    ) -> Result<linura_control::KeptAdoptionEvidence, String> {
+        let started = Instant::now();
+        let sampled_from_boot_ms = self.channel.kept_adoption_boot_ms()?;
+        let sampled_from_unix_ms = u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| "display verification clock is unsupported")?
+                .as_millis(),
+        )
+        .map_err(|_| "display verification clock overflow")?;
+        let current = material.current();
+        let dispatch = linura_provider_sdk::ComponentDigest::parse_hex(dispatch_digest)
+            .map_err(|error| error.to_string())?;
+        self.sequence = self
+            .sequence
+            .checked_add(1)
+            .ok_or("display verifier sequence exhausted")?;
+        let (root, session, presentation, display, coverage) = std::thread::scope(|workers| {
+            let root = workers.spawn(|| {
+                self.channel
+                    .read_kept_adoption_spend(material.protection(), &dispatch)
+            });
+            let session = workers.spawn(|| {
+                self.transitions
+                    .observe_authoritative(
+                        &current
+                            .topology()
+                            .session()
+                            .resource_id()
+                            .map_err(|error| error.to_string())?,
+                        &CapabilityId::new("session.epoch.observe")
+                            .map_err(|error| error.to_string())?,
+                    )
+                    .map_err(|error| error.to_string())
+            });
+            // These two reads use the same native owner's connection. They
+            // retain their original budgets while the independent sources run.
+            let presentation = self
+                .channel
+                .observe_kept_adoption_presentation(current.lock(), &dispatch)?;
+            let (display, coverage) = self.channel.observe_display_pair(
+                current.topology(),
+                current.lock(),
+                self.sequence,
+            )?;
+            Ok::<_, String>((
+                root.join().map_err(|_| "Root verifier failed")??,
+                session.join().map_err(|_| "session verifier failed")??,
+                presentation,
+                display,
+                coverage,
+            ))
+        })?;
+        let now = u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| "display verification clock is unsupported")?
+                .as_millis(),
+        )
+        .map_err(|_| "display verification clock overflow")?;
+        if started.elapsed() >= Duration::from_secs(2)
+            || self
+                .channel
+                .kept_adoption_boot_ms()?
+                .checked_sub(sampled_from_boot_ms)
+                .is_none_or(|age| age >= 2000)
+            || presentation.reservation() != root.0
+            || presentation.finished() != root.1
+        {
+            return Err("kept adoption reservation or observation window differs".into());
+        }
+        let facts = DisplayObservationFacts::from_envelope(&display, current.topology(), now)
+            .map_err(|error| error.to_string())?;
+        let desired = current
+            .validate_native(facts.inventory(), facts.capabilities())
+            .map_err(|error| error.to_string())?;
+        presentation.require_current_layout(
+            desired.baseline(),
+            desired.desired(),
+            after_unix_ms,
+            now,
+        )?;
+        Ok(linura_control::KeptAdoptionEvidence {
+            reservation: root.0,
+            native_proof: presentation.proof(),
+            finished: root.1,
+            sampled_from_unix_ms,
+            sampled_from_boot_ms,
+            display,
+            session,
+            coverage,
+        })
+    }
+}
+
+impl linura_control::KeptAdoptionCompletionPort for SessionExecutorClient {
+    fn finish_kept_adoption(
+        &mut self,
+        request: linura_control::AuthorizedKeptAdoptionCompletion<'_>,
+    ) -> Result<(), String> {
+        let (text, handoff, reservation, deadline, (expires, boot_expires)) =
+            request.into_native_request();
+        let material = linura_core::DisplayKeptAdoptionMaterial::decode(text)
+            .map_err(|error| error.to_string())?;
+        let dispatch = linura_provider_sdk::ComponentDigest::parse_hex(&handoff.dispatch_digest)
+            .map_err(|error| error.to_string())?;
+        self.channel.arm_kept_adoption_completion(
+            material.protection(),
+            dispatch,
+            reservation,
+            expires,
+            boot_expires,
+        )?;
+        self.channel
+            .finish_kept_adoption(text, handoff.transaction_id.as_str(), dispatch, deadline)
     }
 }
 
