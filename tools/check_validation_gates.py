@@ -3641,28 +3641,30 @@ def check(root: Path = ROOT) -> list[str]:
     display_build = section(reusable_jobs, "display-build", 2) or ""
     native_runtime = section(reusable_jobs, "runtime", 2) or ""
     kernel_hotplug = section(reusable_jobs, "kernel-hotplug", 2) or ""
+    kernel_source_assertion = workflow_step(
+        kernel_hotplug, 4, "name", "Assert exact source for S21 kernel hotplug"
+    )
     require(
         re.findall(r"(?m)^    if: (.+)$", kernel_hotplug)
         == [
             "${{ github.event_name == 'workflow_dispatch' && inputs.s21_kernel_hotplug }}"
         ]
         and re.findall(r"(?m)^    needs: (.+)$", kernel_hotplug) == ["substrate"]
-        and specialized_exact_source_checkout(
+        and "-attempt-${{ github.run_attempt }}-unqualified" in kernel_hotplug,
+        "v0.10 S21 kernel connector diagnostics must bind manual dispatch and unqualified artifact scope",
+    )
+    require(
+        specialized_exact_source_checkout(
             kernel_hotplug, 4, "ref: ${{ inputs.source_sha || github.sha }}"
         )
-        and executable_run_block(
-            workflow_step(
-                kernel_hotplug, 4, "name", "Assert exact source for S21 kernel hotplug"
-            ),
-            4,
-        )[:3]
+        and step_is_unconditional(kernel_source_assertion, 4)
+        and executable_run_block(kernel_source_assertion, 4)[:3]
         == (
             "set -euo pipefail",
             '[[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]',
             'test "$(git rev-parse HEAD)" = "$SOURCE_SHA"',
-        )
-        and "-attempt-${{ github.run_attempt }}-unqualified" in kernel_hotplug,
-        "v0.10 S21 kernel connector diagnostics must bind manual dispatch, exact source and unqualified artifact scope",
+        ),
+        "v0.10 shell-runtime kernel-hotplug: missing exact-source executable binding",
     )
     require(
         re.findall(r"(?m)^    needs: (.+)$", native_runtime)

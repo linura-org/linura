@@ -258,7 +258,7 @@ class StoragePreparationTests(unittest.TestCase):
             "arch-v010-shell-prepared.qcow2",
             "arch-v010-shell-prepared.qcow2.sha256",
             "arch-v010-shell-prepared.json",
-        ] * 3
+        ] * 4
         selected = re.findall(r"\$\{\{ env\.LINURA_VM_BASE_DIR \}\}/([^\s]+)", workflow)
         self.assertEqual(workflow.count("env.LINURA_VM_BASE_DIR"), len(expected))
         self.assertCountEqual(selected, expected)
@@ -271,7 +271,7 @@ class StoragePreparationTests(unittest.TestCase):
         )
         self.assertEqual(
             workflow.count('[[ ! -e "$destination" && ! -L "$destination" ]]'),
-            4,
+            5,
         )
         self.assertLess(
             workflow.index("- name: Verify prepared runtime substrate\n"),

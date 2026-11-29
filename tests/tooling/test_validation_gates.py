@@ -903,7 +903,7 @@ class ValidationGateTests(unittest.TestCase):
     def test_graphical_runtime_runner_exception_is_narrow_and_pinned(self):
         workflow = ".github/workflows/v010-shell-runtime-qualification.yml"
         source = (ROOT / workflow).read_text()
-        self.assertEqual(source.count("runs-on: ubuntu-26.04"), 3)
+        self.assertEqual(source.count("runs-on: ubuntu-26.04"), 4)
         self.assertTrue(
             gates.toolchain_data_loads_guarded(
                 source, require_load=True, workflow_name=workflow
@@ -5796,15 +5796,16 @@ class ValidationGateTests(unittest.TestCase):
         original = target.read_text(encoding="utf-8")
         source_ref = "          ref: ${{ inputs.source_sha || github.sha }}\n"
         assert_line = '          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"\n'
-        self.assertEqual(original.count(source_ref), 3)
-        self.assertEqual(original.count(assert_line), 3)
-        for job in ("substrate", "runtime", "display-build"):
+        self.assertEqual(original.count(source_ref), 4)
+        self.assertEqual(original.count(assert_line), 4)
+        for job, assertion in (
+            ("substrate", "Assert exact source and substrate contract"),
+            ("runtime", "Assert exact source and runtime contract"),
+            ("display-build", "Assert exact source and display build contract"),
+            ("kernel-hotplug", "Assert exact source for S21 kernel hotplug"),
+        ):
             prefix, body = original.split("  " + job + ":\n", 1)
-            contract_name = {
-                "substrate": "substrate",
-                "runtime": "runtime",
-                "display-build": "display build",
-            }[job]
+            step = f"      - name: {assertion}\n"
             for scenario, before, after in (
                 ("changed ref", source_ref, "          ref: main\n"),
                 (
@@ -5815,12 +5816,8 @@ class ValidationGateTests(unittest.TestCase):
                 ("early success", assert_line, "          exit 0\n" + assert_line),
                 (
                     "conditional assertion",
-                    "      - name: Assert exact source and "
-                    + contract_name
-                    + " contract\n",
-                    "      - name: Assert exact source and "
-                    + contract_name
-                    + " contract\n        if: false\n",
+                    step,
+                    step + "        if: false\n",
                 ),
             ):
                 with self.subTest(job=job, scenario=scenario):
