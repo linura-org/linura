@@ -196,6 +196,36 @@ impl RiskPolicy {
 
 pub(crate) fn classify_plan_risk(plan: &ReconciliationPlan) -> RiskClassification {
     if plan.provider.as_str() == linura_observation::DISPLAY_RECOVERY_PROVIDER {
+        if plan.observation_capability.as_str()
+            == crate::operation_registry::DISPLAY_PREDECESSOR_RETIREMENT_CAPABILITY
+        {
+            let key = crate::operation_registry::DISPLAY_PREDECESSOR_RETIREMENT_KEY;
+            let valid = matches!(plan.changes.as_slice(), [change]
+                if change.key == key
+                    && linura_provider_sdk::display_kept_predecessor_retirement_effect(
+                        &plan.resource, &change.desired,
+                    ).is_ok());
+            return RiskPolicy {
+                revision: "risk-policy:v0.10:display-kept-predecessor-retirement:1",
+                rules: if valid {
+                    vec![RiskRule {
+                        id: "hyprland.kept-predecessor-retirement.security-sensitive",
+                        provider: linura_observation::DISPLAY_RECOVERY_PROVIDER,
+                        capability:
+                            crate::operation_registry::DISPLAY_PREDECESSOR_RETIREMENT_CAPABILITY,
+                        resource_prefix:
+                            linura_provider_sdk::KEPT_PREDECESSOR_RETIREMENT_RESOURCE_PREFIX,
+                        change_keys: &[
+                            crate::operation_registry::DISPLAY_PREDECESSOR_RETIREMENT_KEY,
+                        ],
+                        risk: RiskClass::SecuritySensitive,
+                    }]
+                } else {
+                    vec![]
+                },
+            }
+            .classify(plan);
+        }
         if plan.observation_capability.as_str() == crate::display_kept_adoption_plan::CAPABILITY {
             let valid = matches!(plan.changes.as_slice(), [change]
                 if change.key == "adopt_kept"

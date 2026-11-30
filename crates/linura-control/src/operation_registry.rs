@@ -37,6 +37,13 @@ pub(crate) const MANAGED_DISPLAY_KEPT_ADOPTION_OPERATION_ID: &str =
     "operation:display.layout.adopt-kept";
 pub(crate) const MANAGED_DISPLAY_KEPT_ADOPTION_RISK_FLOOR_RULE_ID: &str =
     "operation-registry.managed-display-kept-adoption.risk-floor";
+pub(crate) const MANAGED_DISPLAY_PREDECESSOR_RETIREMENT_OPERATION_ID: &str =
+    "operation:display.layout.retire-kept-predecessor";
+pub(crate) const MANAGED_DISPLAY_PREDECESSOR_RETIREMENT_RISK_FLOOR_RULE_ID: &str =
+    "operation-registry.managed-display-predecessor-retirement.risk-floor";
+pub(crate) const DISPLAY_PREDECESSOR_RETIREMENT_CAPABILITY: &str =
+    "display.kept-predecessor-retirement.observe";
+pub(crate) const DISPLAY_PREDECESSOR_RETIREMENT_KEY: &str = "retire_kept_predecessor";
 pub(crate) const MANAGED_DISPLAY_LAYOUT_RISK_FLOOR_RULE_ID: &str =
     "operation-registry.managed-display-layout.risk-floor";
 pub const MANAGED_SESSION_LOCK_PROVIDER: &str = "session-locker";
@@ -204,6 +211,17 @@ pub(crate) fn trusted_builtin_operation_registry()
             CapabilityId::new(crate::display_kept_adoption_plan::CAPABILITY)?,
             "display:adopt-kept:",
             vec!["adopt_kept".into()],
+        )?),
+    )?)?;
+    registry.register(OperationDescriptor::try_new(
+        OperationId::new(MANAGED_DISPLAY_PREDECESSOR_RETIREMENT_OPERATION_ID)?,
+        OperationClass::ManagedExternalEffect,
+        Some(RiskClass::SecuritySensitive),
+        Some(OperationEffectBinding::try_new(
+            ProviderId::new(linura_observation::DISPLAY_RECOVERY_PROVIDER)?,
+            CapabilityId::new(DISPLAY_PREDECESSOR_RETIREMENT_CAPABILITY)?,
+            linura_provider_sdk::KEPT_PREDECESSOR_RETIREMENT_RESOURCE_PREFIX,
+            vec![DISPLAY_PREDECESSOR_RETIREMENT_KEY.into()],
         )?),
     )?)?;
     for (_, operation, prefix, _, risk) in SESSION_TRANSITION_ROUTES {
@@ -426,7 +444,7 @@ mod tests {
         // Keep verifying the legacy systemd binding below; never drop it.
         // Ordinary terminal release adds one separate purpose with its own full binding.
         // Replacement adoption adds a distinct managed ownership operation.
-        assert_eq!(registry.len(), 12);
+        assert_eq!(registry.len(), 13);
         let adoption = registry
             .descriptor(
                 &OperationId::new(MANAGED_DISPLAY_KEPT_ADOPTION_OPERATION_ID)

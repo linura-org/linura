@@ -365,4 +365,54 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn client_retirement_digest_cannot_start_review() {
+        use crate::operation_registry::{
+            DISPLAY_PREDECESSOR_RETIREMENT_CAPABILITY, DISPLAY_PREDECESSOR_RETIREMENT_KEY,
+        };
+        let adoption = value(linura_provider_sdk::display_kept_adoption_effect(
+            include_str!("../../linura-core/src/display_recovery/fixtures/kept-adoption-root.txt")
+                .trim_end(),
+        ));
+        let resource = value(linura_core::ResourceId::new(
+            adoption.resource.as_str().replacen(
+                "display:adopt-kept:",
+                linura_provider_sdk::KEPT_PREDECESSOR_RETIREMENT_RESOURCE_PREFIX,
+                1,
+            ),
+        ));
+        let payload = format!(
+            "{}{}",
+            linura_provider_sdk::KEPT_PREDECESSOR_RETIREMENT_PAYLOAD_PREFIX,
+            "a".repeat(64)
+        );
+        value(linura_provider_sdk::display_kept_predecessor_retirement_effect(&resource, &payload));
+        let mut previews = PlanPreviewControl::new(ObservationCoordinator::new());
+        let request = PlanDesiredStateRequest {
+            request_id: value(RequestId::new(
+                "request:v010:display-kept-predecessor-retirement:client",
+            )),
+            provider: value(ProviderId::new(DISPLAY_RECOVERY_PROVIDER)),
+            observation_capability: value(CapabilityId::new(
+                DISPLAY_PREDECESSOR_RETIREMENT_CAPABILITY,
+            )),
+            resource,
+            desired_state: BTreeMap::from([(DISPLAY_PREDECESSOR_RETIREMENT_KEY.into(), payload)]),
+            reason: SemanticReason {
+                summary: "Retire kept display predecessor".into(),
+                intent_ids: vec![],
+                requirement_ids: vec![],
+                capability_ids: vec![value(CapabilityId::new(
+                    DISPLAY_PREDECESSOR_RETIREMENT_CAPABILITY,
+                ))],
+            },
+        };
+        assert!(matches!(previews.authority_candidate(
+            value(AuthenticatedPrincipal::new("unix:uid:0")),
+            Actor { id: value(ActorId::new("actor:retirement-client")), kind: ActorKind::Human, interactive: true },
+            request,
+        ), Err(PlanPreviewControlError::Planning { reason })
+            if reason == "kept predecessor retirement requires a live Control reference comparison"));
+    }
 }

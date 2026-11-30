@@ -4,6 +4,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod display;
+pub(crate) use display::CheckedKeptPredecessorPlan;
 pub use display::{
     AuthorizedDisplayApplication, AuthorizedDisplayContinuation, AuthorizedKeptAdoptionCompletion,
     AuthorizedKeptDisplayAdoption, AuthorizedOrdinaryDisplayCompletion,
@@ -20,7 +21,8 @@ pub use display::{
     DisplayVerificationTarget, IndependentDisplayVerifier, IndependentKeptAdoptionVerifier,
     KeptAdoptionCheckpointInventory, KeptAdoptionCompletionPort, KeptAdoptionEvidence,
     KeptDisplayAdoptionAuthorizer, KeptDisplayAdoptionHandoff, KeptDisplayAdoptionPort,
-    KeptDisplayAdoptionRequest, KeptDisplayAdoptionReview, OrdinaryDisplayCommittedAdoption,
+    KeptDisplayAdoptionRequest, KeptDisplayAdoptionReview, KeptPredecessorComparison,
+    KeptPredecessorRetirementReview, OrdinaryDisplayCommittedAdoption,
     OrdinaryDisplayCompletionPort, OrdinaryDisplayCompletionReceipt, OrdinaryDisplayCurrentCommit,
     OrdinaryDisplayCurrentCommitPort, OrdinaryDisplayCurrentInspection,
     OrdinaryDisplayFinalRetirementPort, OrdinaryDisplayFinalRetirementVerification,
@@ -99,6 +101,8 @@ const DISPLAY_REQUEST_PREFIX: &str = "request:v010:display-layout:";
 const DISPLAY_RESTORATION_REQUEST_PREFIX: &str = "request:v010:display-restoration:";
 const DISPLAY_ORDINARY_RELEASE_REQUEST_PREFIX: &str = "request:v010:display-ordinary-release:";
 const DISPLAY_KEPT_ADOPTION_REQUEST_PREFIX: &str = "request:v010:display-kept-adoption:";
+const DISPLAY_PREDECESSOR_RETIREMENT_REQUEST_PREFIX: &str =
+    "request:v010:display-kept-predecessor-retirement:";
 const DISPLAY_FINALIZATION_REQUEST_PREFIX: &str = "request:v010:display-finalization:";
 const MAX_OPERATION_ID_BYTES: usize = 64;
 const MAX_POST_DISPATCH_VERIFY_ATTEMPTS: usize = 64;
@@ -521,6 +525,8 @@ pub fn managed_request_id(
         DISPLAY_ORDINARY_RELEASE_REQUEST_PREFIX
     } else if is_display_kept_adoption_request(request) {
         DISPLAY_KEPT_ADOPTION_REQUEST_PREFIX
+    } else if is_display_predecessor_retirement_request(request) {
+        DISPLAY_PREDECESSOR_RETIREMENT_REQUEST_PREFIX
     } else if is_display_finalization_request(request) {
         DISPLAY_FINALIZATION_REQUEST_PREFIX
     } else {
@@ -2027,6 +2033,11 @@ fn validate_managed_systemd_registration(
 }
 
 fn validate_public_request(request: &PlanDesiredStateRequest) -> Result<(), ManagedLifecycleError> {
+    if is_display_predecessor_retirement_request(request) {
+        return Err(ManagedLifecycleError::UnsupportedEffect(
+            "kept predecessor retirement uses a dedicated Control lifecycle".into(),
+        ));
+    }
     let _ = effect_from_request(request)?;
     Ok(())
 }
@@ -2036,6 +2047,16 @@ fn registered_route(
     capability: &str,
     resource: &ResourceId,
 ) -> Result<(&'static str, &'static str), ManagedLifecycleError> {
+    if provider == linura_observation::DISPLAY_RECOVERY_PROVIDER
+        && capability == crate::operation_registry::DISPLAY_PREDECESSOR_RETIREMENT_CAPABILITY
+    {
+        linura_provider_sdk::kept_predecessor_retirement_scope(resource)
+            .map_err(ManagedLifecycleError::UnsupportedEffect)?;
+        return Ok((
+            crate::operation_registry::MANAGED_DISPLAY_PREDECESSOR_RETIREMENT_OPERATION_ID,
+            crate::operation_registry::MANAGED_DISPLAY_PREDECESSOR_RETIREMENT_RISK_FLOOR_RULE_ID,
+        ));
+    }
     if provider == linura_observation::DISPLAY_RECOVERY_PROVIDER
         && capability == crate::display_kept_adoption_plan::CAPABILITY
     {
@@ -2142,7 +2163,11 @@ fn required_approval_for_request(
     match (request.provider.as_str(), key.as_str(), value.as_str()) {
         (
             linura_observation::DISPLAY_RECOVERY_PROVIDER,
-            "restore_original" | "finalize_original" | "release_ordinary" | "adopt_kept",
+            "restore_original"
+            | "finalize_original"
+            | "release_ordinary"
+            | "adopt_kept"
+            | crate::operation_registry::DISPLAY_PREDECESSOR_RETIREMENT_KEY,
             _,
         ) => Ok(ApprovalClass::Administrator),
         (linura_observation::DISPLAY_PROVIDER, "layout", _) => Ok(ApprovalClass::Administrator),
@@ -2192,6 +2217,11 @@ fn effect_from_candidate(
     let change = &subject.changes()[0];
     let expected_key = if subject.provider().as_str()
         == linura_observation::DISPLAY_RECOVERY_PROVIDER
+        && subject.capability().as_str()
+            == crate::operation_registry::DISPLAY_PREDECESSOR_RETIREMENT_CAPABILITY
+    {
+        crate::operation_registry::DISPLAY_PREDECESSOR_RETIREMENT_KEY
+    } else if subject.provider().as_str() == linura_observation::DISPLAY_RECOVERY_PROVIDER
         && subject.capability().as_str() == crate::display_kept_adoption_plan::CAPABILITY
     {
         "adopt_kept"
@@ -2240,6 +2270,19 @@ fn effect_from_parts(
             return Err(ManagedLifecycleError::UnsupportedEffect(
                 "original restoration requires one complete material".into(),
             ));
+        }
+        if capability == crate::operation_registry::DISPLAY_PREDECESSOR_RETIREMENT_CAPABILITY {
+            let value = desired_state
+                .get(crate::operation_registry::DISPLAY_PREDECESSOR_RETIREMENT_KEY)
+                .ok_or_else(|| {
+                    ManagedLifecycleError::UnsupportedEffect(
+                        "kept predecessor retirement subject is absent".into(),
+                    )
+                })?;
+            return linura_provider_sdk::display_kept_predecessor_retirement_effect(
+                &resource, value,
+            )
+            .map_err(ManagedLifecycleError::UnsupportedEffect);
         }
         if capability == crate::display_kept_adoption_plan::CAPABILITY {
             return linura_provider_sdk::display_kept_adoption_effect_for_payload(
@@ -2467,6 +2510,8 @@ fn validate_request_identity(
         DISPLAY_ORDINARY_RELEASE_REQUEST_PREFIX
     } else if is_display_kept_adoption_request(request) {
         DISPLAY_KEPT_ADOPTION_REQUEST_PREFIX
+    } else if is_display_predecessor_retirement_request(request) {
+        DISPLAY_PREDECESSOR_RETIREMENT_REQUEST_PREFIX
     } else if is_display_finalization_request(request) {
         DISPLAY_FINALIZATION_REQUEST_PREFIX
     } else {
@@ -2505,6 +2550,11 @@ fn is_display_ordinary_release_request(request: &PlanDesiredStateRequest) -> boo
 fn is_display_kept_adoption_request(request: &PlanDesiredStateRequest) -> bool {
     request.provider.as_str() == linura_observation::DISPLAY_RECOVERY_PROVIDER
         && request.observation_capability.as_str() == crate::display_kept_adoption_plan::CAPABILITY
+}
+fn is_display_predecessor_retirement_request(request: &PlanDesiredStateRequest) -> bool {
+    request.provider.as_str() == linura_observation::DISPLAY_RECOVERY_PROVIDER
+        && request.observation_capability.as_str()
+            == crate::operation_registry::DISPLAY_PREDECESSOR_RETIREMENT_CAPABILITY
 }
 
 #[cfg(test)]

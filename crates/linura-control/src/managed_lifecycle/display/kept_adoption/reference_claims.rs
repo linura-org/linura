@@ -1,8 +1,57 @@
 //! Read-only predecessor references for a currently verified replacement.
 use super::*;
+use crate::operation_registry::{
+    DISPLAY_PREDECESSOR_RETIREMENT_CAPABILITY, DISPLAY_PREDECESSOR_RETIREMENT_KEY,
+};
 use linura_transaction::{
     MAX_RETAINED_INVENTORY_BYTES, MAX_RETAINED_INVENTORY_RECORDS, digest_parts,
 };
+
+/// The exact signed predecessor and independently checked inventories that
+/// a separate retirement review would have to approve. This is a comparison
+/// identity. It carries no approval or effect permit.
+#[derive(Debug, Eq, PartialEq)]
+pub struct KeptPredecessorComparison {
+    pub handoff: KeptDisplayAdoptionHandoff,
+    pub review_subject: ContentDigest,
+}
+
+/// Non-executable canonical plan and its single administrator challenge.
+#[derive(Debug)]
+pub struct KeptPredecessorRetirementReview {
+    pub comparison: KeptPredecessorComparison,
+    pub plan: linura_planner::ReconciliationPlan,
+    pub challenge: ManagedApprovalChallenge,
+}
+
+struct CurrentKeptPredecessor {
+    comparison: KeptPredecessorComparison,
+    observation: ObservationEnvelope,
+    reason: SemanticReason,
+    started: std::time::Instant,
+}
+
+/// Created solely from a live comparison in Control. The durable review
+/// engine consumes this value to classify the same canonical plan as policy.
+pub(crate) struct CheckedKeptPredecessorPlan {
+    principal: AuthenticatedPrincipal,
+    request: PlanDesiredStateRequest,
+    plan: linura_planner::ReconciliationPlan,
+    observation: ObservationEnvelope,
+}
+
+impl CheckedKeptPredecessorPlan {
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        AuthenticatedPrincipal,
+        PlanDesiredStateRequest,
+        linura_planner::ReconciliationPlan,
+        ObservationEnvelope,
+    ) {
+        (self.principal, self.request, self.plan, self.observation)
+    }
+}
 
 impl<S: TransactionStore> ManagedLifecycleControl<S> {
     /// Compare the complete sealed request inventory across a fresh read of
@@ -14,35 +63,145 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         principal: &AuthenticatedPrincipal,
         request_id: &RequestId,
         verifier: &mut dyn IndependentKeptAdoptionVerifier,
-    ) -> Result<KeptDisplayAdoptionHandoff, ManagedLifecycleError> {
-        let history = self.retained_kept_display_adoption_handoff(principal, request_id)?;
-        if history.snapshot.state != TransactionState::Committed {
-            return Err(contract_error("kept replacement has no signed commitment"));
+    ) -> Result<KeptPredecessorComparison, ManagedLifecycleError> {
+        self.current_kept_predecessor(principal, request_id, verifier)
+            .map(|current| current.comparison)
+    }
+
+    /// Derive a separate retirement review from signed kept intent and a
+    /// fresh, independently verified predecessor/reference comparison.
+    pub fn review_kept_predecessor_retirement(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        actor: Actor,
+        request_id: &RequestId,
+        operation_id: &str,
+        verifier: &mut dyn IndependentKeptAdoptionVerifier,
+    ) -> Result<KeptPredecessorRetirementReview, ManagedLifecycleError> {
+        validate_operation_id(operation_id)?;
+        if actor.kind != ActorKind::Human || !actor.interactive {
+            return Err(ManagedLifecycleError::ApprovalBoundary(
+                "kept predecessor retirement requires an authenticated interactive human".into(),
+            ));
         }
+        let CurrentKeptPredecessor {
+            comparison,
+            mut observation,
+            mut reason,
+            started,
+        } = self.current_kept_predecessor(principal, request_id, verifier)?;
+        let scope = observation
+            .resource
+            .as_str()
+            .strip_prefix("display:adopt-kept:")
+            .ok_or_else(|| contract_error("kept predecessor comparison resource differs"))?;
+        observation.resource = ResourceId::new(format!(
+            "{}{scope}",
+            linura_provider_sdk::KEPT_PREDECESSOR_RETIREMENT_RESOURCE_PREFIX,
+        ))
+        .map_err(contract_error)?;
+        observation.capability =
+            CapabilityId::new(DISPLAY_PREDECESSOR_RETIREMENT_CAPABILITY).map_err(contract_error)?;
+        observation.attributes.insert(
+            DISPLAY_PREDECESSOR_RETIREMENT_KEY.into(),
+            ObservedValue::Text("retained".into()),
+        );
+        reason.summary = "Retire the predecessor references and preserve the adopted display layout and its recovery protection".into();
+        let request = PlanDesiredStateRequest {
+            request_id: RequestId::new(format!(
+                "{DISPLAY_PREDECESSOR_RETIREMENT_REQUEST_PREFIX}{operation_id}"
+            ))
+            .map_err(contract_error)?,
+            provider: observation.provider.clone(),
+            resource: observation.resource.clone(),
+            observation_capability: observation.capability.clone(),
+            desired_state: BTreeMap::from([(
+                DISPLAY_PREDECESSOR_RETIREMENT_KEY.into(),
+                format!(
+                    "{}{}",
+                    linura_provider_sdk::KEPT_PREDECESSOR_RETIREMENT_PAYLOAD_PREFIX,
+                    comparison.review_subject.hex(),
+                ),
+            )]),
+            reason,
+        };
+        validate_request_identity(&request)?;
+        let planning_observation = PlanningObservation {
+            provider: observation.provider.clone(),
+            resource: observation.resource.clone(),
+            observation_capability: observation.capability.clone(),
+            authority: observation.authority.as_str().into(),
+            evidence_id: observation.evidence_id(),
+            freshness: PlanningFreshness::Current,
+            attributes: BTreeMap::from([(
+                DISPLAY_PREDECESSOR_RETIREMENT_KEY.into(),
+                "retained".into(),
+            )]),
+        };
+        let plan = DeterministicPlanner
+            .plan_resource(
+                request.request_id.clone(),
+                actor,
+                DesiredResource {
+                    provider: request.provider.clone(),
+                    resource: request.resource.clone(),
+                    observation_capability: request.observation_capability.clone(),
+                    state: request.desired_state.clone(),
+                    reason: request.reason.clone(),
+                },
+                &planning_observation,
+            )
+            .map_err(contract_error)?;
+        let floor = self.registered_managed_risk_floor(&request)?;
+        let candidate = DurableAuthorityControl::<S>::review_kept_predecessor_retirement(
+            CheckedKeptPredecessorPlan {
+                principal: principal.clone(),
+                request: request.clone(),
+                plan,
+                observation,
+            },
+            floor,
+        )?;
+        self.validate_registered_managed_candidate(&candidate)?;
+        if effect_from_candidate(&candidate)? != effect_from_request(&request)? {
+            return Err(contract_error(
+                "retirement review differs from the exact managed effect",
+            ));
+        }
+        let challenge = ManagedApprovalChallenge::from_candidate(&candidate, &request)?;
+        if started.elapsed() >= Duration::from_secs(2) {
+            return Err(contract_error("kept predecessor comparison window expired"));
+        }
+        candidate
+            .display_checkpoint_observation()
+            .require_current(now_ms()?)
+            .map_err(contract_error)?;
+        Ok(KeptPredecessorRetirementReview {
+            comparison,
+            plan: candidate.plan().clone(),
+            challenge,
+        })
+    }
+
+    fn current_kept_predecessor(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        request_id: &RequestId,
+        verifier: &mut dyn IndependentKeptAdoptionVerifier,
+    ) -> Result<CurrentKeptPredecessor, ManagedLifecycleError> {
+        let (history, before) = {
+            let checked = self.checked_display_history()?;
+            let history = self
+                .retained_kept_display_adoption_handoff_checked(&checked, principal, request_id)?;
+            if history.snapshot.state != TransactionState::Committed {
+                return Err(contract_error("kept replacement has no signed commitment"));
+            }
+            let inventory = kept_predecessor_inventory(checked.journal, &history)?;
+            (history, inventory)
+        };
         let material =
             DisplayKeptAdoptionMaterial::decode(&history.text).map_err(contract_error)?;
         let digest = crate::durable_authority::digest_request(&history.request)?;
-        let claim = adoption_claim(
-            &history.snapshot.principal,
-            &material.lineage().release_request,
-            &digest,
-        )?;
-        let key = material_key(&digest)?;
-        let checked = || {
-            let scope = self.checked_display_history()?;
-            let rows = scope
-                .journal
-                .retained_inventory(MAX_RETAINED_INVENTORY_RECORDS, MAX_RETAINED_INVENTORY_BYTES)
-                .map_err(contract_error)?;
-            require_no_other_recovery_claim(
-                scope.journal,
-                &rows,
-                &history.snapshot.principal,
-                &material,
-            )?;
-            kept_predecessor_claim_inventory(&rows, &claim, &key, &material)
-        };
-        let before = checked()?;
         let dispatch = history.handoff.dispatch_digest.as_str();
         let root = verifier
             .observe_root_reference_inventory(&material, dispatch)
@@ -58,34 +217,93 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             ));
         }
         let comparison_started = std::time::Instant::now();
-        let (evidence, live) = self.observe_kept_adoption(principal, &history, verifier)?;
+        let (evidence, live) =
+            self.observe_kept_adoption_with_recheck(principal, &history, verifier, |verifier| {
+                thread::scope(|workers| {
+                    let material = &material;
+                    let native = workers.spawn(move || {
+                        verifier.observe_root_reference_inventory(material, dispatch)
+                    });
+                    let checked = self.checked_display_history()?;
+                    let current = self.retained_kept_display_adoption_handoff_checked(
+                        &checked, principal, request_id,
+                    )?;
+                    let journal = kept_predecessor_inventory(checked.journal, &current)?;
+                    // Release the read scope before joining the independent Root reader.
+                    drop(checked);
+                    let after = native
+                        .join()
+                        .map_err(|_| contract_error("Root reference inventory reader failed"))?
+                        .map_err(contract_error)?;
+                    if current != history || journal != before || after != root {
+                        return Err(contract_error(
+                            "kept replacement or predecessor claim membership changed",
+                        ));
+                    }
+                    if comparison_started.elapsed() >= Duration::from_secs(2) {
+                        return Err(contract_error("kept predecessor comparison window expired"));
+                    }
+                    Ok(())
+                })
+            })?;
         if !evidence.finished || evidence.reservation != root.reservation {
             return Err(contract_error(
                 "replacement protection differs from Root reference inventory",
             ));
         }
-        let (current_root, current_journal) = thread::scope(|workers| {
-            let material = &material;
-            let native = workers
-                .spawn(move || verifier.observe_root_reference_inventory(material, dispatch));
-            let journal = checked();
-            let native = native
-                .join()
-                .map_err(|_| contract_error("Root reference inventory reader failed"))?
-                .map_err(contract_error)?;
-            Ok::<_, ManagedLifecycleError>((native, journal?))
-        })?;
-        if before != current_journal || root != current_root {
-            return Err(contract_error(
-                "kept replacement or predecessor claim membership changed",
-            ));
-        }
+        // The subject stays stable across a fresh revalidation of the same
+        // lifetime and reference set. The actual sample and clocks still
+        // have to be observed again before a separate retirement can begin.
+        let snapshot = &history.snapshot;
+        let subject = digest_parts(
+            "linura.display.kept-predecessor-retirement-subject.v1",
+            [
+                snapshot.principal.as_str().as_bytes(),
+                snapshot.request_id.as_str().as_bytes(),
+                snapshot.transaction_id.as_str().as_bytes(),
+                digest.as_str().as_bytes(),
+                snapshot.binding_digest.as_str().as_bytes(),
+                &snapshot.current_generation.to_be_bytes(),
+                &snapshot.state_version.to_be_bytes(),
+                history.handoff.dispatch_digest.as_bytes(),
+                material.release().lineage().original_dispatch.as_bytes(),
+                material.lineage().release_dispatch.as_bytes(),
+                material.protection().as_str().as_bytes(),
+                root.reservation.to_hex().as_bytes(),
+                root.membership.to_hex().as_bytes(),
+                before.as_str().as_bytes(),
+            ],
+        );
         if comparison_started.elapsed() >= Duration::from_secs(2) {
             return Err(contract_error("kept predecessor comparison window expired"));
         }
         live.require_current(now_ms()?).map_err(contract_error)?;
-        Ok(history.handoff)
+        Ok(CurrentKeptPredecessor {
+            comparison: KeptPredecessorComparison {
+                handoff: history.handoff,
+                review_subject: subject,
+            },
+            observation: live,
+            reason: history.request.reason,
+            started: comparison_started,
+        })
     }
+}
+
+fn kept_predecessor_inventory(
+    journal: &dyn ApprovedRequestJournal,
+    history: &KeptAdoptionHistory,
+) -> Result<ContentDigest, ManagedLifecycleError> {
+    let material = DisplayKeptAdoptionMaterial::decode(&history.text).map_err(contract_error)?;
+    let digest = crate::durable_authority::digest_request(&history.request)?;
+    let principal = &history.snapshot.principal;
+    let claim = adoption_claim(principal, &material.lineage().release_request, &digest)?;
+    let key = material_key(&digest)?;
+    let rows = journal
+        .retained_inventory(MAX_RETAINED_INVENTORY_RECORDS, MAX_RETAINED_INVENTORY_BYTES)
+        .map_err(contract_error)?;
+    require_no_other_recovery_claim(journal, &rows, principal, &material)?;
+    kept_predecessor_claim_inventory(&rows, &claim, &key, &material)
 }
 
 fn require_no_other_recovery_claim(

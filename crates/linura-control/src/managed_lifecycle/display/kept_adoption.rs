@@ -16,6 +16,8 @@ use linura_transaction::{
 use std::sync::Arc;
 
 mod reference_claims;
+pub(crate) use reference_claims::CheckedKeptPredecessorPlan;
+pub use reference_claims::{KeptPredecessorComparison, KeptPredecessorRetirementReview};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeptDisplayAdoptionRequest {
@@ -410,6 +412,26 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         history: &KeptAdoptionHistory,
         verifier: &mut dyn IndependentKeptAdoptionVerifier,
     ) -> Result<(KeptAdoptionEvidence, ObservationEnvelope), ManagedLifecycleError> {
+        self.observe_kept_adoption_with_recheck(principal, history, verifier, |_| {
+            if self
+                .retained_kept_display_adoption_handoff(principal, &history.handoff.request_id)?
+                != *history
+            {
+                return Err(contract_error("kept adoption history changed"));
+            }
+            Ok(())
+        })
+    }
+
+    fn observe_kept_adoption_with_recheck(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        history: &KeptAdoptionHistory,
+        verifier: &mut dyn IndependentKeptAdoptionVerifier,
+        recheck: impl FnOnce(
+            &mut dyn IndependentKeptAdoptionVerifier,
+        ) -> Result<(), ManagedLifecycleError>,
+    ) -> Result<(KeptAdoptionEvidence, ObservationEnvelope), ManagedLifecycleError> {
         let started = std::time::Instant::now();
         let start_wall = now_ms()?;
         let material =
@@ -422,16 +444,12 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 history.dispatched_at,
             )
             .map_err(contract_error)?;
-        let current =
-            self.retained_kept_display_adoption_handoff(principal, &history.handoff.request_id)?;
+        recheck(verifier)?;
         let now = now_ms()?;
-        if current != *history
-            || !((start_wall..=now).contains(&evidence.sampled_from_unix_ms))
+        if !((start_wall..=now).contains(&evidence.sampled_from_unix_ms))
             || started.elapsed() >= Duration::from_secs(2)
         {
-            return Err(contract_error(
-                "kept adoption history or observation window changed",
-            ));
+            return Err(contract_error("kept adoption observation window changed"));
         }
         let observation = evidence.envelope(principal, history, &material, start_wall, now)?;
         Ok((evidence, observation))
@@ -534,8 +552,17 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         principal: &AuthenticatedPrincipal,
         request_id: &RequestId,
     ) -> Result<KeptAdoptionHistory, ManagedLifecycleError> {
-        let pid = PrincipalId::new(principal.as_str()).map_err(contract_error)?;
         let checked = self.checked_display_history()?;
+        self.retained_kept_display_adoption_handoff_checked(&checked, principal, request_id)
+    }
+
+    fn retained_kept_display_adoption_handoff_checked(
+        &self,
+        checked: &CheckedDisplayHistoryRead<'_>,
+        principal: &AuthenticatedPrincipal,
+        request_id: &RequestId,
+    ) -> Result<KeptAdoptionHistory, ManagedLifecycleError> {
+        let pid = PrincipalId::new(principal.as_str()).map_err(contract_error)?;
         let row = checked
             .journal
             .load(&pid, request_id)
@@ -584,7 +611,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             return Err(contract_error("kept adoption predecessor claim differs"));
         }
         self.retained_ordinary_display_kept_intent_checked(
-            &checked,
+            checked,
             principal,
             &material.lineage().release_request,
         )?

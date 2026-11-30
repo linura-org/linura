@@ -645,20 +645,86 @@ fn verify_adoption_dispatch(
         if reason == "kept predecessor comparison window expired"
     ));
     verified_native.delay_root_inventory_on = None;
-    assert_eq!(
+    let mut compare = || {
         value(reopened.verify_kept_predecessor_claims(
             &principal(),
             &handoff.request_id,
-            &mut verified_native
-        )),
-        handoff
+            &mut verified_native,
+        ))
+    };
+    let reference = compare();
+    assert_eq!(reference.handoff, handoff);
+    assert_eq!(compare(), reference);
+    let unrelated = value(RetainedRequest::new(
+        value(PrincipalId::new("unix:uid:1001")),
+        value(RequestId::new("request:fixture:unrelated-to-kept-layout")),
+        b"separately retained material".to_vec(),
+    ));
+    value(journal.retain(&unrelated));
+    let refreshed = compare();
+    assert_eq!(refreshed.handoff, handoff);
+    assert_ne!(refreshed.review_subject, reference.review_subject);
+    let retirement = value(reopened.review_kept_predecessor_retirement(
+        &principal(),
+        actor(true),
+        &handoff.request_id,
+        "retire-kept",
+        &mut verified_native,
+    ));
+    assert_eq!(retirement.comparison, refreshed);
+    assert!(!retirement.plan.execution_authorized());
+    assert_eq!(retirement.challenge.plan_id(), &retirement.plan.id);
+    assert_eq!(
+        retirement.challenge.request_id().as_str(),
+        "request:v010:display-kept-predecessor-retirement:retire-kept"
     );
+    assert_eq!(
+        retirement.challenge.approval_class(),
+        linura_control::ManagedApprovalClass::Administrator
+    );
+    assert_eq!(retirement.plan.changes.len(), 1);
+    assert_eq!(retirement.plan.changes[0].key, "retire_kept_predecessor");
+    assert!(
+        reopened
+            .review_kept_predecessor_retirement(
+                &principal(),
+                actor(false),
+                &handoff.request_id,
+                "retire-kept",
+                &mut verified_native,
+            )
+            .is_err()
+    );
+    verified_native.root_inventory_drifts = true;
+    assert!(
+        reopened
+            .review_kept_predecessor_retirement(
+                &principal(),
+                actor(true),
+                &handoff.request_id,
+                "retire-kept",
+                &mut verified_native,
+            )
+            .is_err()
+    );
+    verified_native.root_inventory_drifts = false;
     let additional_reference = value(RetainedRequest::new(
         value(PrincipalId::new("unix:uid:1001")),
         material.request_id().clone(),
         material.canonical().to_vec(),
     ));
     value(journal.retain(&additional_reference));
+    assert!(
+        reopened
+            .review_kept_predecessor_retirement(
+                &principal(),
+                actor(true),
+                &handoff.request_id,
+                "retire-kept",
+                &mut verified_native,
+            )
+            .is_err()
+    );
     assert!(
         reopened
             .verify_kept_predecessor_claims(&principal(), &handoff.request_id, &mut verified_native)

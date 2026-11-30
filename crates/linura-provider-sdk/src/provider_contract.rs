@@ -377,6 +377,45 @@ pub fn display_kept_adoption_effect_for_payload(
     .map_err(|error| error.to_string())
 }
 
+pub const KEPT_PREDECESSOR_RETIREMENT_RESOURCE_PREFIX: &str = "display:retire-kept-predecessor:";
+pub const KEPT_PREDECESSOR_RETIREMENT_PAYLOAD_PREFIX: &str = "LNKR-SHA256:1:";
+
+/// A named predecessor within the exact replacement topology. The scope
+/// carries correlation only and must be joined to current proof by Control.
+pub fn kept_predecessor_retirement_scope(
+    resource: &ResourceId,
+) -> Result<linura_core::DisplayKeptAdoptionScope, String> {
+    let suffix = resource
+        .as_str()
+        .strip_prefix(KEPT_PREDECESSOR_RETIREMENT_RESOURCE_PREFIX)
+        .ok_or("kept predecessor retirement resource domain differs")?;
+    let adoption = ResourceId::new(format!("display:adopt-kept:{suffix}"))
+        .map_err(|error| error.to_string())?;
+    linura_core::DisplayKeptAdoptionScope::from_resource(&adoption)
+        .map_err(|error| error.to_string())
+}
+
+pub fn display_kept_predecessor_retirement_effect(
+    resource: &ResourceId,
+    payload: &str,
+) -> Result<EffectDescriptor, String> {
+    kept_predecessor_retirement_scope(resource)?;
+    let raw = payload
+        .strip_prefix(KEPT_PREDECESSOR_RETIREMENT_PAYLOAD_PREFIX)
+        .ok_or("kept predecessor retirement digest domain differs")?;
+    let digest = ComponentDigest::parse_hex(raw).map_err(|error| error.to_string())?;
+    if digest.to_hex() != raw || digest == ComponentDigest::from_bytes([0; 32]) {
+        return Err("kept predecessor retirement digest must be canonical and nonzero".into());
+    }
+    EffectDescriptor::new(
+        ProviderId::new("hyprland").map_err(|error| error.to_string())?,
+        resource.clone(),
+        "retire-kept-display-predecessor",
+        payload.as_bytes().to_vec(),
+    )
+    .map_err(|error| error.to_string())
+}
+
 impl EffectDescriptor {
     pub fn new(
         provider: ProviderId,

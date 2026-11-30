@@ -120,6 +120,18 @@ impl ManagedRuntime {
         let Authority1SessionContext { principal, actor } = context;
         let mut result_id = request.as_str().to_owned();
         match step {
+            S21QualificationStep::ReviewKeptPredecessorRetirement => {
+                let review = control
+                    .review_kept_predecessor_retirement(
+                        &principal,
+                        actor,
+                        &request,
+                        &operation,
+                        &mut self.session_verifier,
+                    )
+                    .map_err(|error| error.to_string())?;
+                result_id = review.challenge.request_id().as_str().to_owned();
+            }
             S21QualificationStep::VerifyKeptPredecessorClaims => {
                 control
                     .verify_kept_predecessor_claims(

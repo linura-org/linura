@@ -1388,6 +1388,14 @@ still requires authenticated graph and provenance preimages and independently
 verified live ownership. Full database rollback remains a protected filesystem
 recovery boundary.
 
+The kept-predecessor retirement plan is derived in Control from a committed
+replacement, current independent ownership evidence and the complete sealed
+Root and Control inventories. A dedicated managed operation classifies that
+exact comparison as security-sensitive and requires its own administrator
+challenge. Generic plan clients cannot submit the comparison digest as a
+source. The review consumes the original two-second comparison budget and
+does not prepare a transaction, detach ownership or authorize archival.
+
 ## Private S21 disposable-guest continuation transport
 
 The explicitly enabled `s21-display-qualification` build may register the private

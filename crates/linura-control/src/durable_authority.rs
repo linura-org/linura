@@ -650,6 +650,39 @@ where
         } else {
             previews.authority_candidate(principal.clone(), actor, request)?
         };
+        Self::review_candidate(
+            principal,
+            request_digest,
+            plan,
+            observation,
+            risk_floor,
+            protective,
+        )
+    }
+
+    pub(crate) fn review_kept_predecessor_retirement(
+        input: crate::managed_lifecycle::CheckedKeptPredecessorPlan,
+        risk_floor: TrustedRiskFloor,
+    ) -> Result<DurableAuthorityCandidate, DurableAuthorityError> {
+        let (principal, request, plan, observation) = input.into_parts();
+        Self::review_candidate(
+            principal,
+            digest_request(&request)?,
+            plan,
+            observation,
+            Some(risk_floor),
+            None,
+        )
+    }
+
+    fn review_candidate(
+        principal: AuthenticatedPrincipal,
+        request_digest: ContentDigest,
+        plan: linura_planner::ReconciliationPlan,
+        observation: ObservationEnvelope,
+        risk_floor: Option<TrustedRiskFloor>,
+        protective: Option<crate::protective_lock_execution::ProtectiveLockContext>,
+    ) -> Result<DurableAuthorityCandidate, DurableAuthorityError> {
         if plan.status != linura_planner::PlanStatus::ChangeProposed
             || plan.changes.is_empty()
             || plan.execution_authorized()

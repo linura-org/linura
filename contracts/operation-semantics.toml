@@ -117,6 +117,16 @@ observation_capability = "display.kept-adoption.observe"
 resource_prefix = "display:adopt-kept:"
 change_keys = ["adopt_kept"]
 
+[registered_operations.managed-display-predecessor-retirement]
+operation_id = "operation:display.layout.retire-kept-predecessor"
+class = "managed-external-effect"
+risk_floor = "security-sensitive"
+risk_floor_rule_id = "operation-registry.managed-display-predecessor-retirement.risk-floor"
+provider = "hyprland-recovery"
+observation_capability = "display.kept-predecessor-retirement.observe"
+resource_prefix = "display:retire-kept-predecessor:"
+change_keys = ["retire_kept_predecessor"]
+
 [registered_operations.managed-display-layout]
 operation_id = "operation:display.layout.apply"
 class = "managed-external-effect"

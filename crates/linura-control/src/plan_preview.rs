@@ -438,6 +438,15 @@ impl PlanPreviewControl {
     ) -> Result<(ReconciliationPlan, ObservationEnvelope), PlanPreviewControlError> {
         if input.request.provider.as_str() == linura_observation::DISPLAY_RECOVERY_PROVIDER {
             if input.request.observation_capability.as_str()
+                == crate::operation_registry::DISPLAY_PREDECESSOR_RETIREMENT_CAPABILITY
+            {
+                return Err(PlanPreviewControlError::Planning {
+                    reason:
+                        "kept predecessor retirement requires a live Control reference comparison"
+                            .into(),
+                });
+            }
+            if input.request.observation_capability.as_str()
                 == crate::display_kept_adoption_plan::CAPABILITY
             {
                 return self.build_fresh_kept_display_adoption_plan(

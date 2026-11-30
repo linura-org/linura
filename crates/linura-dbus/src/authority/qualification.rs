@@ -24,6 +24,7 @@ pub enum S21QualificationStep {
     VerifyPendingKeptAdoption,
     CompleteKeptAdoption,
     VerifyKeptPredecessorClaims,
+    ReviewKeptPredecessorRetirement,
 }
 
 fn canonical_hex(text: &str) -> bool {
@@ -48,6 +49,7 @@ impl S21QualificationStep {
             Self::VerifyPendingKeptAdoption => "verify-pending-kept-adoption",
             Self::CompleteKeptAdoption => "complete-kept-adoption",
             Self::VerifyKeptPredecessorClaims => "verify-kept-predecessor-claims",
+            Self::ReviewKeptPredecessorRetirement => "review-predecessor-retirement",
         }
     }
 
@@ -64,17 +66,22 @@ impl S21QualificationStep {
             "verify-pending-kept-adoption" => Self::VerifyPendingKeptAdoption,
             "complete-kept-adoption" => Self::CompleteKeptAdoption,
             "verify-kept-predecessor-claims" => Self::VerifyKeptPredecessorClaims,
+            "review-predecessor-retirement" => Self::ReviewKeptPredecessorRetirement,
             _ => return Err("unknown S21 qualification step".into()),
         };
         let prefix = match step {
             Self::BeginOrdinaryRelease => linura_protocol::DISPLAY_LAYOUT_REQUEST_PREFIX,
             Self::VerifyPendingKeptAdoption
             | Self::CompleteKeptAdoption
-            | Self::VerifyKeptPredecessorClaims => "request:v010:display-kept-adoption:",
+            | Self::VerifyKeptPredecessorClaims
+            | Self::ReviewKeptPredecessorRetirement => "request:v010:display-kept-adoption:",
             _ => "request:v010:display-ordinary-release:",
         };
         if !request.strip_prefix(prefix).is_some_and(canonical_hex)
-            || if step == Self::BeginOrdinaryRelease {
+            || if matches!(
+                step,
+                Self::BeginOrdinaryRelease | Self::ReviewKeptPredecessorRetirement
+            ) {
                 !canonical_hex(operation)
             } else {
                 !operation.is_empty()
@@ -300,5 +307,13 @@ mod tests {
             );
             assert!(S21QualificationStep::decode(stage.as_str(), &ordinary, "").is_err());
         }
+        let review = S21QualificationStep::ReviewKeptPredecessorRetirement;
+        let operation = "2".repeat(64);
+        assert_eq!(
+            S21QualificationStep::decode(review.as_str(), &request, &operation),
+            Ok(review)
+        );
+        assert!(S21QualificationStep::decode(review.as_str(), &request, "").is_err());
+        assert!(S21QualificationStep::decode(review.as_str(), &ordinary, &operation).is_err());
     }
 }

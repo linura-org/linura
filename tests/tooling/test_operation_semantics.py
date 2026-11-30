@@ -516,6 +516,12 @@ class OperationSemanticsContractTests(unittest.TestCase):
                 "adopt_kept",
                 "display:adopt-kept:",
             ),
+            (
+                "predecessor-retirement",
+                "display.kept-predecessor-retirement.observe",
+                "retire_kept_predecessor",
+                "display:retire-kept-predecessor:",
+            ),
         ):
             for field, replacement in (
                 (
