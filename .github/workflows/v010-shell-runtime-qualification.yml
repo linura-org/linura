@@ -1705,7 +1705,8 @@ jobs:
           SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$SOURCE_SHA")"
           export SOURCE_DATE_EPOCH CARGO_INCREMENTAL=0 TZ=UTC LANG=C.UTF-8 LC_ALL=C.UTF-8
           export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/workspace"
-          cargo build --locked --release -p linura-authorityd --features s21-display-qualification \
+          LINURA_S21_QUALIFICATION_SOURCE_SHA="$SOURCE_SHA" \
+            cargo build --locked --release -p linura-authorityd --features s21-display-qualification \
             --target "$RELEASE_TARGET" --target-dir "$LINURA_CARGO_TARGET"
           install -m 0755 "$release/linura-authorityd" "$staging/authority/linura-authorityd"
           authority_sha="$(sha256sum "$staging/authority/linura-authorityd" | cut -d' ' -f1)"

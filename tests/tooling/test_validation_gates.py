@@ -5866,6 +5866,19 @@ class ValidationGateTests(unittest.TestCase):
             any("exact-source environment" in e for e in gates.check(self.root))
         )
 
+    def test_s21_guest_authority_build_requires_the_checked_out_source(self):
+        self.change(
+            ".github/workflows/v010-shell-runtime-qualification.yml",
+            'LINURA_S21_QUALIFICATION_SOURCE_SHA="$SOURCE_SHA"',
+            'LINURA_S21_QUALIFICATION_SOURCE_SHA="${GITHUB_SHA}"',
+        )
+        self.assertTrue(
+            any(
+                "layout-cases: missing exact-source executable binding" in error
+                for error in gates.check(self.root)
+            )
+        )
+
     def test_xtask_tests_cannot_be_replaced_with_a_comment(self):
         self.change(
             "tools/xtask/src/main.rs",

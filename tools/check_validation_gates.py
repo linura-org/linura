@@ -3672,6 +3672,9 @@ def check(root: Path = ROOT) -> list[str]:
     layout_source = workflow_step(
         layout_cases, 4, "name", "Assert exact source for S21 display effects"
     )
+    layout_bundle = workflow_step(
+        layout_cases, 4, "name", "Stage the exact-source S21 disposable display bundle"
+    )
     require(
         re.findall(r"(?m)^    if: (.+)$", layout_cases)
         == [
@@ -3691,6 +3694,13 @@ def check(root: Path = ROOT) -> list[str]:
         )
         and '"$LINURA_WORK_DIR/s21-candidate" --source-sha "$SOURCE_SHA"'
         in layout_cases
+        and step_is_unconditional(layout_bundle, 4)
+        and re.search(
+            r'^ +LINURA_S21_QUALIFICATION_SOURCE_SHA="\$SOURCE_SHA" \\\n'
+            r" +cargo build --locked --release -p linura-authorityd --features s21-display-qualification \\\n",
+            layout_bundle or "",
+            re.MULTILINE,
+        )
         and "-attempt-${{ github.run_attempt }}-unqualified" in layout_cases,
         "v0.10 shell-runtime layout-cases: missing exact-source executable binding or unqualified case isolation",
     )
