@@ -3701,6 +3701,7 @@ def check(root: Path = ROOT) -> list[str]:
             layout_bundle or "",
             re.MULTILINE,
         )
+        is not None
         and "-attempt-${{ github.run_attempt }}-unqualified" in layout_cases,
         "v0.10 shell-runtime layout-cases: missing exact-source executable binding or unqualified case isolation",
     )
