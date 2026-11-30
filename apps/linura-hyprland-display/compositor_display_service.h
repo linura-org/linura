@@ -41,6 +41,8 @@ class CompositorDisplayService final
     [[nodiscard]] std::optional<Phase> status(const Correlation &) const;
     [[nodiscard]] bool confirm(const Correlation &);
     [[nodiscard]] bool confirmKeptAdoption(const Correlation &);
+    [[nodiscard]] bool retireKeptPredecessor(const Correlation &, std::string_view,
+                                             std::string_view);
     [[nodiscard]] bool restore(const Correlation &);
     [[nodiscard]] bool fenced() const noexcept;
 

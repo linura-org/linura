@@ -78,7 +78,8 @@ std::map<std::pair<IPointer *, std::uint32_t>, WP<IPointer>> heldButtons;
 
 bool protectionAllowsScene(const ProtectedInteraction::Scope &scope, bool originalRestoration)
 {
-    if (scope.purpose == ProtectedInteraction::Purpose::KeptAdoption)
+    if (scope.purpose == ProtectedInteraction::Purpose::KeptAdoption ||
+        scope.purpose == ProtectedInteraction::Purpose::KeptPredecessorRetirement)
         return scope.keptAdoption && keptAdoptionReviewProtectionCurrent(*scope.keptAdoption);
     return originalRestoration || scope.purpose == ProtectedInteraction::Purpose::Recovery
                ? startupRecoveryAvailable()
@@ -261,6 +262,9 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
     std::shared_ptr<NativeData> predecessor;
     std::unique_ptr<KeptAdoptionGrant> keptAdoptionGrant;
     bool keptAdoptionConfirmed = false;
+    bool keptRetirementDetached = false;
+    std::string keptRetirementReview;
+    std::string keptPredecessorRetirement;
     bool keptAdoptionAttempted = false;
     bool successorAttempted = false, successorPreparing = false;
     bool successorOriginalRequired = true;
@@ -428,8 +432,9 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
                 mutationFault = true;
             else
                 mutationClock = *clock;
-            if (terminalActive && (clock->unixMs >= interaction.scope().deadlineUnixMs ||
-                                   clock->bootMs >= interaction.scope().deadlineBootMs))
+            if (terminalActive && !keptRetirementDetached &&
+                (clock->unixMs >= interaction.scope().deadlineUnixMs ||
+                 clock->bootMs >= interaction.scope().deadlineBootMs))
                 mutationFault = true;
             if ((decisionActive || (terminalActive && !terminalConsumed)) &&
                 !interaction.refresh(*facts, *clock))
@@ -786,6 +791,44 @@ class PinnedMutation final : public MutationProtection
     {
         data_->keptAdoptionConfirmed = true;
     }
+    bool retireKeptPredecessor(std::string_view retirement, std::string_view comparison) override
+    {
+        if (data_ != mutationFence || !data_->keptAdoptionGrant || !data_->keptAdoptionConfirmed ||
+            data_->interaction.scope().purpose !=
+                ProtectedInteraction::Purpose::KeptPredecessorRetirement ||
+            !data_->terminalActive || !data_->terminalConsumed ||
+            data_->keptRetirementReview != comparison ||
+            !data_->keptPredecessorRetirement.empty() || heldInput().any ||
+            !OriginalGrantCodec::digest(retirement) || !readKeptAdoptionPresentation())
+            return false;
+        const auto prior = data_->predecessor;
+        if (prior &&
+            (!prior->ordinaryRelease || !prior->nativePowerRetired || !prior->retiredCurrent ||
+             !prior->terminalBound || !OriginalGrantCodec::digest(prior->bound.dispatchDigest)))
+            return false;
+        if (heldInput().any || !data_->keptAdoptionGrant->spendRetirement(retirement) ||
+            heldInput().any || !readKeptAdoptionPresentation())
+            return false;
+        // Only the completed replacement retains presentation and recovery
+        // protection. The old scene is never asked to restore or write modes.
+        if (prior) {
+            if (prior->timer) {
+                wl_event_source_remove(prior->timer);
+                prior->timer = nullptr;
+            }
+            prior->mutation = false;
+            prior->closed = true;
+            data_->predecessor.reset();
+        }
+        data_->keptPredecessorRetirement = std::string(retirement);
+        if (heldInput().any || !readKeptAdoptionPresentation() ||
+            !data_->keptAdoptionGrant->confirmDetachment(retirement))
+            return false;
+        // Keep the new consumed epoch and its opaque frame protection after
+        // detachment. Only the completed Root exchange ends the review timer.
+        data_->keptRetirementDetached = true;
+        return true;
+    }
     bool consumeRevertDecision() override
     {
         return consumeDecision(ProtectedInteraction::Purpose::Revert);
@@ -1120,6 +1163,30 @@ class PinnedScene final : public ProtectedScene
         data->decisionActive = false;
         data->ordinaryRelease = data->terminalActive = true;
         data->terminalMaterial = material;
+        data->invalidateFrames();
+        return reconfigureReview();
+    }
+    bool beginKeptPredecessorRetirement(ProtectedInteraction::Scope scope,
+                                        std::string_view adoption,
+                                        std::string_view comparison) override
+    {
+        if (data != mutationFence || !data->keptAdoptionConfirmed || data->terminalActive ||
+            !data->keptRetirementReview.empty() || adoption != data->bound.dispatchDigest ||
+            !OriginalGrantCodec::digest(comparison) || heldInput().any ||
+            !readKeptAdoptionPresentation() || heldInput().any)
+            return false;
+        scope.keptAdoption = data->interaction.scope().keptAdoption;
+        const auto clock = compositorClock();
+        const auto epoch = std::max(nextEpoch, data->interaction.epoch() + 1);
+        if (!clock || epoch >= std::numeric_limits<std::uint64_t>::max() - 1)
+            return false;
+        auto review = ProtectedInteraction::start(scope, data->stableInventory, *clock, epoch);
+        if (!review || !scopes.reserve(scope, *clock))
+            return false;
+        nextEpoch = epoch + 1;
+        data->interaction = std::move(*review);
+        data->terminalActive = true;
+        data->keptRetirementReview = std::string(comparison);
         data->invalidateFrames();
         return reconfigureReview();
     }
@@ -1894,7 +1961,9 @@ namespace {
 bool startupBlocksProtectedScene()
 {
     const auto data = active.lock();
-    if (data && data->interaction.scope().purpose == ProtectedInteraction::Purpose::KeptAdoption)
+    if (data && (data->interaction.scope().purpose == ProtectedInteraction::Purpose::KeptAdoption ||
+                 data->interaction.scope().purpose ==
+                     ProtectedInteraction::Purpose::KeptPredecessorRetirement))
         return !protectionAllowsScene(data->interaction.scope(), false);
     return startupBlocked() &&
            !(data && protectionAllowsScene(data->interaction.scope(), data->originalRestoration));
@@ -2380,7 +2449,8 @@ std::optional<std::string> readKeptAdoptionPresentation()
         return std::nullopt;
     return "{\"schema\":1,\"dispatch\":\"" + data->bound.dispatchDigest + "\",\"reservation\":\"" +
            data->keptAdoptionGrant->reservationDigest() + "\",\"retained_predecessor\":\"" +
-           (prior ? prior->bound.dispatchDigest : "none") +
+           (prior ? prior->bound.dispatchDigest : "none") + "\",\"predecessor_retirement\":\"" +
+           (data->keptPredecessorRetirement.empty() ? "none" : data->keptPredecessorRetirement) +
            "\",\"finished\":" + (data->keptAdoptionConfirmed ? "true" : "false") +
            ",\"sampled_unix_ms\":" + std::to_string(started->unixMs) +
            ",\"sampled_boot_ms\":" + std::to_string(started->bootMs) +

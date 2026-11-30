@@ -57,6 +57,19 @@ impl linura_control::KeptDisplayAdoptionAuthorizer for NativeSessionApprovalAuth
     }
 }
 
+impl linura_control::KeptPredecessorRetirementAuthorizer for NativeSessionApprovalAuthorizer {
+    fn authorize_predecessor_retirement(
+        &self,
+        review: &linura_control::KeptPredecessorRetirementApproval<'_>,
+    ) -> Result<TrustedHumanApproval, String> {
+        crate::display_approval::authorize_kept_predecessor_retirement(
+            &self.channel,
+            &self.principal,
+            review,
+        )
+    }
+}
+
 impl ManagedApprovalAuthorizer for NativeSessionApprovalAuthorizer {
     fn authorize(
         &self,

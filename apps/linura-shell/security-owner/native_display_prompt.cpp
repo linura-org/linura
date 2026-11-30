@@ -23,6 +23,7 @@ bool NativeDisplayPromptScope::valid() const noexcept
     return validDigest(digest) && deadlineUnixMs != 0 && deadlineBootMs != 0 &&
            (purpose == Purpose::Apply || purpose == Purpose::Keep || purpose == Purpose::Revert ||
             purpose == Purpose::Recovery || purpose == Purpose::Finalization ||
-            purpose == Purpose::OrdinaryRelease || purpose == Purpose::KeptAdoption);
+            purpose == Purpose::OrdinaryRelease || purpose == Purpose::KeptAdoption ||
+            purpose == Purpose::KeptPredecessorRetirement);
 }
 } // namespace Linura::SecurityOwner

@@ -70,6 +70,18 @@ void material(const QString &kind)
     assert(text.toUtf8() == bytes);
     const auto parsed = NativeDisplayKeptAdoptionIntent::parse(text);
     assert(parsed && parsed->canonicalText() == text && parsed->outputs().size() == 3);
+    const auto dispatch = QString(64, QLatin1Char('a'));
+    const auto comparison = QString(64, QLatin1Char('b'));
+    const auto encodeReview = [&](const QString &scope, const QString &digest) {
+        return QStringLiteral("LNKR-REVIEW:1\n%1\n%2\n%3").arg(scope, digest, text);
+    };
+    const auto review = NativeKeptPredecessorReview::parse(encodeReview(dispatch, comparison));
+    assert(review && review->adoptionDispatch == dispatch && review->comparison == comparison &&
+           review->adoption.canonicalText() == text);
+    assert(!NativeKeptPredecessorReview::parse(text));
+    assert(
+        !NativeKeptPredecessorReview::parse(encodeReview(dispatch, QString(64, QLatin1Char('0')))));
+    assert(!NativeKeptPredecessorReview::parse(encodeReview(dispatch.toUpper(), comparison)));
     assert(parsed->release().outcome == NativeDisplayOrdinaryReleaseIntent::Outcome::Keep);
     assert((parsed->current().baseline.encode() == parsed->current().desired.encode()) ==
            (kind == QLatin1String("root")));

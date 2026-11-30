@@ -157,6 +157,13 @@ bool CompositorDisplayService::confirmKeptAdoption(const Correlation &correlatio
     recordPhase();
     return true;
 }
+
+bool CompositorDisplayService::retireKeptPredecessor(const Correlation &correlation,
+                                                     std::string_view retirement,
+                                                     std::string_view comparison)
+{
+    return active_ && active_->retireKeptPredecessor(correlation, retirement, comparison);
+}
 bool CompositorDisplayService::restore(const Correlation &correlation)
 {
     const auto now = compositorClock();

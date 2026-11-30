@@ -1121,13 +1121,17 @@ fn directory(fd: &OwnedFd, uid: u32, final_directory: bool) -> Result<(), String
     Ok(())
 }
 fn open() -> Result<OwnedFd, String> {
+    open_root_directory(DIRECTORY)
+}
+
+fn open_root_directory(path: &str) -> Result<OwnedFd, String> {
     if !rustix::process::geteuid().is_root() {
         return Err(unavailable());
     }
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
     let mut fd = fs::open("/", flags, Mode::empty()).map_err(|_| unavailable())?;
     directory(&fd, 0, false)?;
-    let parts: Vec<_> = std::path::Path::new(DIRECTORY).components().collect();
+    let parts: Vec<_> = std::path::Path::new(path).components().collect();
     for (i, part) in parts.iter().enumerate().skip(1) {
         let Component::Normal(part) = part else {
             return Err(unavailable());
@@ -2051,6 +2055,15 @@ fn kept_adoption_reference_inventory_at(
     uid: u32,
     record: &NativeKeptAdoptionCheckpoint,
 ) -> Result<(String, String), String> {
+    read_kept_adoption_inventory_at(fd, uid, record, |_, _, _, _| Ok(()))
+}
+
+fn read_kept_adoption_inventory_at(
+    fd: &OwnedFd,
+    uid: u32,
+    record: &NativeKeptAdoptionCheckpoint,
+    mut observe_member: impl FnMut(&std::ffi::CStr, Kind, ComponentDigest, &[u8]) -> Result<(), String>,
+) -> Result<(String, String), String> {
     directory(fd, uid, true)?;
     fs::flock(fd, FlockOperation::NonBlockingLockShared).map_err(|_| unavailable())?;
     let result = (|| {
@@ -2065,10 +2078,11 @@ fn kept_adoption_reference_inventory_at(
             if members.len() >= MAX_RECORDS {
                 return Err(unavailable());
             }
-            let (kind, _, bytes) = read_named_record(fd, uid, name)?;
+            let (kind, dispatch, bytes) = read_named_record(fd, uid, name)?;
             lineage.observe(kind, &bytes)?;
+            observe_member(name, kind, dispatch, &bytes)?;
             if members
-                .insert(name.to_bytes().to_vec(), Sha256::digest(&bytes))
+                .insert(name.to_bytes().to_vec(), Sha256::digest(&bytes).into())
                 .is_some()
             {
                 return Err(unavailable());
@@ -2084,20 +2098,24 @@ fn kept_adoption_reference_inventory_at(
         {
             return Err(unavailable());
         }
-        let mut digest = Sha256::new();
-        digest.update(b"linura.display.root-kept-reference-inventory.v1\0");
-        for (name, bytes) in members {
-            digest.update((name.len() as u64).to_be_bytes());
-            digest.update(name);
-            digest.update(bytes);
-        }
         Ok((
             predecessor.to_owned(),
-            ComponentDigest::from_bytes(digest.finalize().into()).to_hex(),
+            kept_reference_inventory_digest(&members).to_hex(),
         ))
     })();
     fs::flock(fd, FlockOperation::Unlock).map_err(|_| unavailable())?;
     result
+}
+
+fn kept_reference_inventory_digest(members: &BTreeMap<Vec<u8>, [u8; 32]>) -> ComponentDigest {
+    let mut digest = Sha256::new();
+    digest.update(b"linura.display.root-kept-reference-inventory.v1\0");
+    for (name, bytes) in members {
+        digest.update((name.len() as u64).to_be_bytes());
+        digest.update(name);
+        digest.update(bytes);
+    }
+    ComponentDigest::from_bytes(digest.finalize().into())
 }
 
 pub(super) fn reserve_finalization(
@@ -3160,5 +3178,8 @@ fn read_ordinary_successor_at(
     }
 }
 
+#[cfg(test)]
+mod archive;
+pub(super) mod retirement;
 #[cfg(test)]
 pub(super) mod tests;

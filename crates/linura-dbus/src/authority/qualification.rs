@@ -25,6 +25,8 @@ pub enum S21QualificationStep {
     CompleteKeptAdoption,
     VerifyKeptPredecessorClaims,
     ReviewKeptPredecessorRetirement,
+    BeginKeptPredecessorRetirement,
+    CompleteKeptPredecessorRetirement,
 }
 
 fn canonical_hex(text: &str) -> bool {
@@ -50,6 +52,8 @@ impl S21QualificationStep {
             Self::CompleteKeptAdoption => "complete-kept-adoption",
             Self::VerifyKeptPredecessorClaims => "verify-kept-predecessor-claims",
             Self::ReviewKeptPredecessorRetirement => "review-predecessor-retirement",
+            Self::BeginKeptPredecessorRetirement => "begin-predecessor-retirement",
+            Self::CompleteKeptPredecessorRetirement => "complete-predecessor-retirement",
         }
     }
 
@@ -67,6 +71,8 @@ impl S21QualificationStep {
             "complete-kept-adoption" => Self::CompleteKeptAdoption,
             "verify-kept-predecessor-claims" => Self::VerifyKeptPredecessorClaims,
             "review-predecessor-retirement" => Self::ReviewKeptPredecessorRetirement,
+            "begin-predecessor-retirement" => Self::BeginKeptPredecessorRetirement,
+            "complete-predecessor-retirement" => Self::CompleteKeptPredecessorRetirement,
             _ => return Err("unknown S21 qualification step".into()),
         };
         let prefix = match step {
@@ -74,13 +80,19 @@ impl S21QualificationStep {
             Self::VerifyPendingKeptAdoption
             | Self::CompleteKeptAdoption
             | Self::VerifyKeptPredecessorClaims
-            | Self::ReviewKeptPredecessorRetirement => "request:v010:display-kept-adoption:",
+            | Self::ReviewKeptPredecessorRetirement
+            | Self::BeginKeptPredecessorRetirement => "request:v010:display-kept-adoption:",
+            Self::CompleteKeptPredecessorRetirement => {
+                "request:v010:display-kept-predecessor-retirement:"
+            }
             _ => "request:v010:display-ordinary-release:",
         };
         if !request.strip_prefix(prefix).is_some_and(canonical_hex)
             || if matches!(
                 step,
-                Self::BeginOrdinaryRelease | Self::ReviewKeptPredecessorRetirement
+                Self::BeginOrdinaryRelease
+                    | Self::ReviewKeptPredecessorRetirement
+                    | Self::BeginKeptPredecessorRetirement
             ) {
                 !canonical_hex(operation)
             } else {
@@ -307,13 +319,28 @@ mod tests {
             );
             assert!(S21QualificationStep::decode(stage.as_str(), &ordinary, "").is_err());
         }
-        let review = S21QualificationStep::ReviewKeptPredecessorRetirement;
         let operation = "2".repeat(64);
-        assert_eq!(
-            S21QualificationStep::decode(review.as_str(), &request, &operation),
-            Ok(review)
+        for stage in [
+            S21QualificationStep::ReviewKeptPredecessorRetirement,
+            S21QualificationStep::BeginKeptPredecessorRetirement,
+        ] {
+            assert_eq!(
+                S21QualificationStep::decode(stage.as_str(), &request, &operation),
+                Ok(stage)
+            );
+            assert!(S21QualificationStep::decode(stage.as_str(), &request, "").is_err());
+            assert!(S21QualificationStep::decode(stage.as_str(), &ordinary, &operation).is_err());
+        }
+        let complete = S21QualificationStep::CompleteKeptPredecessorRetirement;
+        let retirement = request.replace(
+            "display-kept-adoption",
+            "display-kept-predecessor-retirement",
         );
-        assert!(S21QualificationStep::decode(review.as_str(), &request, "").is_err());
-        assert!(S21QualificationStep::decode(review.as_str(), &ordinary, &operation).is_err());
+        assert_eq!(
+            S21QualificationStep::decode(complete.as_str(), &retirement, ""),
+            Ok(complete)
+        );
+        assert!(S21QualificationStep::decode(complete.as_str(), &request, "").is_err());
+        assert!(S21QualificationStep::decode(complete.as_str(), &retirement, &operation).is_err());
     }
 }

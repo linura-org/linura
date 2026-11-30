@@ -256,6 +256,15 @@ bool DisplayTransaction::confirmKeptAdoption(const Correlation &correlation, Clo
 {
     return confirmExact(correlation, now, true);
 }
+
+bool DisplayTransaction::retireKeptPredecessor(const Correlation &correlation,
+                                               std::string_view retirement,
+                                               std::string_view comparison)
+{
+    return correlation == correlation_ && phase_ == Phase::Confirmed && protection_ &&
+           protection_->keptAdoption() &&
+           protection_->retireKeptPredecessor(retirement, comparison);
+}
 bool DisplayTransaction::confirmExact(const Correlation &correlation, ClockSample now,
                                       bool adoption)
 {

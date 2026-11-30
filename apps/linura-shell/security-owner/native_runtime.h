@@ -104,6 +104,10 @@ class NativeRuntime final : public QObject
                                                           const NativeDisplayCorrelation &,
                                                           const QString &sampleDigest,
                                                           quint64 sampledBootMs, int grant);
+    [[nodiscard]] std::optional<quint32>
+    retireKeptPredecessor(const QDBusMessage &, const NativeDisplayKeptAdoptionIntent &,
+                          const NativeDisplayCorrelation &, const QString &retirement,
+                          const QString &comparison);
     [[nodiscard]] std::optional<quint32> finishKeptAdoption(const QDBusMessage &,
                                                             const NativeDisplayKeptAdoptionIntent &,
                                                             const NativeDisplayCorrelation &);

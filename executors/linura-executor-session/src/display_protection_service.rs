@@ -390,6 +390,21 @@ type OrdinaryRootPowerRead = (Vec<u8>, Vec<u8>, Vec<u8>, bool);
 type OriginalRootPowerRead = (Vec<u8>, Vec<u8>, Vec<u8>, bool);
 
 trait ProtectionPort: Clone + Send + Sync + 'static {
+    fn arm_kept_retirement(
+        &self,
+        _sender: &str,
+        _arm: kept_adoption::KeptRetirementArm,
+    ) -> zbus::fdo::Result<bool> {
+        Err(unavailable())
+    }
+    fn read_kept_retirement(
+        &self,
+        _sender: &str,
+        _adoption: ComponentDigest,
+        _retirement: ComponentDigest,
+    ) -> zbus::fdo::Result<(String, String, String, String)> {
+        Err(unavailable())
+    }
     fn read_kept_adoption_spend(
         &self,
         sender: &str,
@@ -691,9 +706,28 @@ fn serve_grant_witness(
 
 fn serve_live_grant(
     writer: &mut UnixStream,
+    authenticate: impl FnMut(&rustix::net::UCred) -> zbus::fdo::Result<()>,
+    verify: impl FnMut() -> zbus::fdo::Result<()>,
+    finish: Option<impl FnOnce() -> zbus::fdo::Result<()>>,
+) -> zbus::fdo::Result<()> {
+    serve_live_grant_with_retirement(writer, authenticate, verify, finish, None)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum KeptRetirementSocketPhase {
+    Spend,
+    Detached,
+}
+
+type KeptRetirementSocket<'a> =
+    dyn FnMut(KeptRetirementSocketPhase, ComponentDigest) -> zbus::fdo::Result<()> + 'a;
+
+fn serve_live_grant_with_retirement(
+    writer: &mut UnixStream,
     mut authenticate: impl FnMut(&rustix::net::UCred) -> zbus::fdo::Result<()>,
     mut verify: impl FnMut() -> zbus::fdo::Result<()>,
     mut finish: Option<impl FnOnce() -> zbus::fdo::Result<()>>,
+    mut retirement: Option<&mut KeptRetirementSocket<'_>>,
 ) -> zbus::fdo::Result<()> {
     writer.set_nonblocking(false).map_err(|_| unavailable())?;
     writer
@@ -745,25 +779,71 @@ fn serve_live_grant(
         if request[8..] != sequence.to_be_bytes() {
             return Err(unavailable());
         }
+        let deadline = pending_deadline.ok_or_else(unavailable)?;
+        let mut body = [0; 32];
         let terminal = match &request[..8] {
-            b"LNRV:1\n\0" => None,
-            b"LNKT:1\n\0" => Some(finish.take().ok_or_else(unavailable)?),
+            b"LNRV:1\n\0" => {
+                verify()?;
+                false
+            }
+            b"LNKT:1\n\0" => {
+                let complete = finish.take().ok_or_else(unavailable)?;
+                verify()?;
+                complete()?;
+                false
+            }
+            b"LNKD:1\n\0" | b"LNKE:1\n\0" => {
+                let retire = retirement.as_mut().ok_or_else(unavailable)?;
+                let mut offset = 0;
+                while offset < body.len() {
+                    writer
+                        .set_read_timeout(Some(live_frame_remaining(deadline)?))
+                        .map_err(|_| unavailable())?;
+                    let end =
+                        (offset + super::native_message::MAX_CREDENTIAL_CHUNK).min(body.len());
+                    let (count, sender) =
+                        super::native_message::read_chunk(writer, &mut body[offset..end])
+                            .map_err(|_| unavailable())?;
+                    authenticate(&sender)?;
+                    if count == 0 {
+                        return Err(unavailable());
+                    }
+                    offset += count;
+                }
+                if body == [0; 32] {
+                    return Err(unavailable());
+                }
+                let phase = if &request[..8] == b"LNKD:1\n\0" {
+                    KeptRetirementSocketPhase::Spend
+                } else {
+                    KeptRetirementSocketPhase::Detached
+                };
+                verify()?;
+                live_frame_remaining(deadline)?;
+                retire(phase, ComponentDigest::from_bytes(body))?;
+                true
+            }
             _ => return Err(unavailable()),
         };
-        verify()?;
-        if let Some(terminal) = terminal {
-            terminal()?;
-        }
-        let remaining = pending_deadline
-            .and_then(|deadline| deadline.checked_duration_since(Instant::now()))
-            .filter(|value| !value.is_zero())
-            .ok_or_else(unavailable)?;
         writer
-            .set_write_timeout(Some(remaining))
+            .set_write_timeout(Some(live_frame_remaining(deadline)?))
             .map_err(|_| unavailable())?;
         writer.write_all(&request).map_err(|_| unavailable())?;
+        if terminal {
+            writer
+                .set_write_timeout(Some(live_frame_remaining(deadline)?))
+                .map_err(|_| unavailable())?;
+            writer.write_all(&body).map_err(|_| unavailable())?;
+        }
         sequence = sequence.checked_add(1).ok_or_else(unavailable)?;
     }
+}
+
+fn live_frame_remaining(deadline: Instant) -> zbus::fdo::Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|value| !value.is_zero())
+        .ok_or_else(unavailable)
 }
 
 fn write_grant(
@@ -951,6 +1031,21 @@ impl NativeProtection {
 }
 
 impl ProtectionPort for NativeProtection {
+    fn arm_kept_retirement(
+        &self,
+        sender: &str,
+        arm: kept_adoption::KeptRetirementArm,
+    ) -> zbus::fdo::Result<bool> {
+        Self::arm_kept_retirement(self, sender, arm)
+    }
+    fn read_kept_retirement(
+        &self,
+        sender: &str,
+        adoption: ComponentDigest,
+        retirement: ComponentDigest,
+    ) -> zbus::fdo::Result<(String, String, String, String)> {
+        self.observe_kept_retirement(sender, adoption, retirement)
+    }
     fn read_kept_adoption_references(
         &self,
         sender: &str,
@@ -2310,6 +2405,58 @@ impl<P: ProtectionPort> ProtectionService<P> {
         })
         .await
     }
+    #[zbus(out_args("armed"))]
+    async fn arm_kept_retirement(
+        &self,
+        adoption_dispatch: &str,
+        retirement_dispatch: &str,
+        reservation_digest: &str,
+        inventory_digest: &str,
+        deadline_unix_and_boot_ms: (u64, u64),
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<bool> {
+        let sender = sender(&header)?;
+        let arm = kept_adoption::KeptRetirementArm {
+            adoption: dispatch(adoption_dispatch)?,
+            retirement: dispatch(retirement_dispatch)?,
+            reservation: dispatch(reservation_digest)?,
+            inventory: dispatch(inventory_digest)?,
+            wall_ms: deadline_unix_and_boot_ms.0,
+            boot_ms: deadline_unix_and_boot_ms.1,
+        };
+        let slot = StartupSlot::enter(&self.original_pending)?;
+        let service = self.clone();
+        blocking::unblock(move || {
+            let _slot = slot;
+            service.port.arm_kept_retirement(&sender, arm)
+        })
+        .await
+    }
+    #[zbus(out_args(
+        "reservation_digest",
+        "predecessor_dispatch",
+        "inventory_digest",
+        "retirement_receipt"
+    ))]
+    async fn read_kept_retirement(
+        &self,
+        adoption_dispatch: &str,
+        retirement_dispatch: &str,
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<(String, String, String, String)> {
+        let sender = sender(&header)?;
+        let adoption = dispatch(adoption_dispatch)?;
+        let retirement = dispatch(retirement_dispatch)?;
+        let slot = StartupSlot::enter(&self.original_pending)?;
+        let service = self.clone();
+        blocking::unblock(move || {
+            let _slot = slot;
+            service
+                .port
+                .read_kept_retirement(&sender, adoption, retirement)
+        })
+        .await
+    }
     #[zbus(out_args("grant"))]
     async fn reserve_kept_adoption(
         &self,
@@ -3534,7 +3681,7 @@ mod tests {
         assert!(xml.contains("org.linura.DisplayProtection1"));
         let canonical = include_str!("../../../interfaces/dbus/org.linura.DisplayProtection1.xml");
         for text in [&xml, canonical] {
-            assert_eq!(text.matches("<method ").count(), 45);
+            assert_eq!(text.matches("<method ").count(), 47);
             for marker in [
                 "name=\"request\" type=\"(sussss)\" direction=\"in\"",
                 "name=\"lease\" type=\"h\" direction=\"out\"",
@@ -3551,6 +3698,8 @@ mod tests {
                 "name=\"reservation\" type=\"ay\" direction=\"in\"",
                 "name=\"preparation\" type=\"ay\" direction=\"in\"",
                 "name=\"dispatch_deadline_unix_ms\" type=\"t\" direction=\"in\"",
+                "name=\"deadline_unix_and_boot_ms\" type=\"(tt)\" direction=\"in\"",
+                "name=\"retirement_receipt\" type=\"s\" direction=\"out\"",
                 "name=\"grant\" type=\"h\" direction=\"out\"",
                 "name=\"accepted\" type=\"b\" direction=\"out\"",
                 "name=\"org.linura.ContractId\" value=\"dbus.org.linura.DisplayProtection1\"",
@@ -3564,6 +3713,8 @@ mod tests {
             "ReadKeptAdoptionSpend",
             "ReadKeptAdoptionReferences",
             "ArmKeptAdoptionCompletion",
+            "ArmKeptRetirement",
+            "ReadKeptRetirement",
             "ReserveKeptAdoption",
             "ObserveKeptAdoptionLease",
             "ReserveSuccessor",
@@ -4601,6 +4752,92 @@ mod grant_tests {
             assert_eq!(
                 worker.join().unwrap_or_else(|_| unreachable!()),
                 usize::from(mode.is_some())
+            );
+        }
+    }
+    #[test]
+    fn retirement_frames_require_credentials_and_exact_spend_before_detachment() {
+        use KeptRetirementSocketPhase::{Detached, Spend};
+        for reject_body in [false, true] {
+            let (mut root, mut native) = UnixStream::pair().unwrap_or_else(|_| unreachable!());
+            rustix::net::sockopt::set_socket_passcred(&root, true)
+                .unwrap_or_else(|_| unreachable!());
+            native
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap_or_else(|_| unreachable!());
+            let (sent, received) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let mut fragments = 0;
+                let mut phases = Vec::new();
+                let result = serve_live_grant_with_retirement(
+                    &mut root,
+                    |_| {
+                        fragments += 1;
+                        sent.send(()).unwrap_or_else(|_| unreachable!());
+                        if reject_body && fragments > 1 {
+                            Err(unavailable())
+                        } else {
+                            Ok(())
+                        }
+                    },
+                    || Ok(()),
+                    None::<fn() -> zbus::fdo::Result<()>>,
+                    Some(&mut |phase, dispatch| {
+                        if dispatch != ComponentDigest::from_bytes([7; 32])
+                            || !matches!(
+                                (phases.as_slice(), phase),
+                                ([], Spend) | ([Spend], Detached)
+                            )
+                        {
+                            return Err(unavailable());
+                        }
+                        phases.push(phase);
+                        Ok(())
+                    }),
+                );
+                assert!(result.is_err());
+                phases
+            });
+            for (phase, sequence) in [(Spend, 1), (Detached, 2), (Detached, 3)] {
+                let mut request = probe(sequence);
+                request[..8].copy_from_slice(match phase {
+                    Spend => b"LNKD:1\n\0",
+                    Detached => b"LNKE:1\n\0",
+                });
+                let mut frame = [0; 48];
+                frame[..16].copy_from_slice(&request);
+                frame[16..].fill(7);
+                native
+                    .write_all(&request)
+                    .unwrap_or_else(|_| unreachable!());
+                received
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap_or_else(|_| unreachable!());
+                native
+                    .write_all(&frame[16..])
+                    .unwrap_or_else(|_| unreachable!());
+                for _ in 0..if reject_body { 1 } else { 2 } {
+                    received
+                        .recv_timeout(Duration::from_secs(2))
+                        .unwrap_or_else(|_| unreachable!());
+                }
+                let mut response = [0; 48];
+                if reject_body || sequence == 3 {
+                    assert!(native.read_exact(&mut response).is_err());
+                    break;
+                }
+                native
+                    .read_exact(&mut response)
+                    .unwrap_or_else(|_| unreachable!());
+                assert_eq!(response, frame);
+            }
+            assert_eq!(
+                worker.join().unwrap_or_else(|_| unreachable!()),
+                if reject_body {
+                    vec![]
+                } else {
+                    vec![Spend, Detached]
+                }
             );
         }
     }

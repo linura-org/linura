@@ -120,6 +120,32 @@ impl ManagedRuntime {
         let Authority1SessionContext { principal, actor } = context;
         let mut result_id = request.as_str().to_owned();
         match step {
+            S21QualificationStep::BeginKeptPredecessorRetirement => {
+                let handoff = control
+                    .begin_kept_predecessor_retirement(
+                        &principal,
+                        actor,
+                        &linura_control::KeptPredecessorRetirementRequest {
+                            replacement: request,
+                            operation_id: operation,
+                        },
+                        &approval,
+                        &mut self.session_verifier,
+                        &mut native,
+                    )
+                    .map_err(|error| error.to_string())?;
+                result_id = handoff.request_id.as_str().to_owned();
+            }
+            S21QualificationStep::CompleteKeptPredecessorRetirement => {
+                control
+                    .reconcile_kept_predecessor_retirement(
+                        &principal,
+                        actor,
+                        &request,
+                        &mut self.session_verifier,
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
             S21QualificationStep::ReviewKeptPredecessorRetirement => {
                 let review = control
                     .review_kept_predecessor_retirement(

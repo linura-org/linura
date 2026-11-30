@@ -138,6 +138,7 @@ class NativeDisplayConnection::Impl final
         std::optional<quint32> phase;
         bool original = false, restoration = false, decisionUsed = false;
         QString keptMaterial;
+        bool keptRetirementUsed = false;
         quint64 startedUnixMs = 0, startedBootMs = 0;
         quint64 deadlineBootMs = 0;
         ~Attempt()
@@ -554,7 +555,13 @@ class NativeDisplayConnection::Impl final
     {
         const bool replied = sync();
         const auto phase = replied ? attempt.phase : std::nullopt;
-        if (!attempt.original || attempt.decisionUsed || (phase && *phase != 2 && *phase != 3)) {
+        // Keep the original capability for a verified replacement. A newly
+        // read-only status object carries the same correlation but cannot
+        // retire the predecessor. No reply permits replay of Apply or Finish.
+        const bool kept = attempt.original && !attempt.keptMaterial.isEmpty() &&
+                          !attempt.keptRetirementUsed && (!phase || *phase == 2 || *phase == 4);
+        if (!kept &&
+            (!attempt.original || attempt.decisionUsed || (phase && *phase != 2 && *phase != 3))) {
             if (attempt.native) {
                 linura_display_attempt_v1_destroy(attempt.native);
                 attempt.native = nullptr;
@@ -885,6 +892,27 @@ NativeDisplayConnection::finishKeptAdoption(const NativeDisplayCorrelation &boun
     attempt.decisionUsed = true;
     attempt.phase.reset();
     linura_display_attempt_v1_finish_kept_adoption(attempt.native);
+    return impl_->completed(attempt);
+}
+
+std::optional<quint32>
+NativeDisplayConnection::retireKeptPredecessor(const NativeDisplayCorrelation &bound,
+                                               const QString &material, const QString &retirement,
+                                               const QString &comparison)
+{
+    const auto retained = impl_->attempts.find(bound.transaction);
+    if (!impl_->healthy || retained == impl_->attempts.end() || material.isEmpty() ||
+        !digest(retirement) || !digest(comparison))
+        return std::nullopt;
+    auto &attempt = *retained->second;
+    if (!attempt.original || !attempt.native || attempt.bound != bound ||
+        attempt.keptMaterial != material || !attempt.decisionUsed || attempt.phase != 4 ||
+        attempt.keptRetirementUsed)
+        return std::nullopt;
+    attempt.keptRetirementUsed = true;
+    attempt.phase.reset();
+    linura_display_attempt_v1_retire_kept_predecessor(
+        attempt.native, retirement.toLatin1().constData(), comparison.toLatin1().constData());
     return impl_->completed(attempt);
 }
 

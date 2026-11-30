@@ -14,6 +14,7 @@ struct wl_display;
 namespace Linura::SecurityOwner {
 struct NativeDisplayRestorationIntent;
 class NativeDisplayKeptAdoptionIntent;
+struct NativeKeptPredecessorReview;
 struct NativeDisplayFinalizationIntent;
 struct NativeDisplayOrdinaryReleaseIntent;
 
@@ -95,6 +96,12 @@ class NativeWaylandLock final : public NativeManagedLockBackend
                                                           const NativeDisplayCorrelation &,
                                                           quint64 sampledBootMs, int grant);
     [[nodiscard]] std::optional<QString> keptAdoptionPresentation();
+    [[nodiscard]] std::optional<quint32>
+    retireKeptPredecessor(const NativeDisplayKeptAdoptionIntent &, const NativeDisplayCorrelation &,
+                          const QString &retirement, const QString &comparison);
+    [[nodiscard]] bool beginProtectedKeptPredecessorRetirement(const NativeDisplayPromptScope &,
+                                                               const NativeKeptPredecessorReview &,
+                                                               const NativeDisplayCorrelation &);
     [[nodiscard]] std::optional<quint32> finishKeptAdoption(const NativeDisplayKeptAdoptionIntent &,
                                                             const NativeDisplayCorrelation &);
     [[nodiscard]] std::optional<quint32>

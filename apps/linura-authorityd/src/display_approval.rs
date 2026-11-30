@@ -155,6 +155,66 @@ pub(crate) fn authorize_kept_adoption(
     ))
 }
 
+pub(crate) fn authorize_kept_predecessor_retirement(
+    channel: &NativeSessionChannel,
+    principal: &PrincipalId,
+    review: &linura_control::KeptPredecessorRetirementApproval<'_>,
+) -> Result<TrustedHumanApproval, String> {
+    let challenge = review.challenge();
+    if challenge.principal() != principal
+        || challenge.change_key() != "retire_kept_predecessor"
+        || challenge.approval_class() != ManagedApprovalClass::Administrator
+    {
+        return Err(
+            "kept predecessor retirement approval has another principal/class/purpose".into(),
+        );
+    }
+    use linura_provider_sdk::{ComponentDigest, KEPT_PREDECESSOR_RETIREMENT_PAYLOAD_PREFIX};
+    let payload = challenge.desired_value();
+    linura_provider_sdk::display_kept_predecessor_retirement_effect(challenge.resource(), payload)?;
+    let target = linura_provider_sdk::kept_predecessor_retirement_scope(challenge.resource())?;
+    let material = linura_core::DisplayKeptAdoptionMaterial::decode(review.replacement_material())
+        .map_err(|error| error.to_string())?;
+    if target.current() != material.current().topology()
+        || target.original_dispatch() != material.release().lineage().original_dispatch
+        || review.root_inventory().predecessor_dispatch.to_hex() != target.original_dispatch()
+    {
+        return Err(
+            "kept predecessor retirement approval does not match the live replacement".into(),
+        );
+    }
+    let comparison = ComponentDigest::parse_hex(
+        payload
+            .strip_prefix(KEPT_PREDECESSOR_RETIREMENT_PAYLOAD_PREFIX)
+            .ok_or("retirement review domain differs")?,
+    )
+    .map_err(|error| error.to_string())?;
+    let request = NativeDisplayApprovalRequest::new_kept_predecessor_retirement(
+        principal.clone(),
+        challenge.request_id().clone(),
+        challenge.plan_id().clone(),
+        super::session_approval::digest(challenge.request_digest())?,
+        super::session_approval::digest(challenge.observation_digest())?,
+        super::session_approval::digest(challenge.review_digest())?,
+        review.replacement_material(),
+        ComponentDigest::parse_hex(&review.replacement().dispatch_digest)
+            .map_err(|error| error.to_string())?,
+        comparison,
+        challenge.reason(),
+        INTERACTION_BUDGET,
+    )?;
+    complete(
+        &ProductionPort { channel },
+        &request,
+        &|| request.remaining(),
+        &thread::sleep,
+    )?;
+    Ok(TrustedHumanApproval::from_authorized_challenge(
+        principal.clone(),
+        challenge,
+    ))
+}
+
 fn request(
     principal: &PrincipalId,
     challenge: &ManagedApprovalChallenge,

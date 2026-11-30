@@ -523,6 +523,31 @@ class ProtectedWireEndpoint::Impl final
             linura_protected_display_interaction_v1_send_denied(resource);
         }
     }
+    static void beginKeptPredecessorRetirement(wl_client *, wl_resource *resource,
+                                               const char *scope, const char *adoption,
+                                               const char *comparison, std::uint32_t high,
+                                               std::uint32_t low, std::uint32_t bootHigh,
+                                               std::uint32_t bootLow)
+    {
+        auto &interaction = object<Interaction>(resource);
+        try {
+            const auto &state = interaction.state;
+            if (!digest(scope) || !digest(adoption) || !digest(comparison) || !state ||
+                !state->scene || state->closed || !interaction.owner.current(interaction) ||
+                !state->scene->beginKeptPredecessorRetirement(
+                    {scope, ProtectedInteraction::Purpose::KeptPredecessorRetirement,
+                     joined(high, low), joined(bootHigh, bootLow)},
+                    adoption, comparison)) {
+                if (state)
+                    state->close();
+                linura_protected_display_interaction_v1_send_denied(resource);
+            }
+        } catch (...) {
+            if (interaction.state)
+                interaction.state->close();
+            linura_protected_display_interaction_v1_send_denied(resource);
+        }
+    }
     static void spendOrdinaryRelease(wl_client *, wl_resource *resource, std::int32_t descriptor,
                                      const char *transaction, const char *effect,
                                      const char *dispatch, std::uint32_t high, std::uint32_t low)
@@ -713,7 +738,8 @@ const struct linura_protected_display_interaction_v1_interface
 {
     destroy, getSurface, status, refreshPresentation, consume, beginDecision, beginFinalization,
         quiesceFinalization, spendNativeRelease, retireCurrent, commitCurrent, retirePower,
-        transferCompletion, beginOrdinaryRelease, spendOrdinaryRelease
+        transferCompletion, beginOrdinaryRelease, spendOrdinaryRelease,
+        beginKeptPredecessorRetirement
 };
 const struct linura_protected_display_surface_v1_interface ProtectedWireEndpoint::Impl::surfaceImpl
 {

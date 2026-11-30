@@ -241,6 +241,19 @@
       <arg name="deadline_unix_hi" type="uint"/>
       <arg name="deadline_unix_lo" type="uint"/>
     </request>
+    <request name="begin_kept_predecessor_retirement">
+      <description summary="review the retirement on the exact held replacement scene">
+        This revises the protected review, leaving the replacement, Root grant and
+        every input and power fence held. It supplies no detachment authority.
+      </description>
+      <arg name="scope" type="string"/>
+      <arg name="adoption_dispatch" type="string"/>
+      <arg name="comparison" type="string"/>
+      <arg name="deadline_high" type="uint"/>
+      <arg name="deadline_low" type="uint"/>
+      <arg name="deadline_boot_high" type="uint"/>
+      <arg name="deadline_boot_low" type="uint"/>
+    </request>
     <event name="status">
       <arg name="compositor_instance" type="string"/>
       <arg name="topology_hi" type="uint"/>

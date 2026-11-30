@@ -708,6 +708,8 @@ fn verify_adoption_dispatch(
             .is_err()
     );
     verified_native.root_inventory_drifts = false;
+    let retirement_fixture = fork_retained_fixture(database);
+    verify_retirement_dispatch(retirement_fixture.path(), machine, &handoff);
     let additional_reference = value(RetainedRequest::new(
         value(PrincipalId::new("unix:uid:1001")),
         material.request_id().clone(),
@@ -728,6 +730,263 @@ fn verify_adoption_dispatch(
     assert!(
         reopened
             .verify_kept_predecessor_claims(&principal(), &handoff.request_id, &mut verified_native)
+            .is_err()
+    );
+}
+
+fn verify_retirement_dispatch(
+    database: &Path,
+    machine: &Arc<Mutex<Machine>>,
+    replacement: &linura_control::KeptDisplayAdoptionHandoff,
+) {
+    #[derive(Debug)]
+    struct Approval(bool);
+    impl linura_control::KeptPredecessorRetirementAuthorizer for Approval {
+        fn authorize_predecessor_retirement(
+            &self,
+            approval: &linura_control::KeptPredecessorRetirementApproval<'_>,
+        ) -> Result<TrustedHumanApproval, String> {
+            let challenge = approval.challenge();
+            assert_eq!(challenge.change_key(), "retire_kept_predecessor");
+            let material = value(linura_core::DisplayKeptAdoptionMaterial::decode(
+                approval.replacement_material(),
+            ));
+            assert_eq!(
+                approval.root_inventory().predecessor_dispatch.to_hex(),
+                material.release().lineage().original_dispatch
+            );
+            let principal = challenge.principal().clone();
+            Ok(if self.0 {
+                TrustedHumanApproval::from_authorized_challenge(principal, challenge)
+            } else {
+                TrustedHumanApproval::from_privileged_local_boundary(principal)
+            })
+        }
+    }
+
+    #[derive(Debug)]
+    struct AppendDuringApproval(Mutex<linura_persistence_sqlite::SqliteApprovedRequestJournal>);
+    impl linura_control::KeptPredecessorRetirementAuthorizer for AppendDuringApproval {
+        fn authorize_predecessor_retirement(
+            &self,
+            approval: &linura_control::KeptPredecessorRetirementApproval<'_>,
+        ) -> Result<TrustedHumanApproval, String> {
+            let changed = value(RetainedRequest::new(
+                value(PrincipalId::new("unix:uid:1001")),
+                value(RequestId::new(
+                    "request:fixture:append-during-kept-retirement-approval",
+                )),
+                b"another sealed retained request".to_vec(),
+            ));
+            value(value(self.0.lock()).retain(&changed));
+            let challenge = approval.challenge();
+            Ok(TrustedHumanApproval::from_authorized_challenge(
+                challenge.principal().clone(),
+                challenge,
+            ))
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct Port(Vec<linura_provider_sdk::ComponentDigest>);
+    impl linura_control::KeptPredecessorRetirementPort for Port {
+        fn dispatch_kept_predecessor_retirement(
+            &mut self,
+            request: linura_control::AuthorizedKeptPredecessorRetirement<'_>,
+        ) -> Result<(), String> {
+            let material = value(linura_core::DisplayKeptAdoptionMaterial::decode(
+                request.replacement_material(),
+            ));
+            assert_eq!(
+                request.root_inventory().predecessor_dispatch.to_hex(),
+                material.release().lineage().original_dispatch
+            );
+            assert_ne!(
+                request.root_inventory().membership,
+                linura_provider_sdk::ComponentDigest::from_bytes([0; 32])
+            );
+            assert!(request.deadline_unix_ms() > now_unix_ms());
+            assert!(request.deadline_boot_ms() > 2000);
+            let scope = request.replacement().dispatch_digest.clone();
+            let effect = request.into_effect();
+            assert_eq!(effect.effect().operation, "retire-kept-display-predecessor");
+            assert_ne!(effect.binding().dispatch_digest.to_hex(), scope);
+            self.0.push(effect.binding().dispatch_digest);
+            Err("simulated lost acknowledgement".into())
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct RetirementVerifier {
+        native: SimulatedConfirmedNative,
+        fault: u8,
+    }
+    impl linura_control::IndependentKeptPredecessorRetirementVerifier for RetirementVerifier {
+        fn observe_retired_kept_predecessor(
+            &mut self,
+            principal: &AuthenticatedPrincipal,
+            replacement: &linura_core::DisplayKeptAdoptionMaterial<'_>,
+            parent: &linura_control::KeptDisplayAdoptionHandoff,
+            retirement: &linura_control::KeptPredecessorRetirementHandoff,
+            replacement_dispatched_at_unix_ms: u64,
+        ) -> Result<linura_control::KeptPredecessorRetirementEvidence, String> {
+            use linura_control::IndependentKeptAdoptionVerifier as _;
+            use linura_provider_sdk::ComponentDigest;
+            let root = self
+                .native
+                .observe_root_reference_inventory(replacement, &parent.dispatch_digest)?;
+            let mut protection = self.native.observe_kept_adoption(
+                principal,
+                replacement,
+                &parent.dispatch_digest,
+                replacement_dispatched_at_unix_ms,
+            )?;
+            protection.retained_native_predecessor =
+                (self.fault == 1).then_some(root.predecessor_dispatch);
+            if self.fault == 2 {
+                protection.sampled_from_unix_ms -= 2_001;
+            }
+            Ok(linura_control::KeptPredecessorRetirementEvidence {
+                protection,
+                root_inventory: root,
+                retirement_dispatch: if self.fault == 3 {
+                    ComponentDigest::from_bytes([9; 32])
+                } else {
+                    retirement.dispatch_digest
+                },
+                root_receipt: ComponentDigest::from_bytes([7; 32]),
+            })
+        }
+    }
+
+    let input = linura_control::KeptPredecessorRetirementRequest {
+        replacement: replacement.request_id.clone(),
+        operation_id: "retire-once".into(),
+    };
+    let mut native = SimulatedConfirmedNative::default();
+    let mut port = Port::default();
+    let mut control = open(database, machine, 0);
+    assert!(matches!(
+        control.begin_kept_predecessor_retirement(
+            &principal(),
+            actor(true),
+            &input,
+            &Approval(false),
+            &mut native,
+            &mut port,
+        ),
+        Err(ManagedLifecycleError::ApprovalBoundary(_))
+    ));
+    assert!(port.0.is_empty());
+    let concurrent = AppendDuringApproval(Mutex::new(value(
+        linura_persistence_sqlite::SqliteApprovedRequestJournal::open(
+            database.with_extension("requests.sqlite3"),
+            value(SqliteIntegrityKey::new(fixture_key(6))),
+        ),
+    )));
+    assert!(matches!(control.begin_kept_predecessor_retirement(
+        &principal(), actor(true), &input, &concurrent, &mut native, &mut port,
+    ), Err(ManagedLifecycleError::ApprovalBoundary(reason)) if reason == "kept predecessor references changed during protected approval"));
+    assert!(port.0.is_empty());
+    drop(concurrent);
+    let handoff = value(control.begin_kept_predecessor_retirement(
+        &principal(),
+        actor(true),
+        &input,
+        &Approval(true),
+        &mut native,
+        &mut port,
+    ));
+    assert_eq!(port.0, [handoff.dispatch_digest]);
+    drop(control);
+    let (_, verifier) = authority_material();
+    let store = value(SqliteTransactionStore::open(
+        database,
+        verifier,
+        value(SqliteIntegrityKey::new(fixture_key(5))),
+    ));
+    assert_eq!(
+        value(store.snapshot(&handoff.transaction_id)).state,
+        TransactionState::Indeterminate
+    );
+    drop(store);
+    let mut restarted = open(database, machine, 0);
+    assert_eq!(
+        value(restarted.inspect_kept_predecessor_retirement(&principal(), &handoff.request_id)),
+        handoff,
+    );
+    assert!(
+        restarted
+            .inspect_kept_predecessor_retirement(
+                &value(AuthenticatedPrincipal::new("unix:uid:1001")),
+                &handoff.request_id,
+            )
+            .is_err()
+    );
+    for attempt in [
+        input.clone(),
+        linura_control::KeptPredecessorRetirementRequest {
+            operation_id: "competing-kept-retirement".into(),
+            ..input
+        },
+    ] {
+        assert!(
+            restarted
+                .begin_kept_predecessor_retirement(
+                    &principal(),
+                    actor(true),
+                    &attempt,
+                    &Approval(true),
+                    &mut native,
+                    &mut port,
+                )
+                .is_err()
+        );
+    }
+    assert_eq!(port.0, [handoff.dispatch_digest]);
+    let mut verifier = RetirementVerifier::default();
+    for fault in 1..=3 {
+        verifier.fault = fault;
+        assert!(
+            restarted
+                .reconcile_kept_predecessor_retirement(
+                    &principal(),
+                    actor(true),
+                    &handoff.request_id,
+                    &mut verifier,
+                )
+                .is_err()
+        );
+    }
+    verifier.fault = 0;
+    assert_eq!(
+        value(restarted.reconcile_kept_predecessor_retirement(
+            &principal(),
+            actor(true),
+            &handoff.request_id,
+            &mut verifier,
+        )),
+        handoff
+    );
+    let (_, db_verifier) = authority_material();
+    let store = value(SqliteTransactionStore::open(
+        database,
+        db_verifier,
+        value(SqliteIntegrityKey::new(fixture_key(5))),
+    ));
+    assert_eq!(
+        value(store.snapshot(&handoff.transaction_id)).state,
+        TransactionState::Committed
+    );
+    verifier.fault = 1;
+    assert!(
+        restarted
+            .reconcile_kept_predecessor_retirement(
+                &principal(),
+                actor(true),
+                &handoff.request_id,
+                &mut verifier,
+            )
             .is_err()
     );
 }

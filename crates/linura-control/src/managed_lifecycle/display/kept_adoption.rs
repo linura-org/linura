@@ -17,7 +17,13 @@ use std::sync::Arc;
 
 mod reference_claims;
 pub(crate) use reference_claims::CheckedKeptPredecessorPlan;
-pub use reference_claims::{KeptPredecessorComparison, KeptPredecessorRetirementReview};
+pub use reference_claims::{
+    AuthorizedKeptPredecessorRetirement, IndependentKeptPredecessorRetirementVerifier,
+    KeptPredecessorComparison, KeptPredecessorRetirementApproval,
+    KeptPredecessorRetirementAuthorizer, KeptPredecessorRetirementEvidence,
+    KeptPredecessorRetirementHandoff, KeptPredecessorRetirementPort,
+    KeptPredecessorRetirementRequest, KeptPredecessorRetirementReview,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeptDisplayAdoptionRequest {
@@ -177,7 +183,7 @@ pub trait KeptAdoptionCompletionPort: Debug + Send {
 
 /// A durable spent handoff awaiting independent verification. Returned even
 /// after an ambiguous transport response. This carries no native success.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeptDisplayAdoptionHandoff {
     pub request_id: RequestId,
     pub transaction_id: TransactionId,
@@ -209,6 +215,18 @@ impl KeptAdoptionEvidence {
         started_at: u64,
         now: u64,
     ) -> Result<ObservationEnvelope, ManagedLifecycleError> {
+        self.protection_envelope(principal, history, material, started_at, now, false)
+    }
+
+    fn protection_envelope(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        history: &KeptAdoptionHistory,
+        material: &DisplayKeptAdoptionMaterial<'_>,
+        started_at: u64,
+        now: u64,
+        predecessor_retired: bool,
+    ) -> Result<ObservationEnvelope, ManagedLifecycleError> {
         let current = material.current();
         let zero = ComponentDigest::from_bytes([0; 32]);
         if self.reservation == zero || self.native_proof == zero || self.sampled_from_boot_ms == 0 {
@@ -216,12 +234,12 @@ impl KeptAdoptionEvidence {
                 "kept adoption comparison omitted native evidence",
             ));
         }
-        let expected_predecessor = match material.mapping().replacement() {
-            linura_core::DisplayKeptAdoptionReplacement::ProtectionReplacement => Some(
+        let expected_predecessor = match (predecessor_retired, material.mapping().replacement()) {
+            (false, linura_core::DisplayKeptAdoptionReplacement::ProtectionReplacement) => Some(
                 ComponentDigest::parse_hex(material.release().lineage().original_dispatch)
                     .map_err(contract_error)?,
             ),
-            linura_core::DisplayKeptAdoptionReplacement::CompositorReplacement => None,
+            _ => None,
         };
         if self.retained_native_predecessor != expected_predecessor {
             return Err(contract_error(

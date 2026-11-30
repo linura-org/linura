@@ -171,4 +171,22 @@ bool NativeDisplayKeptAdoptionIntent::matchesCurrent(
            current_.baseline.matchesGeometry(snapshot) &&
            snapshot.baselineGuard(current_.baseline.encode()) == std::optional{sourceGuard_};
 }
+
+std::optional<NativeKeptPredecessorReview> NativeKeptPredecessorReview::parse(const QString &text)
+{
+    static const QString prefix = QStringLiteral("LNKR-REVIEW:1\n");
+    constexpr qsizetype digestLength = 64;
+    constexpr qsizetype rowLength = digestLength + 1;
+    if (text.size() > MaxBytes || text.size() <= prefix.size() + 2 * rowLength ||
+        !text.startsWith(prefix) || text[prefix.size() + digestLength] != QLatin1Char('\n') ||
+        text[prefix.size() + rowLength + digestLength] != QLatin1Char('\n'))
+        return std::nullopt;
+    const auto dispatch = text.mid(prefix.size(), digestLength);
+    const auto comparison = text.mid(prefix.size() + rowLength, digestLength);
+    const auto adoption =
+        NativeDisplayKeptAdoptionIntent::parse(text.mid(prefix.size() + 2 * rowLength));
+    if (!digest(dispatch) || !digest(comparison) || !adoption)
+        return std::nullopt;
+    return NativeKeptPredecessorReview{dispatch, comparison, *adoption};
+}
 } // namespace Linura::SecurityOwner

@@ -7,7 +7,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 
 // Explicit synthetic private envelope. Storage tests exercise framing and
 // immutable dispatch correlation; these fields are not native recovery proof.
-fn payload(dispatch: &ComponentDigest, preimage: &[u8]) -> Vec<u8> {
+pub(super) fn payload(dispatch: &ComponentDigest, preimage: &[u8]) -> Vec<u8> {
     let mut result = Vec::new();
     let digest = dispatch.to_hex();
     for index in 0..19 {
@@ -22,13 +22,13 @@ fn payload(dispatch: &ComponentDigest, preimage: &[u8]) -> Vec<u8> {
     }
     result
 }
-struct Fixture {
-    path: PathBuf,
-    fd: OwnedFd,
-    uid: u32,
+pub(super) struct Fixture {
+    pub(super) path: PathBuf,
+    pub(super) fd: OwnedFd,
+    pub(super) uid: u32,
 }
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
             "linura-display-checkpoint-{}-{}",
             std::process::id(),
@@ -2362,7 +2362,7 @@ pub(crate) fn ordinary_release_fixture(
 ) -> (Vec<u8>, NativeDisplayOrdinaryReleasePreparation) {
     ordinary_release_fixture_with_original(attempt, 2)
 }
-fn ordinary_release_fixture_with_original(
+pub(super) fn ordinary_release_fixture_with_original(
     attempt: u8,
     original_use: u8,
 ) -> (Vec<u8>, NativeDisplayOrdinaryReleasePreparation) {
@@ -2895,16 +2895,47 @@ fn exercise_kept_predecessor_inventory(
     let initial = inventory().unwrap_or_else(|e| unreachable!("{e}"));
     assert_eq!(initial.0, predecessor.lineage().original_dispatch);
     assert_eq!(inventory().unwrap_or_else(|e| unreachable!("{e}")), initial);
+    let receipt = ComponentDigest::from_bytes([88; 32]);
+    let select = || {
+        archive::ArchiveBatch::select_finished_predecessor_at(
+            &fixture.fd,
+            fixture.uid,
+            &checkpoint,
+            &initial.1,
+            receipt,
+        )
+    };
+    let prior = ComponentDigest::parse_hex(&initial.0).unwrap_or_else(|e| unreachable!("{e}"));
+    let members = select()
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .into_records_for(&receipt, &prior)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(members.len(), 13);
+    assert!(members.contains_key(&Kind::Original.name(&prior)));
+    assert!(!members.contains_key(&Kind::KeptAdoptionFinished.name(&binding.dispatch_digest)));
     fixture
         .reserve(99, b"unrelated immutable comparison")
         .unwrap_or_else(|e| unreachable!("{e}"));
-    assert_ne!(
-        inventory().unwrap_or_else(|e| unreachable!("{e}")).1,
-        initial.1
+    let current = inventory().unwrap_or_else(|e| unreachable!("{e}"));
+    assert_ne!(current.1, initial.1);
+    assert!(select().is_err());
+    let batch = archive::ArchiveBatch::select_finished_predecessor_at(
+        &fixture.fd,
+        fixture.uid,
+        &checkpoint,
+        &current.1,
+        receipt,
+    )
+    .unwrap_or_else(|e| unreachable!("{e}"));
+    let history = Fixture::new();
+    archive::exercise_finished_archival_at(&fixture.fd, &history.fd, fixture.uid, &batch);
+    assert!(!fixture.path.join(Kind::Original.name(&prior)).exists());
+    assert!(
+        fixture
+            .path
+            .join(Kind::KeptAdoptionFinished.name(&binding.dispatch_digest))
+            .exists()
     );
-    let original = ComponentDigest::parse_hex(&initial.0).unwrap_or_else(|e| unreachable!("{e}"));
-    std::fs::remove_file(fixture.path.join(Kind::Original.name(&original)))
-        .unwrap_or_else(|e| unreachable!("{e}"));
     assert!(inventory().is_err());
 }
 

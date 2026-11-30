@@ -173,6 +173,13 @@ std::optional<NativeDisplayIntent> nativeDisplayApprovalIntent(const NativeAppro
         const auto kept = NativeDisplayKeptAdoptionIntent::parse(scope.display->material);
         return kept ? std::optional(kept->current()) : std::nullopt;
     }
+    if (scope.purpose == ApprovalPurpose::RetireKeptPredecessor) {
+        const auto review = NativeKeptPredecessorReview::parse(scope.display->material);
+        if (!review || review->adoption.current().lock != scope.lock)
+            return std::nullopt;
+        const auto &kept = review->adoption.current().desired;
+        return NativeDisplayIntent{scope.lock, kept, kept};
+    }
     if (scope.purpose == ApprovalPurpose::ReleaseOrdinaryDisplay) {
         const auto release = NativeDisplayOrdinaryReleaseIntent::parse(scope.display->material);
         return release && release->currentLock == scope.lock

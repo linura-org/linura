@@ -18,6 +18,7 @@ pub enum NativeDisplayApprovalPurpose {
     FinalizeOriginal,
     ReleaseOrdinary,
     AdoptKept,
+    RetireKeptPredecessor,
 }
 impl NativeDisplayApprovalPurpose {
     fn wire(self) -> u32 {
@@ -29,6 +30,7 @@ impl NativeDisplayApprovalPurpose {
             Self::FinalizeOriginal => 12,
             Self::ReleaseOrdinary => 13,
             Self::AdoptKept => 14,
+            Self::RetireKeptPredecessor => 15,
         }
     }
 
@@ -45,6 +47,9 @@ impl NativeDisplayApprovalPurpose {
                 "org.linura.authority.release-ordinary-display"
             }
             NativeDisplayApprovalPurpose::AdoptKept => "org.linura.authority.adopt-kept-display",
+            NativeDisplayApprovalPurpose::RetireKeptPredecessor => {
+                "org.linura.authority.retire-kept-display-predecessor"
+            }
             NativeDisplayApprovalPurpose::Keep | NativeDisplayApprovalPurpose::Revert => {
                 return Err("display decisions require the retained native attempt".into());
             }
@@ -227,6 +232,41 @@ impl NativeDisplayApprovalRequest {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn new_kept_predecessor_retirement(
+        principal: PrincipalId,
+        request: RequestId,
+        plan: PlanId,
+        request_digest: ComponentDigest,
+        observation_digest: ComponentDigest,
+        review_digest: ComponentDigest,
+        material: &str,
+        replacement_dispatch: ComponentDigest,
+        comparison: ComponentDigest,
+        reason: &str,
+        budget: Duration,
+    ) -> Result<Self, String> {
+        let review = format!(
+            "LNKR-REVIEW:1\n{}\n{}\n{material}",
+            replacement_dispatch.to_hex(),
+            comparison.to_hex(),
+        );
+        Self::at(
+            principal,
+            request,
+            plan,
+            request_digest,
+            observation_digest,
+            review_digest,
+            &review,
+            reason,
+            budget,
+            unix_ms()?,
+            boot_ms()?,
+            NativeDisplayApprovalPurpose::RetireKeptPredecessor,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn at(
         principal: PrincipalId,
         request: RequestId,
@@ -243,6 +283,9 @@ impl NativeDisplayApprovalRequest {
     ) -> Result<Self, String> {
         let maximum = match purpose {
             NativeDisplayApprovalPurpose::AdoptKept => linura_core::MAX_DISPLAY_KEPT_ADOPTION_BYTES,
+            NativeDisplayApprovalPurpose::RetireKeptPredecessor => {
+                linura_core::MAX_DISPLAY_KEPT_ADOPTION_BYTES + 144
+            }
             NativeDisplayApprovalPurpose::ReleaseOrdinary => {
                 linura_core::MAX_DISPLAY_ORDINARY_RELEASE_BYTES
             }
@@ -268,6 +311,30 @@ impl NativeDisplayApprovalRequest {
             return Err("native display interaction material/window is unsupported".into());
         }
         let (lock, prefix) = match purpose {
+            NativeDisplayApprovalPurpose::RetireKeptPredecessor => {
+                let mut fields = material.splitn(4, '\n');
+                if fields.next() != Some("LNKR-REVIEW:1") {
+                    return Err("kept predecessor retirement review domain differs".into());
+                }
+                for _ in 0..2 {
+                    let text = fields.next().ok_or("retirement review digest is missing")?;
+                    let digest =
+                        ComponentDigest::parse_hex(text).map_err(|error| error.to_string())?;
+                    if digest == ComponentDigest::from_bytes([0; 32]) || digest.to_hex() != text {
+                        return Err("kept predecessor retirement digest differs".into());
+                    }
+                }
+                let adoption = linura_core::DisplayKeptAdoptionMaterial::decode(
+                    fields
+                        .next()
+                        .ok_or("retirement review replacement is missing")?,
+                )
+                .map_err(|error| error.to_string())?;
+                (
+                    adoption.current().lock().clone(),
+                    "request:v010:display-kept-predecessor-retirement:",
+                )
+            }
             NativeDisplayApprovalPurpose::AdoptKept => (
                 linura_core::DisplayKeptAdoptionMaterial::decode(material)
                     .map_err(|e| e.to_string())?

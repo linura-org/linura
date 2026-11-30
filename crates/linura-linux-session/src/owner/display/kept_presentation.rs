@@ -13,6 +13,7 @@ struct Wire {
     dispatch: String,
     reservation: String,
     retained_predecessor: String,
+    predecessor_retirement: String,
     finished: bool,
     sampled_unix_ms: u64,
     sampled_boot_ms: u64,
@@ -27,6 +28,7 @@ struct Wire {
 pub struct KeptAdoptionPresentation {
     reservation: ComponentDigest,
     retained_predecessor: Option<ComponentDigest>,
+    predecessor_retirement: Option<ComponentDigest>,
     finished: bool,
     proof: ComponentDigest,
     sampled_unix_ms: u64,
@@ -41,6 +43,10 @@ impl KeptAdoptionPresentation {
 
     pub const fn retained_predecessor(&self) -> Option<ComponentDigest> {
         self.retained_predecessor
+    }
+
+    pub const fn predecessor_retirement(&self) -> Option<ComponentDigest> {
+        self.predecessor_retirement
     }
 
     pub const fn finished(&self) -> bool {
@@ -143,6 +149,58 @@ impl NativeSessionChannel {
         self.revalidate_observation(&owner, &boot, started)
     }
 
+    pub fn retire_kept_predecessor(
+        &self,
+        text: &str,
+        transaction: &str,
+        adoption: ComponentDigest,
+        adoption_deadline: u64,
+        [retirement, comparison]: [ComponentDigest; 2],
+        retirement_deadline: u64,
+    ) -> Result<(), String> {
+        let started = Instant::now();
+        self.require_role(NativeSessionRole::Control)?;
+        let material = linura_core::DisplayKeptAdoptionMaterial::decode(text)
+            .map_err(|error| error.to_string())?;
+        let effect = linura_provider_sdk::display_kept_adoption_effect(text)?;
+        let lock = material.current().lock();
+        let invalid = || "kept predecessor retirement acknowledgement unavailable".to_owned();
+        let boot = current_boot()?;
+        let owner = self.discover(lock.epoch().uid(), started)?;
+        if lock.epoch().boot() != &boot
+            || lock.security_owner_invocation() != &owner.invocation
+            || unix_ms()? >= retirement_deadline
+        {
+            return Err(invalid());
+        }
+        let reply = self.call_with_budget(
+            &owner.unique_name,
+            ENDPOINT,
+            INTERFACE,
+            "RetireKeptPredecessor",
+            &(
+                (
+                    text,
+                    transaction,
+                    effect.digest().to_hex(),
+                    adoption.to_hex(),
+                    adoption_deadline,
+                ),
+                retirement.to_hex(),
+                comparison.to_hex(),
+            ),
+            owner_reply_budget(started.elapsed())?,
+        )?;
+        if reply.header().sender().map(|sender| sender.as_str()) != Some(owner.unique_name.as_str())
+            || reply.body().signature().to_string() != "u"
+            || reply.body().len() != 4
+            || reply.body().deserialize::<u32>().map_err(|_| invalid())? != 4
+        {
+            return Err(invalid());
+        }
+        self.revalidate_observation(&owner, &boot, started)
+    }
+
     pub fn observe_kept_adoption_presentation(
         &self,
         lock: &SessionLockId,
@@ -219,9 +277,15 @@ impl NativeSessionChannel {
         {
             return Err(invalid());
         }
+        let retained_predecessor = decode_retained_predecessor(&wire.retained_predecessor)?;
+        let predecessor_retirement = decode_retained_predecessor(&wire.predecessor_retirement)?;
+        if predecessor_retirement.is_some() && (!wire.finished || retained_predecessor.is_some()) {
+            return Err(invalid());
+        }
         Ok(KeptAdoptionPresentation {
             reservation,
-            retained_predecessor: decode_retained_predecessor(&wire.retained_predecessor)?,
+            retained_predecessor,
+            predecessor_retirement,
             finished: wire.finished,
             proof: ComponentDigest::from_bytes(Sha256::digest(raw.as_bytes()).into()),
             sampled_unix_ms: wire.sampled_unix_ms,

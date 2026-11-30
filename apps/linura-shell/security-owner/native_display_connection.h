@@ -105,6 +105,10 @@ class NativeDisplayConnection final
                     int originalGrant, linura_protected_display_interaction_v1 *protection);
     // Reconnection can observe a reservation, never acquire its continuation.
     [[nodiscard]] std::optional<quint32> status(const NativeDisplayCorrelation &);
+    [[nodiscard]] std::optional<quint32> retireKeptPredecessor(const NativeDisplayCorrelation &,
+                                                               const QString &material,
+                                                               const QString &retirement,
+                                                               const QString &comparison);
     [[nodiscard]] std::optional<quint32> finishKeptAdoption(const NativeDisplayCorrelation &,
                                                             const QString &material);
     [[nodiscard]] std::optional<QString> keptAdoptionPresentation();

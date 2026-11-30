@@ -211,6 +211,93 @@ impl NativeSessionChannel {
         Ok(())
     }
 
+    pub fn arm_kept_retirement(
+        &self,
+        expected_root: &linura_core::DisplayProtectionInvocationId,
+        [adoption, retirement, reservation, inventory]: [ComponentDigest; 4],
+        (wall_ms, boot_ms): (u64, u64),
+    ) -> Result<(), String> {
+        let started = Instant::now();
+        self.require_role(NativeSessionRole::Control)?;
+        let role = NativeSessionRole::DisplayProtection;
+        let root = self.trusted_service(role, started)?;
+        let invalid = || "live kept predecessor retirement arm unavailable".to_owned();
+        if protection_invocation(&root.invocation)? != *expected_root {
+            return Err(invalid());
+        }
+        let reply = self.call(
+            &root.sender,
+            "/org/linura/DisplayProtection1",
+            "org.linura.DisplayProtection1",
+            "ArmKeptRetirement",
+            &(
+                adoption.to_hex(),
+                retirement.to_hex(),
+                reservation.to_hex(),
+                inventory.to_hex(),
+                (wall_ms, boot_ms),
+            ),
+            started,
+        )?;
+        if reply.header().sender().map(|sender| sender.as_str()) != Some(root.sender.as_str())
+            || reply.body().signature().to_string() != "b"
+            || reply.body().len() != 4
+            || !reply.body().deserialize::<bool>().map_err(|_| invalid())?
+            || self.trusted_service(role, started)? != root
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    pub fn read_kept_retirement(
+        &self,
+        expected_root: &linura_core::DisplayProtectionInvocationId,
+        adoption: ComponentDigest,
+        retirement: ComponentDigest,
+    ) -> Result<[ComponentDigest; 4], String> {
+        let started = Instant::now();
+        self.require_role(NativeSessionRole::Control)?;
+        let role = NativeSessionRole::DisplayProtection;
+        let root = self.trusted_service(role, started)?;
+        let invalid = || "live Root kept predecessor retirement unavailable".to_owned();
+        if protection_invocation(&root.invocation)? != *expected_root {
+            return Err(invalid());
+        }
+        let reply = self.call(
+            &root.sender,
+            "/org/linura/DisplayProtection1",
+            "org.linura.DisplayProtection1",
+            "ReadKeptRetirement",
+            &(adoption.to_hex(), retirement.to_hex()),
+            started,
+        )?;
+        if reply.header().sender().map(|sender| sender.as_str()) != Some(root.sender.as_str())
+            || reply.body().signature().to_string() != "ssss"
+            || reply.body().len() != 285
+            || self.trusted_service(role, started)? != root
+        {
+            return Err(invalid());
+        }
+        let (reservation, predecessor, inventory, receipt) = reply
+            .body()
+            .deserialize::<(String, String, String, String)>()
+            .map_err(|_| invalid())?;
+        let digest = |text: &str| {
+            let digest = ComponentDigest::parse_hex(text).map_err(|_| invalid())?;
+            if digest.to_hex() != text || digest == ComponentDigest::from_bytes([0; 32]) {
+                return Err(invalid());
+            }
+            Ok(digest)
+        };
+        Ok([
+            digest(&reservation)?,
+            digest(&predecessor)?,
+            digest(&inventory)?,
+            digest(&receipt)?,
+        ])
+    }
+
     pub(crate) fn corroborate_kept_adoption_lease(
         &self,
         topology: &linura_core::DisplayTopologyId,

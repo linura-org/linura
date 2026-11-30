@@ -101,6 +101,7 @@ bool NativeApproval::beginDisplay(const NativeApprovalScope &scope,
                              scope.purpose == ApprovalPurpose::RestoreOriginalDisplay ||
                              scope.purpose == ApprovalPurpose::FinalizeOriginalDisplay ||
                              scope.purpose == ApprovalPurpose::ReleaseOrdinaryDisplay ||
+                             scope.purpose == ApprovalPurpose::RetireKeptPredecessor ||
                              scope.purpose == ApprovalPurpose::AdoptKeptDisplay)
                                 ? ConversationMs
                                 : 15'000;

@@ -33,6 +33,24 @@
       <arg name="checkpoint" type="ay" direction="in"/>
       <arg name="grant" type="h" direction="out"/>
     </method>
+    <method name="ArmKeptRetirement">
+      <!-- Exact supervised Control and one live completed replacement only. -->
+      <arg name="adoption_dispatch" type="s" direction="in"/>
+      <arg name="retirement_dispatch" type="s" direction="in"/>
+      <arg name="reservation_digest" type="s" direction="in"/>
+      <arg name="inventory_digest" type="s" direction="in"/>
+      <arg name="deadline_unix_and_boot_ms" type="(tt)" direction="in"/>
+      <arg name="armed" type="b" direction="out"/>
+    </method>
+    <method name="ReadKeptRetirement">
+      <!-- Revalidate a live one-use native detachment alongside retained markers. -->
+      <arg name="adoption_dispatch" type="s" direction="in"/>
+      <arg name="retirement_dispatch" type="s" direction="in"/>
+      <arg name="reservation_digest" type="s" direction="out"/>
+      <arg name="predecessor_dispatch" type="s" direction="out"/>
+      <arg name="inventory_digest" type="s" direction="out"/>
+      <arg name="retirement_receipt" type="s" direction="out"/>
+    </method>
     <method name="ObserveKeptAdoptionLease">
       <!-- Supervised Control only. Checks the live retained kernel endpoint of
            the exact recovery startup invocation. No ownership or grant. -->

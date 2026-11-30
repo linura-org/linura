@@ -745,11 +745,13 @@ bool NativeRuntime::armDisplayApproval(const QDBusMessage &received,
          scope.purpose != ApprovalPurpose::RestoreOriginalDisplay &&
          scope.purpose != ApprovalPurpose::FinalizeOriginalDisplay &&
          scope.purpose != ApprovalPurpose::ReleaseOrdinaryDisplay &&
+         scope.purpose != ApprovalPurpose::RetireKeptPredecessor &&
          scope.purpose != ApprovalPurpose::AdoptKeptDisplay) ||
         !scope.valid() || scope.lock != identity() || impl_->approvalScope ||
         impl_->displayRetiring ||
         (scope.purpose != ApprovalPurpose::FinalizeOriginalDisplay &&
-         scope.purpose != ApprovalPurpose::ReleaseOrdinaryDisplay && impl_->display &&
+         scope.purpose != ApprovalPurpose::ReleaseOrdinaryDisplay &&
+         scope.purpose != ApprovalPurpose::RetireKeptPredecessor && impl_->display &&
          impl_->display->fenced()) ||
         impl_->transitionFence.active() || impl_->sleepFence.active() || impl_->unlockRequestLock ||
         impl_->transitionRequest)
@@ -770,6 +772,9 @@ bool NativeRuntime::armDisplayApproval(const QDBusMessage &received,
     if (scope.purpose == ApprovalPurpose::ReleaseOrdinaryDisplay)
         return impl_->display && impl_->display->fenced() &&
                impl_->display->beginOrdinaryRelease(scope, *peer);
+    if (scope.purpose == ApprovalPurpose::RetireKeptPredecessor)
+        return impl_->display && impl_->display->fenced() &&
+               impl_->display->beginKeptPredecessorRetirement(scope, *peer);
     // An earlier display conversation can be canceled or lose its native owner
     // while the compositor still holds a pending/recovery-failed mutation. Do
     // not present another protected approval over that unresolved native fence.
@@ -1463,6 +1468,26 @@ NativeRuntime::finishKeptAdoption(const QDBusMessage &received,
         !impl_->peers->stillCurrent(NativePeerPurpose::DisplayProtection, *root))
         return std::nullopt;
     return impl_->backend->finishKeptAdoption(intent, correlation);
+}
+
+std::optional<quint32> NativeRuntime::retireKeptPredecessor(
+    const QDBusMessage &received, const NativeDisplayKeptAdoptionIntent &intent,
+    const NativeDisplayCorrelation &bound, const QString &retirement, const QString &comparison)
+{
+    NativeDeadline deadline(std::chrono::milliseconds(2000),
+                            NativeDeadline::Stage::DisplayDispatch);
+    const auto peer = impl_->caller(received, NativePeerPurpose::ControlApproval);
+    const auto root = impl_->peers->namedPeer(NativePeerPurpose::DisplayProtection);
+    if (!peer || !root || root->serviceInvocation != intent.protectionInvocation() ||
+        intent.current().lock != identity() || impl_->approvalScope ||
+        impl_->transitionFence.active() || impl_->sleepFence.active() || impl_->unlockRequestLock ||
+        impl_->transitionRequest || !impl_->currentSession() ||
+        !impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, *peer) ||
+        !impl_->peers->stillCurrent(NativePeerPurpose::DisplayProtection, *root) ||
+        !impl_->display ||
+        !impl_->display->redeemKeptPredecessorRetirement(intent.canonicalText(), bound, comparison))
+        return std::nullopt;
+    return impl_->backend->retireKeptPredecessor(intent, bound, retirement, comparison);
 }
 
 std::optional<quint32> NativeRuntime::quiesceOriginalDisplayFinalization(

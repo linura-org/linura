@@ -48,6 +48,11 @@ class NativeDisplayFlow final : public QObject
     [[nodiscard]] bool beginFinalization(const NativeApprovalScope &, const NativePeerIdentity &);
     [[nodiscard]] bool beginOrdinaryRelease(const NativeApprovalScope &,
                                             const NativePeerIdentity &);
+    [[nodiscard]] bool beginKeptPredecessorRetirement(const NativeApprovalScope &,
+                                                      const NativePeerIdentity &);
+    [[nodiscard]] bool redeemKeptPredecessorRetirement(const QString &material,
+                                                       const NativeDisplayCorrelation &,
+                                                       const QString &comparison);
     [[nodiscard]] bool redeemOrdinaryRelease(const NativeDisplayOrdinaryReleaseIntent &,
                                              const NativeDisplayCorrelation &);
     [[nodiscard]] bool redeemFinalization(const NativeDisplayFinalizationIntent &,

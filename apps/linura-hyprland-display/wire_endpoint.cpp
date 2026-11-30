@@ -733,6 +733,20 @@ class WireEndpoint::Impl final
         (void)attempt.owner.service.confirmKeptAdoption(attempt.bound);
         attempt.status();
     }
+    static void retireKeptPredecessor(wl_client *, wl_resource *resource, const char *dispatch,
+                                      const char *comparison)
+    {
+        auto &attempt = object<Attempt>(resource);
+        const auto origin = attempt.owner.origins.find(attempt.bound.transaction);
+        if (attempt.invalid || !attempt.used || !dispatch || strnlen(dispatch, 65) != 64 ||
+            origin == attempt.owner.origins.end() || !origin->second.keptAdoption ||
+            !attempt.original() || !scalar(comparison, 64, true) || strnlen(comparison, 65) != 64 ||
+            !attempt.owner.service.retireKeptPredecessor(attempt.bound, dispatch, comparison)) {
+            attempt.deny();
+            return;
+        }
+        attempt.status();
+    }
     static void restore(wl_client *, wl_resource *resource)
     {
         auto &attempt = object<Attempt>(resource);
@@ -875,7 +889,7 @@ const struct linura_display_head_v1_interface WireEndpoint::Impl::headImplementa
 const struct linura_display_attempt_v1_interface WireEndpoint::Impl::attemptImplementation
 {
     release, configure, enable, disable, apply, confirm, restore, status, restoreOriginal,
-        applySuccessor, adoptKept, finishKeptAdoption
+        applySuccessor, adoptKept, finishKeptAdoption, retireKeptPredecessor
 };
 const struct linura_display_replacement_protection_v1_interface
     WireEndpoint::Impl::replacementImplementation

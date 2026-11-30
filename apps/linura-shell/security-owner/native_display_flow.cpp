@@ -189,6 +189,12 @@ bool NativeDisplayFlow::window()
             last_ = *now;
             return true;
         }
+        if (scope_.purpose == ApprovalPurpose::RetireKeptPredecessor && now &&
+            now->unixMs >= last_.unixMs && now->bootMs >= last_.bootMs &&
+            backend_.heldKeptDisplayAdoption(*dispatched_)) {
+            last_ = *now;
+            return true;
+        }
         const auto boot = backend_.displayDecisionBootDeadline(*dispatched_);
         if (!now || !boot || now->unixMs < last_.unixMs || now->bootMs < last_.bootMs ||
             now->unixMs >= dispatched_->deadlineUnixMs || now->bootMs >= *boot)
@@ -362,7 +368,8 @@ bool NativeDisplayFlow::consume(const NativeApprovalScope &scope)
     // Do not leave an obsolete PAM prompt visible while Control prepares.
     presentation_.present(NativePresentation::State::PreparingDisplay);
     if (scope_.purpose == ApprovalPurpose::FinalizeOriginalDisplay ||
-        scope_.purpose == ApprovalPurpose::ReleaseOrdinaryDisplay) {
+        scope_.purpose == ApprovalPurpose::ReleaseOrdinaryDisplay ||
+        scope_.purpose == ApprovalPurpose::RetireKeptPredecessor) {
         // Terminal consumption intentionally retires owner focus and proof.
         // Bind dispatch to that exact resulting generation, never the old PAM
         // generation or a later regenerated interaction.
@@ -562,6 +569,74 @@ bool NativeDisplayFlow::beginOrdinaryRelease(const NativeApprovalScope &scope,
     page_ = 0;
     pageCount_ = pages->size();
     return revalidate_() && window();
+}
+
+bool NativeDisplayFlow::beginKeptPredecessorRetirement(const NativeApprovalScope &scope,
+                                                       const NativePeerIdentity &control)
+{
+    if (failed_ || decisionMode_ || !consumed_ || !spent_ || !dispatched_ || control != control_ ||
+        scope_.purpose != ApprovalPurpose::AdoptKeptDisplay || !scope.valid() ||
+        scope.purpose != ApprovalPurpose::RetireKeptPredecessor || scope.lock != scope_.lock ||
+        scope.principal != scope_.principal || !revalidate_() || !window())
+        return false;
+    const auto review = NativeKeptPredecessorReview::parse(scope.display->material);
+    const auto intent = nativeDisplayApprovalIntent(scope);
+    const auto sample = backend_.observeDisplayTopology();
+    const auto now = NativeDisplayClock::sample();
+    if (!review || !intent || !sample || !now ||
+        review->adoption.canonicalText() != scope_.display->material ||
+        review->adoptionDispatch != dispatched_->dispatchDigest ||
+        !intent->desired.matchesGeometry(*sample) || scope.display->deadlineUnixMs <= now->unixMs ||
+        scope.display->deadlineBootMs <= now->bootMs ||
+        scope.display->deadlineUnixMs - now->unixMs > 60'000 ||
+        scope.display->deadlineBootMs - now->bootMs > 60'000)
+        return false;
+    const auto pages = nativeDisplayReviewPages(scope, *sample);
+    if (!pages || pages->empty())
+        return false;
+    const NativeDisplayPromptScope prompt{
+        scope.protectedDisplayDigest(),
+        NativeDisplayPromptScope::Purpose::KeptPredecessorRetirement, scope.display->deadlineUnixMs,
+        scope.display->deadlineBootMs};
+    if (!presentation_.presentDisplayReview(scope, *sample, 0) ||
+        !backend_.beginProtectedKeptPredecessorRetirement(prompt, *review, *dispatched_)) {
+        cancel();
+        return false;
+    }
+    scope_ = scope;
+    intent_ = *intent;
+    snapshot_ = *sample;
+    prompt_ = prompt;
+    deadlineBoot_ = scope.display->deadlineBootMs;
+    last_ = *now;
+    epoch_ = proofGeneration_ = inputGeneration_ = consumedTerminalGeneration_ = 0;
+    consumed_ = spent_ = reviewArmed_ = authenticateSelected_ = authenticationArmed_ = false;
+    awaitingRevision_ = true;
+    page_ = 0;
+    pageCount_ = pages->size();
+    return revalidate_() && window();
+}
+
+bool NativeDisplayFlow::redeemKeptPredecessorRetirement(const QString &material,
+                                                        const NativeDisplayCorrelation &bound,
+                                                        const QString &comparison)
+{
+    if (scope_.purpose != ApprovalPurpose::RetireKeptPredecessor || !consumed_ || spent_ ||
+        !consumedTerminalGeneration_ || dispatched_ != std::optional(bound) || !window() ||
+        !revalidate_())
+        return false;
+    const auto review = NativeKeptPredecessorReview::parse(scope_.display->material);
+    if (!review || review->adoption.canonicalText() != material ||
+        review->comparison != comparison || review->adoptionDispatch != bound.dispatchDigest)
+        return false;
+    const auto status = backend_.protectedDisplayStatus();
+    if (!status || status->phase != NativeDisplayPromptStatus::Phase::Consumed ||
+        status->epoch != epoch_ ||
+        consumedTerminalGeneration_ != backend_.protectedInteractionGeneration() ||
+        inputGeneration_ != backend_.protectedInputGeneration() || !window())
+        return false;
+    spent_ = true;
+    return true;
 }
 
 bool NativeDisplayFlow::redeemOrdinaryRelease(const NativeDisplayOrdinaryReleaseIntent &intent,

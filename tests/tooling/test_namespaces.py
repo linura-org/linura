@@ -203,6 +203,10 @@ class NamespaceContractTests(unittest.TestCase):
             ),
             ("ReleaseOrdinary", "org.linura.authority.release-ordinary-display"),
             ("AdoptKept", "org.linura.authority.adopt-kept-display"),
+            (
+                "RetireKeptPredecessor",
+                "org.linura.authority.retire-kept-display-predecessor",
+            ),
         ):
             with (
                 self.subTest(purpose=purpose),

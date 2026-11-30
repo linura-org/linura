@@ -202,6 +202,11 @@ class NativePresentation::Impl final
                 title = QStringLiteral("Preparing display adoption");
                 explanation = QStringLiteral("Authentication completed. Linura is checking the "
                                              "kept settings and current display protection.");
+            } else if (authenticationPurpose == ApprovalPurpose::RetireKeptPredecessor) {
+                title = QStringLiteral("Checking display ownership");
+                explanation =
+                    QStringLiteral("Linura is checking the verified replacement and "
+                                   "its retained references. Display protection stays active.");
             } else if (authenticationPurpose == ApprovalPurpose::RestoreOriginalDisplay) {
                 title = QStringLiteral("Preparing display recovery");
                 explanation = QStringLiteral("Authentication completed. Linura is checking the "

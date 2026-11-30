@@ -9,12 +9,16 @@ use super::*;
 use linura_linux_session::{NativeDisplayKernelWitness, NativeDisplayPowerFence};
 use sha2::Sha256;
 
+mod retirement;
+pub(super) use retirement::KeptRetirementArm;
+
 pub(super) struct Witness {
     record: Arc<NativeKeptAdoptionCheckpoint>,
     grant: Arc<ChannelState>,
     digest: ComponentDigest,
     protection: Mutex<LiveProtection>,
     completion: Mutex<Completion>,
+    retirement: Mutex<retirement::RetirementState>,
 }
 
 enum Completion {
@@ -316,6 +320,7 @@ impl NativeProtection {
             grant: grant_state.clone(),
             digest: ComponentDigest::from_bytes(digest),
             completion: Mutex::new(Completion::Unarmed),
+            retirement: Mutex::new(retirement::RetirementState::Unarmed),
             protection: Mutex::new(LiveProtection {
                 kernel: subscription
                     .bind(record.kernel_outputs())
@@ -402,7 +407,7 @@ impl NativeProtection {
                 });
                 drop(slot);
                 if let Ok(_lifetime) = spent {
-                    let _ = serve_live_grant(
+                    let _ = serve_live_grant_with_retirement(
                         &mut writer,
                         authenticate,
                         || {
@@ -410,6 +415,9 @@ impl NativeProtection {
                             verify()
                         },
                         Some(|| witness.finish(&service)),
+                        Some(&mut |phase, dispatch| {
+                            witness.retirement_exchange(&service, phase, dispatch)
+                        }),
                     );
                 }
             })

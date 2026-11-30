@@ -7,10 +7,14 @@ use crate::display_recovery_journal::{Phase, Record};
 pub(crate) use kept_adoption::CheckedKeptPredecessorPlan;
 pub use kept_adoption::{
     AuthorizedKeptAdoptionCompletion, AuthorizedKeptDisplayAdoption,
-    IndependentKeptAdoptionVerifier, KeptAdoptionCheckpointInventory, KeptAdoptionCompletionPort,
-    KeptAdoptionEvidence, KeptDisplayAdoptionAuthorizer, KeptDisplayAdoptionHandoff,
-    KeptDisplayAdoptionPort, KeptDisplayAdoptionRequest, KeptDisplayAdoptionReview,
-    KeptPredecessorComparison, KeptPredecessorRetirementReview,
+    AuthorizedKeptPredecessorRetirement, IndependentKeptAdoptionVerifier,
+    IndependentKeptPredecessorRetirementVerifier, KeptAdoptionCheckpointInventory,
+    KeptAdoptionCompletionPort, KeptAdoptionEvidence, KeptDisplayAdoptionAuthorizer,
+    KeptDisplayAdoptionHandoff, KeptDisplayAdoptionPort, KeptDisplayAdoptionRequest,
+    KeptDisplayAdoptionReview, KeptPredecessorComparison, KeptPredecessorRetirementApproval,
+    KeptPredecessorRetirementAuthorizer, KeptPredecessorRetirementEvidence,
+    KeptPredecessorRetirementHandoff, KeptPredecessorRetirementPort,
+    KeptPredecessorRetirementRequest, KeptPredecessorRetirementReview,
 };
 use linura_core::DisplayLayoutMaterial;
 use linura_observation::{ObservationAuthority, ObservationEnvelope, ObservedValue};

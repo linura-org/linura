@@ -323,5 +323,13 @@
         frames and the one-use arm from the same live Root witness.
       </description>
     </request>
+    <request name="retire_kept_predecessor">
+      <description summary="retire an exact predecessor from the live kept replacement">
+        The original protected connection and a separately armed Root spend
+        are required. The held replacement remains the presentation owner.
+      </description>
+      <arg name="retirement_dispatch" type="string"/>
+      <arg name="comparison" type="string"/>
+    </request>
   </interface>
 </protocol>

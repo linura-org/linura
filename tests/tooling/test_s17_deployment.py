@@ -147,8 +147,11 @@ class S17DeploymentTests(unittest.TestCase):
             "/usr/lib/linura/linura-executor-session --display-protection",
         )
         executor = unit("linura-executor-session.service")
+        self.assertEqual(
+            service["StateDirectory"].split(),
+            [executor["Service"]["StateDirectory"], "linura/display-retirement"],
+        )
         for key in (
-            "StateDirectory",
             "StateDirectoryMode",
             "NoNewPrivileges",
             "PrivateDevices",
@@ -224,6 +227,8 @@ class S17DeploymentTests(unittest.TestCase):
                     "ReadKeptAdoptionSpend",
                     "ReadKeptAdoptionReferences",
                     "ArmKeptAdoptionCompletion",
+                    "ArmKeptRetirement",
+                    "ReadKeptRetirement",
                     "ObserveKeptAdoptionLease",
                     "ReadSuccessor",
                     "ReadOrdinarySuccessor",

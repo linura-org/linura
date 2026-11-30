@@ -31,7 +31,8 @@ class ProtectedInteraction final
         Recovery,
         Finalization,
         OrdinaryRelease,
-        KeptAdoption
+        KeptAdoption,
+        KeptPredecessorRetirement
     };
     enum class Phase { Arming, Ready, Consumed, Cancelled };
     static constexpr std::uint64_t MaximumWindowMs = 60'000;

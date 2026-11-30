@@ -13,9 +13,9 @@
       <arg name="request_id" type="s" direction="out"/>
     </method>
     <method name="Step">
-      <!-- The kept predecessor claim comparison uses the committed adoption
-           request and independently observed current protection. It grants
-           no permission to detach a reference or modify retained artifacts. -->
+      <!-- Each stage has its own request namespace and managed authority
+           boundary. Retirement begins with a fresh protected review and its
+           completion stage independently observes the exact spent dispatch. -->
       <arg name="stage" type="s" direction="in"/>
       <arg name="request_id" type="s" direction="in"/>
       <arg name="operation_id" type="s" direction="in"/>

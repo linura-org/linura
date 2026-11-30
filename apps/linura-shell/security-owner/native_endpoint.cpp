@@ -77,14 +77,14 @@ std::optional<NativeApprovalScope> NativeApprovalWire::displayScope(const QStrin
                                                                     quint64 deadlineUnixMs,
                                                                     quint64 deadlineBootMs) const
 {
-    const auto maximum = purpose == 14   ? 16 * 1024
+    const auto maximum = purpose == 15   ? NativeKeptPredecessorReview::MaxBytes
+                         : purpose == 14 ? 16 * 1024
                          : purpose == 12 ? 14 * 1024
                          : purpose == 11 ? 12 * 1024
                          : purpose == 13 ? 6 * 1024
                                          : 4096;
-    if ((purpose != 8 && purpose != 11 && purpose != 12 && purpose != 13 && purpose != 14) ||
-        material.size() > maximum || reason.size() > 2048 || principal.size() > 64 ||
-        request.size() > 128 || plan.size() > 128)
+    if ((purpose != 8 && (purpose < 11 || purpose > 15)) || material.size() > maximum ||
+        reason.size() > 2048 || principal.size() > 64 || request.size() > 128 || plan.size() > 128)
         return std::nullopt;
     const auto lock = NativeLockIdentity::parse(resource);
     if (!lock)
@@ -555,6 +555,25 @@ quint32 NativeEndpoint::FinishKeptAdoption(const NativeDisplayAttemptQueryWire &
     }
     sendErrorReply(QStringLiteral("org.linura.Private.NativeUnavailable"),
                    QStringLiteral("Native kept adoption completion unavailable"));
+    return 7;
+}
+
+quint32 NativeEndpoint::RetireKeptPredecessor(const NativeDisplayAttemptQueryWire &query,
+                                              const QString &retirement_dispatch,
+                                              const QString &comparison)
+{
+    if (!calledFromDBus())
+        return 7;
+    const NativeDisplayCorrelation bound{query.transaction, query.effectDigest,
+                                         query.dispatchDigest, query.deadlineUnixMs};
+    const auto intent = NativeDisplayKeptAdoptionIntent::parse(query.intent);
+    if (intent && bound.valid() && retirement_dispatch.size() == 64 && comparison.size() == 64) {
+        if (const auto phase = runtime_.retireKeptPredecessor(message(), *intent, bound,
+                                                              retirement_dispatch, comparison))
+            return *phase;
+    }
+    sendErrorReply(QStringLiteral("org.linura.Private.NativeUnavailable"),
+                   QStringLiteral("Native kept predecessor retirement unavailable"));
     return 7;
 }
 

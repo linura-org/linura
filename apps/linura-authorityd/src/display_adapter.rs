@@ -466,6 +466,28 @@ impl linura_control::IndependentKeptAdoptionVerifier for FreshSessionVerifier {
         dispatch_digest: &str,
         after_unix_ms: u64,
     ) -> Result<linura_control::KeptAdoptionEvidence, String> {
+        self.observe_kept_ownership(material, dispatch_digest, after_unix_ms, None)
+            .map(|(evidence, _)| evidence)
+    }
+}
+
+struct KeptRootObservation {
+    reservation: linura_provider_sdk::ComponentDigest,
+    finished: bool,
+    retirement: Option<(
+        linura_control::KeptAdoptionCheckpointInventory,
+        linura_provider_sdk::ComponentDigest,
+    )>,
+}
+
+impl FreshSessionVerifier {
+    fn observe_kept_ownership(
+        &mut self,
+        material: &linura_core::DisplayKeptAdoptionMaterial<'_>,
+        dispatch_digest: &str,
+        after_unix_ms: u64,
+        retirement: Option<linura_provider_sdk::ComponentDigest>,
+    ) -> Result<(linura_control::KeptAdoptionEvidence, KeptRootObservation), String> {
         let started = Instant::now();
         let sampled_from_boot_ms = self.channel.kept_adoption_boot_ms()?;
         let sampled_from_unix_ms = u64::try_from(
@@ -483,9 +505,32 @@ impl linura_control::IndependentKeptAdoptionVerifier for FreshSessionVerifier {
             .checked_add(1)
             .ok_or("display verifier sequence exhausted")?;
         let (root, session, presentation, display, coverage) = std::thread::scope(|workers| {
-            let root = workers.spawn(|| {
-                self.channel
-                    .read_kept_adoption_spend(material.protection(), &dispatch)
+            let root = workers.spawn(|| -> Result<KeptRootObservation, String> {
+                if let Some(retirement) = retirement {
+                    let [reservation, predecessor_dispatch, membership, receipt] = self
+                        .channel
+                        .read_kept_retirement(material.protection(), dispatch, retirement)?;
+                    return Ok(KeptRootObservation {
+                        reservation,
+                        finished: true,
+                        retirement: Some((
+                            linura_control::KeptAdoptionCheckpointInventory {
+                                reservation,
+                                predecessor_dispatch,
+                                membership,
+                            },
+                            receipt,
+                        )),
+                    });
+                }
+                let (reservation, finished) = self
+                    .channel
+                    .read_kept_adoption_spend(material.protection(), &dispatch)?;
+                Ok(KeptRootObservation {
+                    reservation,
+                    finished,
+                    retirement: None,
+                })
             });
             let session = workers.spawn(|| {
                 self.transitions
@@ -531,8 +576,9 @@ impl linura_control::IndependentKeptAdoptionVerifier for FreshSessionVerifier {
                 .kept_adoption_boot_ms()?
                 .checked_sub(sampled_from_boot_ms)
                 .is_none_or(|age| age >= 2000)
-            || presentation.reservation() != root.0
-            || presentation.finished() != root.1
+            || presentation.reservation() != root.reservation
+            || presentation.finished() != root.finished
+            || presentation.predecessor_retirement() != retirement
         {
             return Err("kept adoption reservation or observation window differs".into());
         }
@@ -547,17 +593,100 @@ impl linura_control::IndependentKeptAdoptionVerifier for FreshSessionVerifier {
             after_unix_ms,
             now,
         )?;
-        Ok(linura_control::KeptAdoptionEvidence {
-            reservation: root.0,
-            native_proof: presentation.proof(),
-            retained_native_predecessor: presentation.retained_predecessor(),
-            finished: root.1,
-            sampled_from_unix_ms,
-            sampled_from_boot_ms,
-            display,
-            session,
-            coverage,
+        Ok((
+            linura_control::KeptAdoptionEvidence {
+                reservation: root.reservation,
+                native_proof: presentation.proof(),
+                retained_native_predecessor: presentation.retained_predecessor(),
+                finished: root.finished,
+                sampled_from_unix_ms,
+                sampled_from_boot_ms,
+                display,
+                session,
+                coverage,
+            },
+            root,
+        ))
+    }
+}
+
+impl linura_control::IndependentKeptPredecessorRetirementVerifier for FreshSessionVerifier {
+    fn observe_retired_kept_predecessor(
+        &mut self,
+        _: &AuthenticatedPrincipal,
+        material: &linura_core::DisplayKeptAdoptionMaterial<'_>,
+        replacement: &linura_control::KeptDisplayAdoptionHandoff,
+        retirement: &linura_control::KeptPredecessorRetirementHandoff,
+        replacement_dispatched_at_unix_ms: u64,
+    ) -> Result<linura_control::KeptPredecessorRetirementEvidence, String> {
+        let (protection, root) = self.observe_kept_ownership(
+            material,
+            &replacement.dispatch_digest,
+            replacement_dispatched_at_unix_ms,
+            Some(retirement.dispatch_digest),
+        )?;
+        let (root_inventory, root_receipt) =
+            root.retirement.ok_or("live Root retirement proof absent")?;
+        Ok(linura_control::KeptPredecessorRetirementEvidence {
+            protection,
+            root_inventory,
+            retirement_dispatch: retirement.dispatch_digest,
+            root_receipt,
         })
+    }
+}
+
+impl linura_control::KeptPredecessorRetirementPort for SessionExecutorClient {
+    fn dispatch_kept_predecessor_retirement(
+        &mut self,
+        request: linura_control::AuthorizedKeptPredecessorRetirement<'_>,
+    ) -> Result<(), String> {
+        use linura_provider_sdk::ComponentDigest;
+        let text = request.replacement_material();
+        let material = linura_core::DisplayKeptAdoptionMaterial::decode(text)
+            .map_err(|error| error.to_string())?;
+        let replacement = request.replacement();
+        let adoption = ComponentDigest::parse_hex(&replacement.dispatch_digest)
+            .map_err(|error| error.to_string())?;
+        let root = request.root_inventory();
+        let wall = request.deadline_unix_ms();
+        let boot = request.deadline_boot_ms();
+        let original_deadline = request.replacement_deadline_unix_ms();
+        let (effect, binding) = request.into_effect().into_executor_request();
+        let target = linura_provider_sdk::kept_predecessor_retirement_scope(&effect.resource)?;
+        if effect.operation != "retire-kept-display-predecessor"
+            || target.original_dispatch() != material.release().lineage().original_dispatch
+            || root.predecessor_dispatch.to_hex() != target.original_dispatch()
+            || target.current() != material.current().topology()
+        {
+            return Err("prepared retirement differs from the replacement's native scope".into());
+        }
+        let payload =
+            std::str::from_utf8(&effect.canonical_payload).map_err(|error| error.to_string())?;
+        let comparison = ComponentDigest::parse_hex(
+            payload
+                .strip_prefix(linura_provider_sdk::KEPT_PREDECESSOR_RETIREMENT_PAYLOAD_PREFIX)
+                .ok_or("prepared retirement review domain differs")?,
+        )
+        .map_err(|error| error.to_string())?;
+        self.channel.arm_kept_retirement(
+            material.protection(),
+            [
+                adoption,
+                binding.dispatch_digest,
+                root.reservation,
+                root.membership,
+            ],
+            (wall, boot),
+        )?;
+        self.channel.retire_kept_predecessor(
+            text,
+            replacement.transaction_id.as_str(),
+            adoption,
+            original_deadline,
+            [binding.dispatch_digest, comparison],
+            wall,
+        )
     }
 }
 

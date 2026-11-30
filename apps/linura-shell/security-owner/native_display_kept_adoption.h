@@ -49,4 +49,12 @@ class NativeDisplayKeptAdoptionIntent final
     NativeDisplayIntent current_;
     std::map<Output, Output> outputs_;
 };
+
+struct NativeKeptPredecessorReview final
+{
+    QString adoptionDispatch, comparison;
+    NativeDisplayKeptAdoptionIntent adoption;
+    static constexpr qsizetype MaxBytes = NativeDisplayKeptAdoptionIntent::MaxBytes + 144;
+    [[nodiscard]] static std::optional<NativeKeptPredecessorReview> parse(const QString &);
+};
 } // namespace Linura::SecurityOwner

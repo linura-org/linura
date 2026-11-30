@@ -1237,3 +1237,23 @@ and repeats the live comparison. The kept replacement retains both its current
 protection and predecessor references through commitment. Reference retirement
 and archival require their own authority and evidence. This source path still
 requires real Level A execution and review.
+
+### Predecessor retirement and archival
+
+Control derives the retirement review subject from the authenticated committed
+replacement, the exact predecessor dispatch and release, the live Root
+reservation, and the complete sealed Control and Root inventories. Review and
+dispatch must revalidate this same subject. A fresh protected approval and
+durably prepared, purpose-bound dispatch are required before the native owner
+can detach the predecessor. The replacement's Root lease, presentation
+protection and recovery fence must remain live and independently verifiable
+throughout detachment.
+
+Root archival must bind a bounded set of exact predecessor records to the
+verified retirement. Publish and sync a complete, content-addressed archive
+before removing an active copy. Revalidate the archive, active file identity,
+and live retirement authorization at removal and resume. Shared and unknown
+references require retention. Recovery readers must preserve authenticated
+lineage and spent history across the active and archived representations.
+Live authority always comes from the current supervised processes and
+protected authorization.

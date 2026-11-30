@@ -6,6 +6,8 @@ use std::os::unix::net::UnixStream;
 
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, UCred};
 
+pub(super) const MAX_CREDENTIAL_CHUNK: usize = 16;
+
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
@@ -14,7 +16,10 @@ fn invalid() -> io::Error {
 }
 
 pub(super) fn read_chunk(stream: &UnixStream, bytes: &mut [u8]) -> io::Result<(usize, UCred)> {
-    if bytes.is_empty() || bytes.len() > 16 || !rustix::net::sockopt::socket_passcred(stream)? {
+    if bytes.is_empty()
+        || bytes.len() > MAX_CREDENTIAL_CHUNK
+        || !rustix::net::sockopt::socket_passcred(stream)?
+    {
         return Err(invalid());
     }
     // Exactly one credential fits. Even alignment padding cannot fit a second

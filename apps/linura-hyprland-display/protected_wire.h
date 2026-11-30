@@ -38,6 +38,11 @@ class ProtectedScene
                                                  const std::string &material) = 0;
     [[nodiscard]] virtual bool beginOrdinaryRelease(const ProtectedInteraction::Scope &,
                                                     const std::string &material) = 0;
+    [[nodiscard]] virtual bool beginKeptPredecessorRetirement(ProtectedInteraction::Scope,
+                                                              std::string_view, std::string_view)
+    {
+        return false;
+    }
     [[nodiscard]] virtual bool spendOrdinaryRelease(OwnedNativeFd, const Correlation &) = 0;
     // One prepared actual-Root channel over this exact consumed terminal scene.
     // Success retains all fences and is never retirement or ordinary admission.

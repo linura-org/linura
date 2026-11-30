@@ -1396,6 +1396,17 @@ challenge. Generic plan clients cannot submit the comparison digest as a
 source. The review consumes the original two-second comparison budget and
 does not prepare a transaction, detach ownership or authorize archival.
 
+Retirement uses its own Polkit purpose and a fresh protected review on the
+held replacement scene. It binds the exact managed review to the replacement
+dispatch and the sealed reference comparison. Control revalidates that
+comparison around durable preparation. Root accepts a short-lived arm only
+from the current supervised Control sender and only while the matching
+replacement is independently held. The original compositor connection spends
+the arm before detaching the predecessor. Root records the spend and the
+confirmed detachment separately. Both records retain exact scope and cannot
+reconstitute the live grant after loss. Signed commitment requires matching
+fresh Root, compositor, DRM and session evidence.
+
 ## Private S21 disposable-guest continuation transport
 
 The explicitly enabled `s21-display-qualification` build may register the private

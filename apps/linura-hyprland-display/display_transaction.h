@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Linura::HyprlandDisplay {
@@ -125,6 +126,10 @@ class MutationProtection
         return false;
     }
     virtual void keptAdoptionConfirmed() noexcept {}
+    [[nodiscard]] virtual bool retireKeptPredecessor(std::string_view, std::string_view)
+    {
+        return false;
+    }
     [[nodiscard]] virtual bool consumeRevertDecision() = 0;
     // Only a verified terminal state (or a rejection before effects) releases.
     virtual void release() noexcept = 0;
@@ -151,6 +156,8 @@ class DisplayTransaction final
           const Snapshot &captured, ClockSample now, std::shared_ptr<MutationProtection>);
     [[nodiscard]] bool confirm(const Correlation &, ClockSample now);
     [[nodiscard]] bool confirmKeptAdoption(const Correlation &, ClockSample now);
+    [[nodiscard]] bool retireKeptPredecessor(const Correlation &, std::string_view,
+                                             std::string_view);
     [[nodiscard]] bool requestRestore(const Correlation &, ClockSample now);
     void restore();
     void tick(std::optional<ClockSample> now);

@@ -1,10 +1,18 @@
-//! Read-only predecessor references for a currently verified replacement.
+//! Predecessor reference comparisons and retirement authority over a live replacement.
 use super::*;
 use crate::operation_registry::{
     DISPLAY_PREDECESSOR_RETIREMENT_CAPABILITY, DISPLAY_PREDECESSOR_RETIREMENT_KEY,
 };
 use linura_transaction::{
     MAX_RETAINED_INVENTORY_BYTES, MAX_RETAINED_INVENTORY_RECORDS, digest_parts,
+};
+
+mod retirement;
+pub use retirement::{
+    AuthorizedKeptPredecessorRetirement, IndependentKeptPredecessorRetirementVerifier,
+    KeptPredecessorRetirementApproval, KeptPredecessorRetirementAuthorizer,
+    KeptPredecessorRetirementEvidence, KeptPredecessorRetirementHandoff,
+    KeptPredecessorRetirementPort, KeptPredecessorRetirementRequest,
 };
 
 /// The exact signed predecessor and independently checked inventories that
@@ -27,8 +35,22 @@ pub struct KeptPredecessorRetirementReview {
 struct CurrentKeptPredecessor {
     comparison: KeptPredecessorComparison,
     observation: ObservationEnvelope,
-    reason: SemanticReason,
+    history: KeptAdoptionHistory,
+    root: KeptAdoptionCheckpointInventory,
+    journal_membership: ContentDigest,
+    sampled_from_boot_ms: u64,
     started: std::time::Instant,
+}
+
+impl CurrentKeptPredecessor {
+    fn require_current(&self, now: u64) -> Result<(), ManagedLifecycleError> {
+        if self.started.elapsed() >= Duration::from_secs(2) {
+            return Err(contract_error("kept predecessor comparison window expired"));
+        }
+        self.observation
+            .require_current(now)
+            .map_err(contract_error)
+    }
 }
 
 /// Created solely from a live comparison in Control. The durable review
@@ -78,18 +100,28 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         operation_id: &str,
         verifier: &mut dyn IndependentKeptAdoptionVerifier,
     ) -> Result<KeptPredecessorRetirementReview, ManagedLifecycleError> {
-        validate_operation_id(operation_id)?;
-        if actor.kind != ActorKind::Human || !actor.interactive {
-            return Err(ManagedLifecycleError::ApprovalBoundary(
-                "kept predecessor retirement requires an authenticated interactive human".into(),
-            ));
-        }
-        let CurrentKeptPredecessor {
-            comparison,
-            mut observation,
-            mut reason,
-            started,
-        } = self.current_kept_predecessor(principal, request_id, verifier)?;
+        require_interactive_retirement(&actor, operation_id)?;
+        let current = self.current_kept_predecessor(principal, request_id, verifier)?;
+        let (request, candidate) =
+            self.kept_predecessor_candidate(principal, actor, operation_id, &current)?;
+        let challenge = ManagedApprovalChallenge::from_candidate(&candidate, &request)?;
+        current.require_current(now_ms()?)?;
+        Ok(KeptPredecessorRetirementReview {
+            comparison: current.comparison,
+            plan: candidate.plan().clone(),
+            challenge,
+        })
+    }
+
+    fn kept_predecessor_candidate(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        actor: Actor,
+        operation_id: &str,
+        current: &CurrentKeptPredecessor,
+    ) -> Result<(PlanDesiredStateRequest, DurableAuthorityCandidate), ManagedLifecycleError> {
+        let mut observation = current.observation.clone();
+        let mut reason = current.history.request.reason.clone();
         let scope = observation
             .resource
             .as_str()
@@ -120,7 +152,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 format!(
                     "{}{}",
                     linura_provider_sdk::KEPT_PREDECESSOR_RETIREMENT_PAYLOAD_PREFIX,
-                    comparison.review_subject.hex(),
+                    current.comparison.review_subject.hex(),
                 ),
             )]),
             reason,
@@ -168,19 +200,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 "retirement review differs from the exact managed effect",
             ));
         }
-        let challenge = ManagedApprovalChallenge::from_candidate(&candidate, &request)?;
-        if started.elapsed() >= Duration::from_secs(2) {
-            return Err(contract_error("kept predecessor comparison window expired"));
-        }
-        candidate
-            .display_checkpoint_observation()
-            .require_current(now_ms()?)
-            .map_err(contract_error)?;
-        Ok(KeptPredecessorRetirementReview {
-            comparison,
-            plan: candidate.plan().clone(),
-            challenge,
-        })
+        Ok((request, candidate))
     }
 
     fn current_kept_predecessor(
@@ -196,7 +216,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             if history.snapshot.state != TransactionState::Committed {
                 return Err(contract_error("kept replacement has no signed commitment"));
             }
-            let inventory = kept_predecessor_inventory(checked.journal, &history)?;
+            let inventory = kept_predecessor_inventory(checked.journal, &history, &[])?;
             (history, inventory)
         };
         let material =
@@ -228,7 +248,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                     let current = self.retained_kept_display_adoption_handoff_checked(
                         &checked, principal, request_id,
                     )?;
-                    let journal = kept_predecessor_inventory(checked.journal, &current)?;
+                    let journal = kept_predecessor_inventory(checked.journal, &current, &[])?;
                     // Release the read scope before joining the independent Root reader.
                     drop(checked);
                     let after = native
@@ -280,29 +300,59 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         live.require_current(now_ms()?).map_err(contract_error)?;
         Ok(CurrentKeptPredecessor {
             comparison: KeptPredecessorComparison {
-                handoff: history.handoff,
+                handoff: history.handoff.clone(),
                 review_subject: subject,
             },
             observation: live,
-            reason: history.request.reason,
+            history,
+            root,
+            journal_membership: before,
+            sampled_from_boot_ms: evidence.sampled_from_boot_ms,
             started: comparison_started,
         })
     }
 }
 
+fn require_interactive_retirement(
+    actor: &Actor,
+    operation_id: &str,
+) -> Result<(), ManagedLifecycleError> {
+    validate_operation_id(operation_id)?;
+    if actor.kind != ActorKind::Human || !actor.interactive {
+        return Err(ManagedLifecycleError::ApprovalBoundary(
+            "kept predecessor retirement requires an authenticated interactive human".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn kept_predecessor_inventory(
     journal: &dyn ApprovedRequestJournal,
     history: &KeptAdoptionHistory,
+    publications: &[&RetainedRequest],
 ) -> Result<ContentDigest, ManagedLifecycleError> {
     let material = DisplayKeptAdoptionMaterial::decode(&history.text).map_err(contract_error)?;
     let digest = crate::durable_authority::digest_request(&history.request)?;
     let principal = &history.snapshot.principal;
     let claim = adoption_claim(principal, &material.lineage().release_request, &digest)?;
     let key = material_key(&digest)?;
-    let rows = journal
+    let mut rows = journal
         .retained_inventory(MAX_RETAINED_INVENTORY_RECORDS, MAX_RETAINED_INVENTORY_BYTES)
         .map_err(contract_error)?;
+    // The complete sealed inventory is checked before projecting out the
+    // exact publications written by this same live retirement attempt. No
+    // request namespace or client-supplied selector can omit records.
+    for publication in publications {
+        let index = rows
+            .iter()
+            .position(|row| row == *publication)
+            .ok_or_else(|| {
+                contract_error("retirement publication is absent from the sealed inventory")
+            })?;
+        rows.remove(index);
+    }
     require_no_other_recovery_claim(journal, &rows, principal, &material)?;
+    retirement::require_no_retirement_claim(&rows, material.release().lineage().original_dispatch)?;
     kept_predecessor_claim_inventory(&rows, &claim, &key, &material)
 }
 

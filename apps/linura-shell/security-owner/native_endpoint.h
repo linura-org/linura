@@ -194,6 +194,10 @@ class NativeEndpoint final : public QObject, protected QDBusContext
         "<method name=\"FinishKeptAdoption\"><arg name=\"query\" type=\"(sssst)\" "
         "direction=\"in\"/>"
         "<arg name=\"phase\" type=\"u\" direction=\"out\"/></method>"
+        "<method name=\"RetireKeptPredecessor\"><arg name=\"query\" type=\"(sssst)\" "
+        "direction=\"in\"/><arg name=\"retirement_dispatch\" type=\"s\" direction=\"in\"/>"
+        "<arg name=\"comparison\" type=\"s\" direction=\"in\"/>"
+        "<arg name=\"phase\" type=\"u\" direction=\"out\"/></method>"
         "<method name=\"RestoreOriginalDisplay\"><arg name=\"query\" type=\"(sssst)\" "
         "direction=\"in\"/><arg name=\"sample_digest\" type=\"s\" direction=\"in\"/>"
         "<arg name=\"sampled_boot_ms\" type=\"t\" direction=\"in\"/>"
@@ -346,6 +350,8 @@ class NativeEndpoint final : public QObject, protected QDBusContext
                                              const QByteArray &preparation);
     quint32 AdoptKeptDisplay(const NativeDisplayAttemptQueryWire &, const QString &sample_digest,
                              quint64 sampled_boot_ms, const QDBusUnixFileDescriptor &grant);
+    quint32 RetireKeptPredecessor(const NativeDisplayAttemptQueryWire &query,
+                                  const QString &retirement_dispatch, const QString &comparison);
     quint32 FinishKeptAdoption(const NativeDisplayAttemptQueryWire &);
     quint32 RestoreOriginalDisplay(const NativeDisplayAttemptQueryWire &,
                                    const QString &sample_digest, quint64 sampled_boot_ms,

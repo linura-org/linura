@@ -15,7 +15,8 @@ struct NativeDisplayPromptScope final
         Recovery = 3,
         Finalization = 4,
         OrdinaryRelease = 5,
-        KeptAdoption = 6
+        KeptAdoption = 6,
+        KeptPredecessorRetirement = 7
     };
     QString digest;
     Purpose purpose = Purpose::Apply;

@@ -223,6 +223,7 @@ class NativeWaylandLock::Impl final
     std::optional<NativeDisplayCorrelation> heldRestoration;
     std::optional<NativeDisplayCorrelation> keptAdoption;
     bool keptProtectionRetained = false;
+    bool keptRetirementFinished = false;
     std::optional<NativeDisplayCorrelation> ordinaryOriginal;
     bool ordinaryProtectionRetained = false;
     QString ordinaryReleaseMaterial;
@@ -246,7 +247,10 @@ class NativeWaylandLock::Impl final
             (!((heldRestoration && protectedConsumed &&
                 protectedScope->purpose == NativeDisplayPromptScope::Purpose::Recovery) ||
                (keptAdoption && keptProtectionRetained && protectedConsumed &&
-                protectedScope->purpose == NativeDisplayPromptScope::Purpose::KeptAdoption) ||
+                (protectedScope->purpose == NativeDisplayPromptScope::Purpose::KeptAdoption ||
+                 (keptRetirementFinished &&
+                  protectedScope->purpose ==
+                      NativeDisplayPromptScope::Purpose::KeptPredecessorRetirement))) ||
                (ordinaryOriginal && ordinaryProtectionRetained && protectedConsumed &&
                 (protectedScope->purpose == NativeDisplayPromptScope::Purpose::Apply ||
                  protectedScope->purpose == NativeDisplayPromptScope::Purpose::Keep ||
@@ -281,7 +285,7 @@ class NativeWaylandLock::Impl final
         protectedScope.reset();
         heldRestoration.reset();
         keptAdoption.reset();
-        keptProtectionRetained = false;
+        keptProtectionRetained = keptRetirementFinished = false;
         ordinaryOriginal.reset();
         ordinaryProtectionRetained = false;
         ordinaryReleaseMaterial.clear();
@@ -2158,7 +2162,10 @@ bool NativeWaylandLock::heldKeptDisplayAdoption(const NativeDisplayCorrelation &
         impl_->pumping || !impl_->displayConnection || !impl_->protectedInteraction ||
         impl_->keptAdoption != std::optional(bound) || !impl_->protectedConsumed ||
         !impl_->protectedScope ||
-        impl_->protectedScope->purpose != NativeDisplayPromptScope::Purpose::KeptAdoption ||
+        (impl_->protectedScope->purpose != NativeDisplayPromptScope::Purpose::KeptAdoption &&
+         !(impl_->keptRetirementFinished &&
+           impl_->protectedScope->purpose ==
+               NativeDisplayPromptScope::Purpose::KeptPredecessorRetirement)) ||
         requestedSecure() != secureCoverage() || (secureCoverage() && !impl_->inputCovered()) ||
         !impl_->protectedWindow())
         return false;
@@ -2172,6 +2179,56 @@ bool NativeWaylandLock::heldKeptDisplayAdoption(const NativeDisplayCorrelation &
         impl_->keptProtectionRetained = true;
     }
     return true;
+}
+
+bool NativeWaylandLock::beginProtectedKeptPredecessorRetirement(
+    const NativeDisplayPromptScope &scope, const NativeKeptPredecessorReview &review,
+    const NativeDisplayCorrelation &bound)
+{
+    if (!scope.valid() ||
+        scope.purpose != NativeDisplayPromptScope::Purpose::KeptPredecessorRetirement ||
+        review.adoptionDispatch != bound.dispatchDigest || !heldKeptDisplayAdoption(bound) ||
+        !impl_->protectedScope ||
+        impl_->protectedScope->purpose != NativeDisplayPromptScope::Purpose::KeptAdoption ||
+        review.adoption.protectionInvocation() != impl_->protectedScope->keptRoot ||
+        scope.digest == impl_->protectedScope->digest)
+        return false;
+    const auto sample = impl_->displayConnection->sample();
+    const auto now = NativeDisplayClock::sample();
+    if (!sample || !now || !sample->fenced || sample->compositor != impl_->displayInvocation ||
+        sample->topology.generation != impl_->protectedTopology ||
+        sample->coverage != (secureCoverage() ? 1U : 0U) ||
+        !review.adoption.current().desired.matchesGeometry(sample->topology) ||
+        scope.deadlineUnixMs <= now->unixMs || scope.deadlineBootMs <= now->bootMs ||
+        scope.deadlineUnixMs - now->unixMs > 60'000 ||
+        scope.deadlineBootMs - now->bootMs > 60'000 ||
+        !waitForNativeWaylandReady(impl_->display, std::chrono::milliseconds(250)) ||
+        !heldKeptDisplayAdoption(bound))
+        return false;
+    for (const auto &head : sample->topology.heads) {
+        const auto output = impl_->protectedOutputs.find(head.handle);
+        if (output == impl_->protectedOutputs.end() ||
+            output->second->displayGeneration != head.generation)
+            return false;
+        output->second->dormantDisplay = !head.enabled;
+    }
+    impl_->protectedScope = scope;
+    impl_->protectedBootDeadline = scope.deadlineBootMs;
+    impl_->protectedStatus.reset();
+    impl_->protectedConsumed = impl_->protectedPollPending = false;
+    impl_->protectedRevisionEpoch = impl_->protectedReviewEpochUsed = 0;
+    impl_->protectedRevisionPending = true;
+    impl_->invalidateOutputConfiguration();
+    linura_protected_display_interaction_v1_begin_kept_predecessor_retirement(
+        impl_->protectedInteraction, scope.digest.toLatin1().constData(),
+        review.adoptionDispatch.toLatin1().constData(), review.comparison.toLatin1().constData(),
+        static_cast<quint32>(scope.deadlineUnixMs >> 32U),
+        static_cast<quint32>(scope.deadlineUnixMs),
+        static_cast<quint32>(scope.deadlineBootMs >> 32U),
+        static_cast<quint32>(scope.deadlineBootMs));
+    impl_->flush();
+    return waitForNativeWaylandReady(impl_->display, std::chrono::milliseconds(250)) &&
+           impl_->protectedInteraction && impl_->protectedWindow();
 }
 
 std::optional<quint32>
@@ -2188,6 +2245,27 @@ NativeWaylandLock::finishKeptAdoption(const NativeDisplayKeptAdoptionIntent &int
     if (phase == 4 && impl_->protectedInteraction &&
         impl_->keptAdoption == std::optional(correlation) && impl_->protectedWindow())
         impl_->keptProtectionRetained = true;
+    return phase;
+}
+
+std::optional<quint32>
+NativeWaylandLock::retireKeptPredecessor(const NativeDisplayKeptAdoptionIntent &intent,
+                                         const NativeDisplayCorrelation &bound,
+                                         const QString &retirement, const QString &comparison)
+{
+    if (thread() != QThread::currentThread() || !impl_->initialized || impl_->painting ||
+        impl_->pumping || !impl_->displayConnection || requestedSecure() != secureCoverage() ||
+        (secureCoverage() && !impl_->inputCovered()) || !impl_->protectedInteraction ||
+        !impl_->protectedScope || !impl_->protectedConsumed || impl_->keptRetirementFinished ||
+        impl_->keptAdoption != std::optional(bound) || !impl_->protectedWindow() ||
+        impl_->protectedScope->purpose !=
+            NativeDisplayPromptScope::Purpose::KeptPredecessorRetirement)
+        return std::nullopt;
+    const auto phase = impl_->displayConnection->retireKeptPredecessor(
+        bound, intent.canonicalText(), retirement, comparison);
+    if (phase == 4 && impl_->protectedInteraction && impl_->keptAdoption == std::optional(bound) &&
+        impl_->protectedWindow())
+        impl_->keptRetirementFinished = true;
     return phase;
 }
 

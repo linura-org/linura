@@ -168,12 +168,42 @@ class KeptAdoptionGrant final
         return finished_ && !failed_;
     }
 
+    [[nodiscard]] bool spendRetirement(std::string_view dispatch)
+    {
+        if (!finished() || retirementAttempted_ || !OriginalGrantCodec::digest(dispatch))
+            return false;
+        retirementAttempted_ = true;
+        retirementDispatch_ = std::string(dispatch);
+        return retirementExchange(std::string("LNKD:1\n\0", 8));
+    }
+
+    [[nodiscard]] bool confirmDetachment(std::string_view dispatch)
+    {
+        if (!finished() || !retirementAttempted_ || detachmentAttempted_ ||
+            dispatch != retirementDispatch_)
+            return false;
+        detachmentAttempted_ = true;
+        return retirementExchange(std::string("LNKE:1\n\0", 8));
+    }
+
   private:
-    [[nodiscard]] bool exchange(std::string prefix)
+    [[nodiscard]] bool retirementExchange(std::string prefix)
+    {
+        const auto digit = [](char value) { return value <= '9' ? value - '0' : value - 'a' + 10; };
+        std::string body;
+        body.reserve(32);
+        for (std::size_t index = 0; index < retirementDispatch_.size(); index += 2)
+            body += static_cast<char>(digit(retirementDispatch_[index]) * 16 +
+                                      digit(retirementDispatch_[index + 1]));
+        return exchange(std::move(prefix), body);
+    }
+
+    [[nodiscard]] bool exchange(std::string prefix, std::string_view body = {})
     {
         if (!spent_ || sequence_ == std::numeric_limits<std::uint64_t>::max())
             return fail();
         auto request = sequenceFrame(std::move(prefix), sequence_);
+        request += body;
         std::string reply(request.size(), '\0');
         if (!transfer(request, true, false) || !transfer(reply, false, false) || reply != request)
             return fail();
@@ -249,9 +279,11 @@ class KeptAdoptionGrant final
     OwnedNativeFd descriptor_;
     Authenticate authenticate_;
     std::string reservationDigest_;
+    std::string retirementDispatch_;
     std::uint64_t sampledBoot_, deadlineUnix_, sequence_ = 1;
     bool attempted_ = false, spent_ = false, failed_ = false;
     bool finishAttempted_ = false, finished_ = false;
+    bool retirementAttempted_ = false, detachmentAttempted_ = false;
 };
 
 } // namespace Linura::HyprlandDisplay

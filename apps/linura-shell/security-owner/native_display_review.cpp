@@ -60,7 +60,9 @@ nativeDisplayReviewPages(const NativeApprovalScope &scope, const NativeDisplaySn
             return std::nullopt;
     const bool ordinary = scope.purpose == ApprovalPurpose::ReleaseOrdinaryDisplay;
     const bool kept = scope.purpose == ApprovalPurpose::AdoptKeptDisplay;
-    const bool terminal = scope.purpose == ApprovalPurpose::FinalizeOriginalDisplay || ordinary;
+    const bool retirement = scope.purpose == ApprovalPurpose::RetireKeptPredecessor;
+    const bool terminal =
+        scope.purpose == ApprovalPurpose::FinalizeOriginalDisplay || ordinary || retirement;
     const bool recovery = scope.purpose == ApprovalPurpose::RestoreOriginalDisplay;
     if (ordinary) {
         const auto release = NativeDisplayOrdinaryReleaseIntent::parse(scope.display->material);
@@ -72,7 +74,8 @@ nativeDisplayReviewPages(const NativeApprovalScope &scope, const NativeDisplaySn
         if (!material || !material->nativeOptions(snapshot, intent->baseline.topology, scope.lock))
             return std::nullopt;
     }
-    const auto purpose = kept       ? QStringLiteral("Adopt kept")
+    const auto purpose = retirement ? QStringLiteral("Retire previous display ownership")
+                         : kept     ? QStringLiteral("Adopt kept")
                          : ordinary ? QStringLiteral("Finish display change")
                          : terminal ? QStringLiteral("Finish recovery")
                          : recovery ? QStringLiteral("Restore original")
@@ -101,7 +104,8 @@ nativeDisplayReviewPages(const NativeApprovalScope &scope, const NativeDisplaySn
             .arg(purpose)
             .arg(scope.lock.uid);
     std::vector<NativeDisplayReviewPage> pages;
-    pages.push_back({ordinary   ? QStringLiteral("Finish this display change?")
+    pages.push_back({retirement ? QStringLiteral("Retire the previous display owner?")
+                     : ordinary ? QStringLiteral("Finish this display change?")
                      : terminal ? QStringLiteral("Finish display recovery?")
                                 : purpose + QStringLiteral(" display layout?"),
                      introduction});
@@ -115,7 +119,12 @@ nativeDisplayReviewPages(const NativeApprovalScope &scope, const NativeDisplaySn
                                         "stays active until the final independent checks finish. "
                                         "When the desktop returns, press Escape and release all "
                                         "keys and pointer buttons to resume input.")});
-    if (terminal && !ordinary)
+    if (retirement)
+        pages.push_back({QStringLiteral("Keep the verified replacement"),
+                         QStringLiteral("Authorize detaching the previous display owner's retained "
+                                        "reference. The current display settings and session "
+                                        "protection stay in effect.")});
+    if (terminal && !ordinary && !retirement)
         pages.push_back({QStringLiteral("Finish the verified display recovery"),
                          QStringLiteral("The original display settings have been restored and "
                                         "independently checked. Fresh administrator authentication "
@@ -162,15 +171,18 @@ nativeDisplayReviewPages(const NativeApprovalScope &scope, const NativeDisplaySn
                  .arg(head->name)
                  .arg(i + 1)
                  .arg(intent->baseline.outputs.size()),
-             ordinary   ? QStringLiteral("Current settings: %1").arg(desired)
-             : terminal ? QStringLiteral("Restored settings: %1").arg(desired)
+             ordinary || retirement ? QStringLiteral("Current settings: %1").arg(desired)
+             : terminal             ? QStringLiteral("Restored settings: %1").arg(desired)
                         : QStringLiteral("Previous: %1\nRequested: %2").arg(previous, desired)});
     }
     pages.push_back(
-        {ordinary   ? QStringLiteral("Finish this verified display change?")
+        {retirement ? QStringLiteral("Detach the previous display owner?")
+         : ordinary ? QStringLiteral("Finish this verified display change?")
          : terminal ? QStringLiteral("Finish this verified recovery?")
                     : purpose + QStringLiteral(" this exact layout?"),
-         ordinary
+         retirement ? QStringLiteral("The current display settings and protected session stay "
+                                     "active after detachment.")
+         : ordinary
              ? QStringLiteral("Finish only this verified display change. Existing session-lock "
                               "protection stays active. Normal display use resumes after "
                               "the final independent checks complete.")

@@ -184,6 +184,13 @@
       <arg name="query" type="(sssst)" direction="in"/>
       <arg name="phase" type="u" direction="out"/>
     </method>
+    <method name="RetireKeptPredecessor">
+      <!-- Requires a separate exact Root arm and the original live compositor scene. -->
+      <arg name="query" type="(sssst)" direction="in"/>
+      <arg name="retirement_dispatch" type="s" direction="in"/>
+      <arg name="comparison" type="s" direction="in"/>
+      <arg name="phase" type="u" direction="out"/>
+    </method>
     <!-- Distinct prepared Recovery purpose and one-use original Root endpoint.
          Complete LNRI material and original sample time remain bound. -->
     <method name="RestoreOriginalDisplay">
