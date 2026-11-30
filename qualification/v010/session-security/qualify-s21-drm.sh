@@ -9,12 +9,12 @@ case_id="${1:-kernel-connector}"
 [[ $# -le 1 ]]
 case "$case_id" in
     kernel-connector) bundle_sha="" ;;
-    unlocked-two-output-apply-keep|locked-two-output-apply-keep|explicit-revert|confirmation-expiry)
+    unlocked-two-output-apply-keep | locked-two-output-apply-keep | explicit-revert | confirmation-expiry)
         : "${S21_STAGE_BUNDLE:?}"
         [[ "$S21_STAGE_BUNDLE" == "$LINURA_WORK_DIR/s21-layout-bundle.tar" &&
             -f "$S21_STAGE_BUNDLE" && ! -L "$S21_STAGE_BUNDLE" ]]
         test "$(stat -c '%u:%h:%a' "$S21_STAGE_BUNDLE")" = "$(id -u):1:600"
-        (( $(stat -c '%s' "$S21_STAGE_BUNDLE") <= 512 * 1024 * 1024 ))
+        (($(stat -c '%s' "$S21_STAGE_BUNDLE") <= 512 * 1024 * 1024))
         bundle_sha="$(sha256sum "$S21_STAGE_BUNDLE" | cut -d' ' -f1)"
         [[ "$bundle_sha" =~ ^[0-9a-f]{64}$ ]]
         ;;

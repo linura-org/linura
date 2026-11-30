@@ -395,7 +395,7 @@ class V010ShellRuntimeQualificationTests(unittest.TestCase):
             "contracts/s21-hyprland-build-environment.toml",
             "tools/hyprland_display_environment.py",
         ):
-            for cache_index in range(3):
+            for cache_index in range(4):
                 with self.subTest(input_path=input_path, cache_index=cache_index):
                     with tempfile.TemporaryDirectory() as temp_dir:
                         root = Path(temp_dir)
@@ -411,7 +411,7 @@ class V010ShellRuntimeQualificationTests(unittest.TestCase):
                             for i, line in enumerate(lines)
                             if "key: linura-v010-prepared-v1-" in line
                         ]
-                        self.assertEqual(len(cache_lines), 3)
+                        self.assertEqual(len(cache_lines), 4)
                         index = cache_lines[cache_index]
                         self.assertIn(", '" + input_path + "'", lines[index])
                         lines[index] = lines[index].replace(
