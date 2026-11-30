@@ -903,20 +903,27 @@ class ValidationGateTests(unittest.TestCase):
     def test_graphical_runtime_runner_exception_is_narrow_and_pinned(self):
         workflow = ".github/workflows/v010-shell-runtime-qualification.yml"
         source = (ROOT / workflow).read_text()
-        self.assertEqual(source.count("runs-on: ubuntu-26.04"), 4)
+        runner = "runs-on: ubuntu-26.04"
+        parts = source.split(runner)
+        self.assertEqual(len(parts), 6)
         self.assertTrue(
             gates.toolchain_data_loads_guarded(
                 source, require_load=True, workflow_name=workflow
             )
         )
-        for replacement in ("ubuntu-24.04", "ubuntu-latest", "self-hosted"):
-            with self.subTest(replacement=replacement):
-                changed = source.replace("ubuntu-26.04", replacement, 1)
-                self.assertFalse(
-                    gates.toolchain_data_loads_guarded(
-                        changed, require_load=True, workflow_name=workflow
+        for index in range(1, len(parts)):
+            for replacement in ("ubuntu-24.04", "ubuntu-latest", "self-hosted"):
+                with self.subTest(job=index, replacement=replacement):
+                    changed = (
+                        runner.join(parts[:index])
+                        + f"runs-on: {replacement}"
+                        + runner.join(parts[index:])
                     )
-                )
+                    self.assertFalse(
+                        gates.toolchain_data_loads_guarded(
+                            changed, require_load=True, workflow_name=workflow
+                        )
+                    )
         security_name = ".github/workflows/security.yml"
         security = (ROOT / security_name).read_text()
         self.assertFalse(
