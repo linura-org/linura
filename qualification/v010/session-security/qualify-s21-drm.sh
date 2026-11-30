@@ -2,9 +2,24 @@
 set -euo pipefail
 umask 077
 
-# Run only the kernel hotplug case in a second, snapshot-only KVM guest.
+# Each invocation boots a fresh snapshot-only KVM guest for one case.
 : "${SOURCE_SHA:?}" "${PREPARED_IMAGE:?}" "${PREPARED_IMAGE_SHA256:?}"
 : "${LINURA_VM_DIR:?}" "${LINURA_WORK_DIR:?}" "${QUALIFICATION_NIC_MAC:?}"
+case_id="${1:-kernel-connector}"
+[[ $# -le 1 ]]
+case "$case_id" in
+    kernel-connector) bundle_sha="" ;;
+    unlocked-two-output-apply-keep|locked-two-output-apply-keep|explicit-revert|confirmation-expiry)
+        : "${S21_STAGE_BUNDLE:?}"
+        [[ "$S21_STAGE_BUNDLE" == "$LINURA_WORK_DIR/s21-layout-bundle.tar" &&
+            -f "$S21_STAGE_BUNDLE" && ! -L "$S21_STAGE_BUNDLE" ]]
+        test "$(stat -c '%u:%h:%a' "$S21_STAGE_BUNDLE")" = "$(id -u):1:600"
+        (( $(stat -c '%s' "$S21_STAGE_BUNDLE") <= 512 * 1024 * 1024 ))
+        bundle_sha="$(sha256sum "$S21_STAGE_BUNDLE" | cut -d' ' -f1)"
+        [[ "$bundle_sha" =~ ^[0-9a-f]{64}$ ]]
+        ;;
+    *) exit 2 ;;
+esac
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$PREPARED_IMAGE_SHA256" =~ ^[0-9a-f]{64}$ ]]
 [[ "$QUALIFICATION_NIC_MAC" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]]
 test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
@@ -33,7 +48,7 @@ cleanup() {
     fi
     # All files in these directories were created by this invocation. In
     # particular, do not retain the guest host key or its cloud-init seed.
-    rm -f -- "$working"/{user-data,meta-data,network-config,login,login.pub,host,host.pub,known-hosts,qemu.log}
+    rm -f -- "$working"/{user-data,meta-data,network-config,login,login.pub,host,host.pub,known-hosts,qemu.log,bootstrap.json}
     rm -f -- "$disks"/{disk.qcow2,seed.img}
     rm -f -- "$scratch"/{display.sock,qmp.sock}
     rmdir -- "$working" "$disks" "$scratch"
@@ -48,7 +63,7 @@ ssh-keygen -q -t ed25519 -N '' -f "$working/login"
 ssh-keygen -q -t ed25519 -N '' -f "$working/host"
 printf '[127.0.0.1]:2223 %s\n' "$(cat "$working/host.pub")" >"$working/known-hosts"
 
-python3 -I -S - "$working" "$SOURCE_SHA" <<'PY'
+python3 -I -S - "$working" "$SOURCE_SHA" "$bundle_sha" <<'PY'
 import base64
 import json
 import subprocess
@@ -57,6 +72,7 @@ from pathlib import Path
 
 work = Path(sys.argv[1])
 sha = sys.argv[2]
+bundle = sys.argv[3]
 root = Path('qualification/v010/session-security')
 observer = f'/opt/linura-source/{root}/s21_drm_connectors.py'
 
@@ -65,14 +81,31 @@ def root_file(path, payload):
                 encoding='base64', content=base64.b64encode(payload).decode('ascii'))
 
 files = [root_file('/etc/linura-qualification/s21-source-sha', f'{sha}\n'.encode('ascii'))]
-for name in ('provision-native-session.py', 's21_drm_connectors.py'):
-    script = root / name
-    payload = subprocess.check_output(['/usr/bin/git', 'show', f'{sha}:{script}'], timeout=5)
-    files.append(root_file(f'/opt/linura-source/{script}', payload))
+sudo = [f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S {observer}']
+if bundle:
+    installer = '/usr/local/libexec/linura-s21-stage.py'
+    helper = root / 'stage-s21-layout.py'
+    payload = subprocess.check_output(['/usr/bin/git', 'show', f'{sha}:{helper}'], timeout=5)
+    files += [root_file(installer, payload), root_file('/etc/linura-qualification/s21-stage-sha256', f'{bundle}\n'.encode('ascii'))]
+    sudo += [f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S {command}' for command in (
+        installer,
+        observer + ' observe-scanout',
+        f'/opt/linura-source/{root}/provision-native-session.py --s21-display',
+        f'/opt/linura-source/{root}/check-native-session.py',
+        f'/opt/linura-source/{root}/native-auth-fixture.py set-response',
+        f'/opt/linura-source/{root}/native-auth-fixture.py clear-response',
+        f'/opt/linura-source/{root}/native-assistive-fixture.py locked',
+    )]
+else:
+    for name in ('provision-native-session.py', 's21_drm_connectors.py'):
+        script = root / name
+        payload = subprocess.check_output(['/usr/bin/git', 'show', f'{sha}:{script}'], timeout=5)
+        files.append(root_file(f'/opt/linura-source/{script}', payload))
 
 config = {
     'users': [dict(name='linura', shell='/bin/bash', lock_passwd=True,
-                   sudo=f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S {observer}',
+                   groups=['wheel', 'video'] if bundle else [],
+                   sudo=sudo,
                    ssh_authorized_keys=[(work / 'login.pub').read_text().strip()])],
     'ssh_pwauth': False,
     'disable_root': True,
@@ -129,6 +162,10 @@ done
 timeout --kill-after=2s 180s "${guest_ssh[@]}" 'cloud-init status --wait' >&2
 boot_id="$(timeout --kill-after=1s 5s "${guest_ssh[@]}" 'cat /proc/sys/kernel/random/boot_id')"
 [[ "$boot_id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+if [[ -n "$bundle_sha" ]]; then
+    timeout --kill-after=2s 120s "${guest_ssh[@]}" \
+        'sudo -n /usr/bin/python3 -I -S /usr/local/libexec/linura-s21-stage.py' <"$S21_STAGE_BUNDLE" >&2
+fi
 # Surface setup refusal before any console action. The case still takes its
 # own original-deadline before/after observations through the fixed observer.
 timeout --kill-after=1s 5s "${guest_ssh[@]}" \
@@ -139,13 +176,26 @@ report="$(python3 -I -S qualification/v010/session-security/s21_drm_connectors.p
     --display-bus-socket "$scratch/display.sock" --qemu-pid "$vm_pid" \
     --ssh-identity "$working/login" --known-hosts "$working/known-hosts" \
     --source-sha "$SOURCE_SHA" --boot-id "$boot_id")"
+if [[ -n "$bundle_sha" ]]; then
+    timeout --kill-after=5s 1100s "${guest_ssh[@]}" \
+        'sudo -n /usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/provision-native-session.py --s21-display' >&2
+    timeout --kill-after=5s 120s "${guest_ssh[@]}" \
+        'sudo -n /usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/check-native-session.py' >"$working/bootstrap.json"
+    report="$(timeout --kill-after=5s 240s python3 -I -S qualification/v010/session-security/qualify-s21-layout.py \
+        --case "$case_id" --display-bus-socket "$scratch/display.sock" --qmp-socket "$scratch/qmp.sock" \
+        --qemu-pid "$vm_pid" --ssh-identity "$working/login" --known-hosts "$working/known-hosts" \
+        --bootstrap "$working/bootstrap.json" --source-sha "$SOURCE_SHA" --boot-id "$boot_id")"
+fi
 printf '%s  %s\n' "$PREPARED_IMAGE_SHA256" "$PREPARED_IMAGE" | sha256sum --check --strict >&2
-python3 -I -S - "$PREPARED_IMAGE_SHA256" "$report" <<'PY'
+python3 -I -S - "$PREPARED_IMAGE_SHA256" "$bundle_sha" "$report" <<'PY'
 import json
 import sys
 
-case = json.loads(sys.argv[2])
+case = json.loads(sys.argv[3])
 case['prepared_substrate_sha256'] = sys.argv[1]
-case['claim'] = 'kernel-connector-connection-only'
+if sys.argv[2]:
+    case['runtime_bundle_sha256'] = sys.argv[2]
+else:
+    case['claim'] = 'kernel-connector-connection-only'
 print(json.dumps(case, sort_keys=True))
 PY

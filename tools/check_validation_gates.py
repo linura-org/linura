@@ -162,6 +162,8 @@ SPECIALIZED = {
             "qualification/v010/session-security/display_console.py",
             "qualification/v010/session-security/s21_drm_connectors.py",
             "qualification/v010/session-security/qualify-s21-drm.sh",
+            "qualification/v010/session-security/qualify-s21-layout.py",
+            "qualification/v010/session-security/stage-s21-layout.py",
             "tests/tooling/test_s21_display_console.py",
             "tests/tooling/test_s21_drm_connectors.py",
             ".github/workflows/v010-shell-runtime-qualification.yml",
@@ -1290,7 +1292,7 @@ REVIEWED_SHELL_EXECUTION = {
     # recorder paths and callback helpers. Here-doc data is conservatively
     # included in the scan; the digest also binds those opaque bodies.
     "scripts/prepare_qualification_storage.sh": "4967e7217aeb4644fb645f47e1f47c4983785e4a134c146ab1dbea770bd55546",
-    "qualification/v010/session-security/qualify-s21-drm.sh": "a891e67511260e4ca0a55d6d6096b25c2248674f344199e8133c4a2693eac777",
+    "qualification/v010/session-security/qualify-s21-drm.sh": "fbfb8055d3718c40a92bb8913eb90fedbe59682bbf23b8369ee43b8925e8facc",
     "qualification/v010/shell-runtime/prepare-substrate.sh": "34d2eb1f7bca02a19bbc3683a94989d2385fd3f426feda4e01ca926693bb183f",
     "qualification/v010/shell-runtime/run-shell-runtime.sh": "69c489d06175c89840e38adbc80ecdbea7486d8ff6a955f3a68e1073c05d8755",
     "qualification/v010/shell-runtime/start-vm.sh": "09171a2fb4fdd53e289aa907a496493c2ec25f5630c2f995f2895f2c3799c3fe",
@@ -3666,6 +3668,32 @@ def check(root: Path = ROOT) -> list[str]:
         ),
         "v0.10 shell-runtime kernel-hotplug: missing exact-source executable binding",
     )
+    layout_cases = section(reusable_jobs, "layout-cases", 2) or ""
+    layout_source = workflow_step(
+        layout_cases, 4, "name", "Assert exact source for S21 display effects"
+    )
+    require(
+        re.findall(r"(?m)^    if: (.+)$", layout_cases)
+        == [
+            "${{ github.event_name == 'workflow_dispatch' && inputs.s21_native_layout }}"
+        ]
+        and re.findall(r"(?m)^    needs: (.+)$", layout_cases)
+        == ["[substrate, display-build]"]
+        and specialized_exact_source_checkout(
+            layout_cases, 4, "ref: ${{ inputs.source_sha || github.sha }}"
+        )
+        and step_is_unconditional(layout_source, 4)
+        and executable_run_block(layout_source, 4)[:3]
+        == (
+            "set -euo pipefail",
+            '[[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]',
+            'test "$(git rev-parse HEAD)" = "$SOURCE_SHA"',
+        )
+        and '"$LINURA_WORK_DIR/s21-candidate" --source-sha "$SOURCE_SHA"'
+        in layout_cases
+        and "-attempt-${{ github.run_attempt }}-unqualified" in layout_cases,
+        "v0.10 shell-runtime layout-cases: missing exact-source executable binding or unqualified case isolation",
+    )
     require(
         re.findall(r"(?m)^    needs: (.+)$", native_runtime)
         == ["[substrate, display-build]"],
@@ -3777,6 +3805,11 @@ def check(root: Path = ROOT) -> list[str]:
         (
             "v010-shell-runtime-qualification.yml",
             "kernel-hotplug",
+            "arch-hyprland-runtime",
+        ),
+        (
+            "v010-shell-runtime-qualification.yml",
+            "layout-cases",
             "arch-hyprland-runtime",
         ),
         (

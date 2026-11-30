@@ -728,7 +728,7 @@ def validate_display_owner_admission(
     return value
 
 
-def bootstrap_lock(path: Path) -> str:
+def read_bootstrap(path: Path) -> dict:
     metadata = path.lstat()
     if (
         not stat.S_ISREG(metadata.st_mode)
@@ -776,7 +776,11 @@ def bootstrap_lock(path: Path) -> str:
         raise RuntimeError("native bootstrap lacks exact Polkit supervision evidence")
     resource = bootstrap["lock_resource"]
     lock_resource(resource)
-    return resource
+    return bootstrap
+
+
+def bootstrap_lock(path: Path) -> str:
+    return read_bootstrap(path)["lock_resource"]
 
 
 class Guest:

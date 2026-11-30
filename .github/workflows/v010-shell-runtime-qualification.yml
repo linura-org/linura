@@ -18,6 +18,11 @@ on:
         required: false
         default: false
         type: boolean
+      s21_native_layout:
+        description: Run the S21 two-output Apply, Keep, Revert and expiry cases on exact-source KVM
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -1493,6 +1498,7 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+
   kernel-hotplug:
     name: S21 kernel connector case on disposable KVM
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.s21_kernel_hotplug }}
@@ -1578,4 +1584,159 @@ jobs:
           name: linura-s21-kernel-hotplug-${{ inputs.source_sha || github.sha }}-attempt-${{ github.run_attempt }}-unqualified
           path: ${{ env.LINURA_WORK_DIR }}/s21-kernel-connector-case.json
           if-no-files-found: error
+          retention-days: 7
+
+  layout-cases:
+    name: S21 two-output display mutation and recovery on disposable KVM
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.s21_native_layout }}
+    needs: [substrate, display-build]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 140
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ inputs.source_sha || github.sha }}
+
+      - name: Load repository toolchain contract
+        id: toolchain_data
+        run: |
+          set -euo pipefail
+          toolchain_values="$(python3 -I -S tools/check_toolchain_env.py --values tools/codex/versions.env)"
+          read -r ACTIONLINT_SHA256 ACTIONLINT_VERSION CARGO_AUDIT_VERSION HOST_ARCH HOST_OS PYTHON_MAJOR_MINOR PYTHON_PIP_VERSION PYTHON_RELEASE RUFF_VERSION RUSTUP_INIT_SHA256 RUSTUP_VERSION RUST_VERSION <<<"$toolchain_values"
+          : "${ACTIONLINT_SHA256:?}" "${ACTIONLINT_VERSION:?}" "${CARGO_AUDIT_VERSION:?}" "${HOST_ARCH:?}" "${HOST_OS:?}" "${PYTHON_MAJOR_MINOR:?}" "${PYTHON_PIP_VERSION:?}" "${PYTHON_RELEASE:?}" "${RUFF_VERSION:?}" "${RUSTUP_INIT_SHA256:?}" "${RUSTUP_VERSION:?}" "${RUST_VERSION:?}"
+
+          printf 'RUST_VERSION=%s\n' "$RUST_VERSION" >> "$GITHUB_ENV"
+
+      - name: Prepare guarded qualification storage
+        env:
+          LINURA_STORAGE_ROOT: ${{ vars.LINURA_STORAGE_ROOT }}
+          LINURA_STORAGE_ID: ${{ vars.LINURA_STORAGE_ID }}
+        run: bash scripts/prepare_qualification_storage.sh arch-hyprland-runtime
+
+      - name: Assert exact source for S21 display effects
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          python3 tools/check_v010_shell_runtime_qualification.py
+
+      - name: Restore Arch image for S21 display effects
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.LINURA_VM_BASE_DIR }}/arch-v010-shell-prepared.qcow2
+            ${{ env.LINURA_VM_BASE_DIR }}/arch-v010-shell-prepared.qcow2.sha256
+            ${{ env.LINURA_VM_BASE_DIR }}/arch-v010-shell-prepared.json
+          key: linura-v010-prepared-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('contracts/v010-shell-runtime-substrate.toml', 'qualification/v010/shell-runtime/prepare-substrate.sh', 'tools/arch_qualification_package_inputs.py', 'contracts/s21-hyprland-build-environment.toml', 'tools/hyprland_display_environment.py') }}
+          fail-on-cache-miss: true
+
+      - name: Install disposable KVM display dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cloud-image-utils dbus-daemon openssh-client qemu-system-x86 qemu-system-modules-opengl qemu-utils
+          [[ -c /dev/kvm ]]
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 0600 /dev/kvm
+          test "$(stat -c '%u:%g:%a:%F' /dev/kvm)" = "$(id -u):$(id -g):600:character special file"
+          [[ -r /dev/kvm && -w /dev/kvm ]]
+
+      - name: Stage and verify the prepared S21 runtime image
+        run: |
+          set -euo pipefail
+          umask 077
+          for name in arch-v010-shell-prepared.qcow2 arch-v010-shell-prepared.qcow2.sha256 arch-v010-shell-prepared.json; do
+            cached="$LINURA_VM_BASE_DIR/$name"
+            destination="$LINURA_VM_DIR/$name"
+            [[ -f "$cached" && ! -L "$cached" ]]
+            test "$(stat -c %h "$cached")" = 1
+            test "$(stat -c %d "$cached")" = "$(stat -c %d "$LINURA_VM_BASE_DIR")"
+            [[ ! -e "$destination" && ! -L "$destination" ]]
+            cp -- "$cached" "$destination"
+          done
+          export PREPARED_IMAGE="$LINURA_VM_DIR/arch-v010-shell-prepared.qcow2"
+          PREPARED_IMAGE_SHA256="$(python3 qualification/v010/shell-runtime/verify-substrate.py \
+            "$SUBSTRATE_CONTRACT" qualification/v010/shell-runtime/prepare-substrate.sh \
+            "$PREPARED_IMAGE" "$LINURA_VM_DIR/arch-v010-shell-prepared.json")"
+          test "$PREPARED_IMAGE_SHA256" = "$(cut -d' ' -f1 "$PREPARED_IMAGE.sha256")"
+          export PREPARED_IMAGE_SHA256
+          printf '%s\n' "$PREPARED_IMAGE_SHA256" > "$LINURA_WORK_DIR/s21-layout-substrate.sha256"
+
+      - name: Download this attempt's exact-source compositor candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linura-s21-compositor-${{ inputs.source_sha || github.sha }}-attempt-${{ github.run_attempt }}-unqualified-candidate
+          path: ${{ env.LINURA_WORK_DIR }}/s21-candidate/
+
+      - name: Build the exact-source S21 session binaries
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target "$RELEASE_TARGET"
+          rustup default "$RUST_VERSION"
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$SOURCE_SHA")"
+          export SOURCE_DATE_EPOCH CARGO_INCREMENTAL=0 TZ=UTC LANG=C.UTF-8 LC_ALL=C.UTF-8
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/workspace"
+          cargo build --locked --release --target "$RELEASE_TARGET" --target-dir "$LINURA_CARGO_TARGET" \
+            -p linurad -p linuractl -p linura-firstboot -p linura-update-guard \
+            -p linura-executor-systemd -p linura-executor-session -p linura-authorityd
+
+      - name: Stage the exact-source S21 disposable display bundle
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test -z "$(git status --porcelain --untracked-files=normal)"
+          python3 tools/hyprland_display_candidate.py \
+            --candidate "$LINURA_WORK_DIR/s21-candidate" --source-sha "$SOURCE_SHA"
+          bundle="$LINURA_WORK_DIR/s21-layout-bundle.tar"
+          test ! -e "$bundle" && test ! -L "$bundle"
+          staging="$(mktemp -d "$LINURA_WORK_DIR/s21-layout-build.XXXXXX")"
+          mkdir -m 0700 "$staging"/{candidate,release,authority}
+          release="$LINURA_CARGO_TARGET/$RELEASE_TARGET/release"
+          for name in linurad linuractl linura-firstboot linura-update-guard linura-executor-systemd linura-executor-session linura-authorityd; do
+            install -m 0755 "$release/$name" "$staging/release/$name"
+          done
+          for name in Hyprland integration-build.h prepared-substrate.json staged-source.json candidate.json; do
+            install -m 0600 "$LINURA_WORK_DIR/s21-candidate/$name" "$staging/candidate/$name"
+          done
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$SOURCE_SHA")"
+          export SOURCE_DATE_EPOCH CARGO_INCREMENTAL=0 TZ=UTC LANG=C.UTF-8 LC_ALL=C.UTF-8
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/workspace"
+          cargo build --locked --release -p linura-authorityd --features s21-display-qualification \
+            --target "$RELEASE_TARGET" --target-dir "$LINURA_CARGO_TARGET"
+          install -m 0755 "$release/linura-authorityd" "$staging/authority/linura-authorityd"
+          authority_sha="$(sha256sum "$staging/authority/linura-authorityd" | cut -d' ' -f1)"
+          printf 'LNS21QA:1\nsource_sha=%s\nauthority_sha256=%s\n' "$SOURCE_SHA" "$authority_sha" \
+            > "$staging/authority/binding.txt"
+          git archive --format=tar --prefix=source/ "$SOURCE_SHA" > "$staging/runtime.tar"
+          tar --append --sort=name --format=posix --file="$staging/runtime.tar" -C "$staging" candidate release authority
+          install -m 0600 "$staging/runtime.tar" "$bundle"
+          printf 'S21_STAGE_BUNDLE=%s\n' "$bundle" >> "$GITHUB_ENV"
+
+      - name: Run real S21 two-output cases in fresh KVM guests
+        run: |
+          set -euo pipefail
+          export PREPARED_IMAGE="$LINURA_VM_DIR/arch-v010-shell-prepared.qcow2"
+          PREPARED_IMAGE_SHA256="$(cat "$LINURA_WORK_DIR/s21-layout-substrate.sha256")"
+          export PREPARED_IMAGE_SHA256
+          evidence="$LINURA_WORK_DIR/s21-layout-observations"
+          install -d -m 0700 "$evidence"
+          result=0
+          for case_id in unlocked-two-output-apply-keep locked-two-output-apply-keep explicit-revert confirmation-expiry; do
+            timeout --signal=TERM --kill-after=10s 1600s bash qualification/v010/session-security/qualify-s21-drm.sh "$case_id" \
+              > "$evidence/$case_id.json" 2> "$evidence/$case_id.stderr" || result=1
+            test -s "$evidence/$case_id.json" || result=1
+          done
+          exit "$result"
+
+      - name: Retain S21 two-output partial case observations
+        if: ${{ always() && steps.toolchain_data.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linura-s21-two-output-cases-${{ inputs.source_sha || github.sha }}-attempt-${{ github.run_attempt }}-unqualified
+          path: ${{ env.LINURA_WORK_DIR }}/s21-layout-observations
+          if-no-files-found: warn
           retention-days: 7

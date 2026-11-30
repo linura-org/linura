@@ -5796,13 +5796,14 @@ class ValidationGateTests(unittest.TestCase):
         original = target.read_text(encoding="utf-8")
         source_ref = "          ref: ${{ inputs.source_sha || github.sha }}\n"
         assert_line = '          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"\n'
-        self.assertEqual(original.count(source_ref), 4)
-        self.assertEqual(original.count(assert_line), 4)
+        self.assertEqual(original.count(source_ref), 5)
+        self.assertEqual(original.count(assert_line), 6)
         for job, assertion in (
             ("substrate", "Assert exact source and substrate contract"),
             ("runtime", "Assert exact source and runtime contract"),
             ("display-build", "Assert exact source and display build contract"),
             ("kernel-hotplug", "Assert exact source for S21 kernel hotplug"),
+            ("layout-cases", "Assert exact source for S21 display effects"),
         ):
             prefix, body = original.split("  " + job + ":\n", 1)
             step = f"      - name: {assertion}\n"

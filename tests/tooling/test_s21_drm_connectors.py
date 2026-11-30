@@ -6,9 +6,11 @@ from argparse import Namespace
 from copy import deepcopy
 import ctypes
 import importlib.util
+import io
 import json
 from pathlib import Path
 import struct
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import ANY, MagicMock, Mock, call, patch
@@ -28,6 +30,94 @@ ROWS = [
     {"head": 0, "connector_id": 40, "status": "connected"},
     {"head": 1, "connector_id": 41, "status": "disconnected"},
 ]
+
+
+class LayoutCaseTests(unittest.TestCase):
+    def test_bundle_staging_rejects_links_duplicate_members_and_foreign_roots(self):
+        spec = importlib.util.spec_from_file_location(
+            "stage_s21_layout",
+            ROOT / "qualification/v010/session-security/stage-s21-layout.py",
+        )
+        assert spec and spec.loader
+        stage = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(stage)
+        for wrong in (None, "link", "duplicate", "escape", "extra"):
+            with self.subTest(wrong=wrong), tempfile.TemporaryDirectory() as target:
+                wire = io.BytesIO()
+                with tarfile.open(fileobj=wire, mode="w") as archive:
+                    for name in stage.DESTINATIONS:
+                        node = tarfile.TarInfo(name)
+                        node.type = tarfile.DIRTYPE
+                        node.mode = 0o755
+                        archive.addfile(node)
+                    if wrong is not None:
+                        member = tarfile.TarInfo(
+                            {
+                                "link": "source/shortcut",
+                                "duplicate": "source",
+                                "escape": "source/../outside",
+                                "extra": "outside/file",
+                            }[wrong]
+                        )
+                        if wrong == "link":
+                            member.type = tarfile.SYMTYPE
+                            member.linkname = "/etc/passwd"
+                        archive.addfile(member)
+                wire.seek(0)
+                with tarfile.open(fileobj=wire, mode="r:") as archive:
+                    if wrong is None:
+                        stage.extract_bundle(archive, Path(target))
+                        self.assertEqual(
+                            {child.name for child in Path(target).iterdir()},
+                            set(stage.DESTINATIONS),
+                        )
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            stage.extract_bundle(archive, Path(target))
+
+    def test_two_head_intent_preserves_baseline_and_uses_a_distinct_native_mode(self):
+        spec = importlib.util.spec_from_file_location(
+            "qualify_s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert spec and spec.loader
+        layout = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(layout)
+        boot = BOOT.decode().strip()
+        topology = f"display:topology:{boot}:1000:c2:42:seat0:{boot}:3"
+        lock = f"session:lock:{boot}:1000:c2:42:{boot}:1"
+        left = "9:1:enabled:1024:768:60000:1000:0:0:0:-;"
+        right = "12:1:enabled:1024:768:60000:1000:0:1024:0:-;"
+        baseline = f"LNDL:1;{topology};{left}{right}"
+        snapshot = {
+            "layout": baseline,
+            "lock_resource": lock,
+            "execution_authority": "none",
+            "output.0.handle": "9",
+            "output.1.handle": "12",
+            "output.0.generation": "1",
+            "output.1.generation": "1",
+            "output.0.powered": "true",
+            "output.1.powered": "true",
+            "output.0.modes": "1024,768,60000",
+            "output.1.modes": "800,600,60000;1024,768,60000;1920,1080,60000",
+        }
+        intent, resource, before, after = layout.layout_intent(snapshot, boot)
+        self.assertEqual(resource, topology)
+        self.assertEqual(before, ((1024, 768), (1024, 768)))
+        self.assertEqual(after, ((1024, 768), (800, 600)))
+        self.assertEqual(
+            intent,
+            f"LNDI:1;{lock};{baseline}LNDL:1;{topology};{left}"
+            "12:1:enabled:800:600:60000:1000:0:1024:0:-;",
+        )
+        for field, value in (
+            ("output.1.generation", "2"),
+            ("output.1.powered", "false"),
+            ("output.1.modes", "1024,768,60000;1920,1080,60000"),
+        ):
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                layout.layout_intent({**snapshot, field: value}, boot)
 
 
 class DrmSampleTests(unittest.TestCase):
