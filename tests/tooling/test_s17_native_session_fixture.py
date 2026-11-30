@@ -41,20 +41,47 @@ same_uid_runner = load("run-same-uid-probes")
 
 class S17NativeSessionFixtureTests(unittest.TestCase):
     def test_s21_authority_readiness_requires_the_complete_private_interface(self):
-        begin = ".BeginKeptAdoption method ssa(tttt) s -"
-        step = ".Step method sss ss -"
-        provision.require_s21_authority_interface(f"{begin}\n{step}")
-        provision.require_s21_authority_interface(f"{step}\n{begin}")
+        xml = (ROOT / "interfaces/dbus/org.linura.S21Qualification1.xml").read_text()
+
+        def wrap(description: str) -> str:
+            return json.dumps({"type": "s", "data": [description]})
+
+        provision.require_s21_authority_interface(wrap(xml))
         for description in (
-            step,
-            begin,
-            f"{begin}\n{step}\n{step}",
-            f"{begin}\n{step}\n.Other method - - -",
-            f"{begin.replace('ssa(tttt)', 'ssa(ttt)')}\n{step}",
-            f"{begin}\n{step.replace('ss -', 's -')}",
+            xml.replace("BeginKeptAdoption", "Step"),
+            xml.replace(
+                '<method name="Step">', '<method name="Other"/><method name="Step">'
+            ),
+            xml.replace("a(tttt)", "a(ttt)"),
+            xml.replace('direction="out"', 'direction="in"'),
+            xml.replace('value="experimental"', 'value="stable"'),
+            "<node/>",
         ):
             with self.subTest(description=description), self.assertRaises(RuntimeError):
-                provision.require_s21_authority_interface(description)
+                provision.require_s21_authority_interface(wrap(description))
+        with self.assertRaises(RuntimeError):
+            provision.require_s21_authority_interface(xml)
+
+    def test_s21_authority_readiness_retries_only_an_unfinished_read(self):
+        xml = (ROOT / "interfaces/dbus/org.linura.S21Qualification1.xml").read_text()
+        valid = json.dumps({"type": "s", "data": [xml]})
+        failed = subprocess.CompletedProcess([], 1, "")
+        ready = subprocess.CompletedProcess([], 0, valid)
+        with (
+            patch.object(
+                provision.subprocess, "run", side_effect=[failed, ready]
+            ) as bus,
+            patch.object(provision.time, "sleep"),
+        ):
+            provision.wait_for_s21_authority_interface()
+            self.assertEqual(bus.call_count, 2)
+            self.assertIn("--auto-start=no", bus.call_args.args[0])
+            self.assertEqual(bus.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        invalid = subprocess.CompletedProcess([], 0, "{}")
+        with patch.object(provision.subprocess, "run", return_value=invalid) as bus:
+            with self.assertRaises(RuntimeError):
+                provision.wait_for_s21_authority_interface()
+            bus.assert_called_once()
 
     def test_s21_authority_installer_requires_exact_artifact_and_boot(self):
         source = "a" * 40

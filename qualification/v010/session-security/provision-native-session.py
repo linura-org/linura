@@ -20,8 +20,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import BinaryIO
+from xml.etree import ElementTree
 
 
 SOURCE_ROOT = Path("/opt/linura-source")
@@ -34,6 +36,7 @@ AUTHORITY = Path("/usr/lib/linura/linura-authorityd")
 S21_AUTHORITY_INPUTS = Path("/opt/linura-s21-authority")
 S21_AUTHORITY_MARKER = Path("/etc/linura-qualification/s21-display-qualification")
 S21_AUTHORITY_MAX_BYTES = 512 * 1024 * 1024
+S21_AUTHORITY_INTERFACE = "org.linura.S21Qualification1"
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 
 
@@ -319,16 +322,108 @@ def install_s21_authority(candidate, source_sha: str) -> None:
 
 
 def require_s21_authority_interface(description: str) -> None:
-    methods = [
-        fields[:4]
-        for line in description.splitlines()
-        if (fields := line.split())[1:2] == ["method"]
+    unavailable = "the deployed S21 qualification authority is unavailable"
+    if len(description) > 16 * 1024:
+        raise RuntimeError(unavailable)
+    try:
+        reply = json.loads(description)
+        if (
+            type(reply) is not dict
+            or set(reply) != {"type", "data"}
+            or reply["type"] != "s"
+            or type(reply["data"]) is not list
+            or len(reply["data"]) != 1
+            or type(reply["data"][0]) is not str
+            or "<!ENTITY" in reply["data"][0]
+        ):
+            raise RuntimeError(unavailable)
+        node = ElementTree.fromstring(reply["data"][0])
+    except (ValueError, ElementTree.ParseError) as error:
+        raise RuntimeError(unavailable) from error
+    interfaces = node.findall(f"interface[@name='{S21_AUTHORITY_INTERFACE}']")
+    if node.tag != "node" or len(interfaces) != 1:
+        raise RuntimeError(unavailable)
+    interface = interfaces[0]
+    if any(entry.tag not in {"annotation", "method"} for entry in interface):
+        raise RuntimeError(unavailable)
+    expected_annotations = [
+        ("org.linura.ContractId", "dbus.org.linura.S21Qualification1"),
+        ("org.linura.ContractVersion", "1"),
+        ("org.linura.Stability", "experimental"),
     ]
-    if sorted(methods) != [
-        [".BeginKeptAdoption", "method", "ssa(tttt)", "s"],
-        [".Step", "method", "sss", "ss"],
-    ]:
+    annotations = [
+        (entry.get("name"), entry.get("value"))
+        for entry in interface.findall("annotation")
+    ]
+    methods = [
+        (
+            method.get("name"),
+            [(arg.get("type"), arg.get("direction")) for arg in method.findall("arg")],
+        )
+        for method in interface.findall("method")
+    ]
+    expected_methods = [
+        (
+            "BeginKeptAdoption",
+            [("s", "in"), ("s", "in"), ("a(tttt)", "in"), ("s", "out")],
+        ),
+        ("Step", [("s", "in"), ("s", "in"), ("s", "in"), ("s", "out"), ("s", "out")]),
+    ]
+    if (
+        len(methods) != len(expected_methods)
+        or any(method not in methods for method in expected_methods)
+        or len(annotations) != len(expected_annotations)
+        or any(annotation not in annotations for annotation in expected_annotations)
+    ):
+        raise RuntimeError(unavailable)
+
+
+def wait_for_s21_authority_interface() -> None:
+    # Type=dbus indicates name acquisition, which happens before the service
+    # registers its objects. Make a read-only Introspect call with no implicit
+    # activation, property retrieval, pager, or terminal input.
+    deadline = time.monotonic() + 15
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            reply = subprocess.run(
+                [
+                    "/usr/bin/busctl",
+                    "--system",
+                    "--no-pager",
+                    "--auto-start=no",
+                    "--json=short",
+                    "--timeout=2s",
+                    "call",
+                    "org.linura.Authority1",
+                    "/org/linura/S21Qualification1",
+                    "org.freedesktop.DBus.Introspectable",
+                    "Introspect",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=min(remaining, 3),
+                text=True,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            continue
+        if reply.returncode == 0:
+            require_s21_authority_interface(reply.stdout)
+            return
+        time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+    try:
+        state = command(
+            "/usr/bin/systemctl",
+            "show",
+            "--property=ActiveState,SubState,MainPID,Result,ExecMainCode,ExecMainStatus",
+            "linura-authorityd.service",
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        state = "service state unavailable"
+    if len(state) > 512:
         raise RuntimeError("the deployed S21 qualification authority is unavailable")
+    raise RuntimeError(f"S21 qualification authority did not register in time\n{state}")
 
 
 def provision(*, s21_display: bool = False) -> None:
@@ -490,18 +585,7 @@ def provision(*, s21_display: bool = False) -> None:
         # The actual supervised process must expose the closed guest interface
         # after checking its own executing image and boot. Introspection is a
         # readiness assertion and cannot establish a display effect.
-        description = command(
-            "/usr/bin/busctl",
-            "--system",
-            "--no-pager",
-            "--no-legend",
-            "--timeout=2s",
-            "introspect",
-            "org.linura.Authority1",
-            "/org/linura/S21Qualification1",
-            "org.linura.S21Qualification1",
-        )
-        require_s21_authority_interface(description)
+        wait_for_s21_authority_interface()
 
 
 def main() -> None:
