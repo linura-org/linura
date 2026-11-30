@@ -175,6 +175,16 @@ def receipt(
     return value
 
 
+def approve_two_output_review(protected_input, response: str) -> None:
+    # Introduction, one short reason, two output comparisons and the final
+    # Apply choice. The native owner requires the rendered page epoch, key
+    # release and focused protected input before every advance and PAM.
+    for _ in range(5):
+        protected_input.key("ret")
+        time.sleep(0.75)
+    protected_input.response(response)
+
+
 def run(args: argparse.Namespace) -> dict:
     if (
         re.fullmatch(SOURCE, args.source_sha) is None
@@ -268,7 +278,7 @@ def run(args: argparse.Namespace) -> dict:
                             "Exact-source S21 two-output mode qualification",
                         ]
                     ),
-                    lambda: protected_input.response(response),
+                    lambda: approve_two_output_review(protected_input, response),
                 ),
                 operation,
                 resource,
