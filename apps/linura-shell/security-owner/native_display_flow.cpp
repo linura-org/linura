@@ -181,6 +181,14 @@ bool NativeDisplayFlow::window()
             last_ = *now;
             return true;
         }
+        if (scope_.purpose == ApprovalPurpose::AdoptKeptDisplay && now &&
+            now->unixMs >= last_.unixMs && now->bootMs >= last_.bootMs &&
+            backend_.heldKeptDisplayAdoption(*dispatched_)) {
+            // The one-use approval remains spent. Keep the actual owner
+            // scene alive while the independent replacement proof is read.
+            last_ = *now;
+            return true;
+        }
         const auto boot = backend_.displayDecisionBootDeadline(*dispatched_);
         if (!now || !boot || now->unixMs < last_.unixMs || now->bootMs < last_.bootMs ||
             now->unixMs >= dispatched_->deadlineUnixMs || now->bootMs >= *boot)

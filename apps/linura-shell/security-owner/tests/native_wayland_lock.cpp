@@ -1288,6 +1288,7 @@ void client(Case scenario, int descriptor, int commands)
                                                               NativeDisplayCorrelation{}));
             assert(!backend.protectedDisplayStatus());
             assert(!backend.consumeProtectedDisplay(unsupportedPrompt, 1));
+            assert(!backend.heldKeptDisplayAdoption(NativeDisplayCorrelation{}));
             backend.cancelProtectedDisplay();
             assert(!backend.requestedSecure() && !backend.secureCoverage());
         }

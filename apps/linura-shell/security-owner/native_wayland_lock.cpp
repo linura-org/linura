@@ -221,6 +221,8 @@ class NativeWaylandLock::Impl final
     bool protectedPollPending = false, protectedConsumed = false;
     bool protectedRevisionPending = false;
     std::optional<NativeDisplayCorrelation> heldRestoration;
+    std::optional<NativeDisplayCorrelation> keptAdoption;
+    bool keptProtectionRetained = false;
     std::optional<NativeDisplayCorrelation> ordinaryOriginal;
     bool ordinaryProtectionRetained = false;
     QString ordinaryReleaseMaterial;
@@ -243,6 +245,8 @@ class NativeWaylandLock::Impl final
         if (!now || now->unixMs < protectedLast.unixMs || now->bootMs < protectedLast.bootMs ||
             (!((heldRestoration && protectedConsumed &&
                 protectedScope->purpose == NativeDisplayPromptScope::Purpose::Recovery) ||
+               (keptAdoption && keptProtectionRetained && protectedConsumed &&
+                protectedScope->purpose == NativeDisplayPromptScope::Purpose::KeptAdoption) ||
                (ordinaryOriginal && ordinaryProtectionRetained && protectedConsumed &&
                 (protectedScope->purpose == NativeDisplayPromptScope::Purpose::Apply ||
                  protectedScope->purpose == NativeDisplayPromptScope::Purpose::Keep ||
@@ -276,6 +280,8 @@ class NativeWaylandLock::Impl final
         protectedStatus.reset();
         protectedScope.reset();
         heldRestoration.reset();
+        keptAdoption.reset();
+        keptProtectionRetained = false;
         ordinaryOriginal.reset();
         ordinaryProtectionRetained = false;
         ordinaryReleaseMaterial.clear();
@@ -2115,7 +2121,7 @@ NativeWaylandLock::adoptKeptDisplay(const NativeDisplayKeptAdoptionIntent &inten
 {
     if (grant < 0 || thread() != QThread::currentThread() || !impl_->initialized ||
         impl_->painting || impl_->pumping || !correlation.valid() ||
-        requestedSecure() != secureCoverage() || !impl_->displayConnection ||
+        requestedSecure() != secureCoverage() || !impl_->displayConnection || impl_->keptAdoption ||
         !impl_->protectedInteraction || !impl_->protectedScope ||
         impl_->protectedScope->purpose != NativeDisplayPromptScope::Purpose::KeptAdoption ||
         impl_->protectedScope->keptRoot != intent.protectionInvocation())
@@ -2132,6 +2138,7 @@ NativeWaylandLock::adoptKeptDisplay(const NativeDisplayKeptAdoptionIntent &inten
         !intent.matchesCurrent(current->topology, intent.current().baseline.topology,
                                intent.current().lock, impl_->protectedScope->keptRoot))
         return std::nullopt;
+    impl_->keptAdoption = correlation;
     return impl_->displayConnection->adoptKept(correlation, intent.current().baseline,
                                                intent.current().desired, intent.canonicalText(),
                                                grant, sampledBootMs, impl_->protectedInteraction);
@@ -2145,15 +2152,43 @@ std::optional<QString> NativeWaylandLock::keptAdoptionPresentation()
     return impl_->displayConnection->keptAdoptionPresentation();
 }
 
+bool NativeWaylandLock::heldKeptDisplayAdoption(const NativeDisplayCorrelation &bound)
+{
+    if (thread() != QThread::currentThread() || !impl_->initialized || impl_->painting ||
+        impl_->pumping || !impl_->displayConnection || !impl_->protectedInteraction ||
+        impl_->keptAdoption != std::optional(bound) || !impl_->protectedConsumed ||
+        !impl_->protectedScope ||
+        impl_->protectedScope->purpose != NativeDisplayPromptScope::Purpose::KeptAdoption ||
+        requestedSecure() != secureCoverage() || (secureCoverage() && !impl_->inputCovered()) ||
+        !impl_->protectedWindow())
+        return false;
+    if (!impl_->keptProtectionRetained) {
+        // A missing response cannot replay Finish. Read the exact native
+        // attempt once the compositor has confirmed it and keep its scene.
+        const auto phase = impl_->displayConnection->status(bound);
+        if (phase != 4 || !impl_->protectedInteraction ||
+            impl_->keptAdoption != std::optional(bound) || !impl_->protectedWindow())
+            return false;
+        impl_->keptProtectionRetained = true;
+    }
+    return true;
+}
+
 std::optional<quint32>
 NativeWaylandLock::finishKeptAdoption(const NativeDisplayKeptAdoptionIntent &intent,
                                       const NativeDisplayCorrelation &correlation)
 {
     if (thread() != QThread::currentThread() || !impl_->initialized || impl_->painting ||
         impl_->pumping || !impl_->displayConnection || requestedSecure() != secureCoverage() ||
-        (secureCoverage() && !impl_->inputCovered()))
+        (secureCoverage() && !impl_->inputCovered()) || !impl_->protectedInteraction ||
+        impl_->keptAdoption != std::optional(correlation) || !impl_->protectedWindow())
         return std::nullopt;
-    return impl_->displayConnection->finishKeptAdoption(correlation, intent.canonicalText());
+    const auto phase =
+        impl_->displayConnection->finishKeptAdoption(correlation, intent.canonicalText());
+    if (phase == 4 && impl_->protectedInteraction &&
+        impl_->keptAdoption == std::optional(correlation) && impl_->protectedWindow())
+        impl_->keptProtectionRetained = true;
+    return phase;
 }
 
 std::optional<quint32>
