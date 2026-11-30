@@ -33,6 +33,85 @@ ROWS = [
 
 
 class LayoutCaseTests(unittest.TestCase):
+    def test_retained_observations_require_private_bounded_unambiguous_json(self):
+        spec = importlib.util.spec_from_file_location(
+            "verify_s21_layout",
+            ROOT
+            / "qualification/v010/session-security/verify-s21-layout-observations.py",
+        )
+        assert spec and spec.loader
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "case.json"
+            report.write_bytes(b'{"case":"confirmation-expiry"}')
+            report.chmod(0o600)
+            self.assertEqual(
+                verifier.read_observation(report, drm._closed_pairs),
+                {"case": "confirmation-expiry"},
+            )
+            link = Path(directory) / "linked.json"
+            link.symlink_to(report)
+            with self.assertRaises(OSError):
+                verifier.read_observation(link, drm._closed_pairs)
+            for value in (b'{"case":1,"case":2}', b"[]", b" " * (verifier.LIMIT + 1)):
+                report.write_bytes(value)
+                with self.assertRaises((ValueError, RuntimeError)):
+                    verifier.read_observation(report, drm._closed_pairs)
+            report.write_bytes(b"{}")
+            report.chmod(0o666)
+            with self.assertRaises(ValueError):
+                verifier.read_observation(report, drm._closed_pairs)
+
+    def test_retained_expiry_requires_exact_late_keep_and_new_unchanged_routes(self):
+        spec = importlib.util.spec_from_file_location(
+            "qualify_s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert spec and spec.loader
+        layout = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(layout)
+        scanouts = [
+            dict(
+                connector_id=40,
+                encoder_id=10,
+                crtc_id=20,
+                mode=dict(width=800, height=600, framebuffer_id=50),
+            ),
+            dict(
+                connector_id=41,
+                encoder_id=11,
+                crtc_id=21,
+                mode=dict(width=800, height=600, framebuffer_id=51),
+            ),
+        ]
+        baseline = dict(
+            drm_device="226:0",
+            connectors=[dict(row, status="connected") for row in ROWS],
+            uevent_sequence=20,
+            sampled_unix_ns=100,
+            sampled_boot_ns=50,
+            scanouts=scanouts,
+        )
+        later = dict(baseline, sampled_unix_ns=101, sampled_boot_ns=51)
+        restored = {"display_layout_state": "restored"}
+        layout.verify_late_keep(baseline, later, restored, restored)
+        for sample, receipt in (
+            (baseline, restored),
+            (later, {"display_layout_state": "confirmed"}),
+            (
+                dict(later, scanouts=[scanouts[0], dict(scanouts[1], crtc_id=20)]),
+                restored,
+            ),
+        ):
+            with self.assertRaises(RuntimeError):
+                layout.verify_late_keep(baseline, sample, restored, receipt)
+        self.assertEqual(layout.dimensions(later), ((800, 600), (800, 600)))
+        with self.assertRaises(RuntimeError):
+            layout.dimensions(
+                dict(later, scanouts=[scanouts[0], dict(scanouts[1], crtc_id=20)])
+            )
+
     def test_bundle_staging_rejects_links_duplicate_members_and_foreign_roots(self):
         spec = importlib.util.spec_from_file_location(
             "stage_s21_layout",

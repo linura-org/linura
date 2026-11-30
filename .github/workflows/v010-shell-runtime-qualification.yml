@@ -1720,6 +1720,7 @@ jobs:
       - name: Run real S21 two-output cases in fresh KVM guests
         run: |
           set -euo pipefail
+          umask 077
           export PREPARED_IMAGE="$LINURA_VM_DIR/arch-v010-shell-prepared.qcow2"
           PREPARED_IMAGE_SHA256="$(cat "$LINURA_WORK_DIR/s21-layout-substrate.sha256")"
           export PREPARED_IMAGE_SHA256
@@ -1732,6 +1733,21 @@ jobs:
             test -s "$evidence/$case_id.json" || result=1
           done
           exit "$result"
+
+      - name: Independently bind the retained S21 layout cases to their exact source and KMS observations
+        run: |
+          set -euo pipefail
+          umask 077
+          candidate="$LINURA_WORK_DIR/s21-candidate"
+          python3 tools/hyprland_display_candidate.py --candidate "$candidate" --source-sha "$SOURCE_SHA"
+          integration_sha="$(python3 -I -S -c 'import json, sys; print(json.load(open(sys.argv[1]))["integration_source_digest"])' "$candidate/candidate.json")"
+          evidence="$LINURA_WORK_DIR/s21-layout-observations"
+          python3 -I -S qualification/v010/session-security/verify-s21-layout-observations.py \
+            --observations "$evidence" --source-sha "$SOURCE_SHA" \
+            --substrate-sha256 "$(cat "$LINURA_WORK_DIR/s21-layout-substrate.sha256")" \
+            --bundle-sha256 "$(sha256sum "$S21_STAGE_BUNDLE" | cut -d' ' -f1)" \
+            --compositor-sha256 "$(sha256sum "$candidate/Hyprland" | cut -d' ' -f1)" \
+            --integration-sha256 "$integration_sha" > "$evidence/verification.json"
 
       - name: Retain S21 two-output partial case observations
         if: ${{ always() && steps.toolchain_data.outcome == 'success' }}

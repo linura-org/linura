@@ -796,6 +796,7 @@ paths = [
   "qualification/v010/session-security/qualify-s21-drm.sh",
   "qualification/v010/session-security/qualify-s21-layout.py",
   "qualification/v010/session-security/stage-s21-layout.py",
+  "qualification/v010/session-security/verify-s21-layout-observations.py",
   "tests/tooling/test_s21_display_console.py",
   "tests/tooling/test_s21_drm_connectors.py",
   "tools/workstation_acceptance.py",

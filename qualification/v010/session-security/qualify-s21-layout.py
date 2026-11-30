@@ -18,6 +18,12 @@ HERE = Path(__file__).resolve().parent
 CLIENT = "/usr/bin/linuractl "
 SOURCE = r"[0-9a-f]{40}"
 BOOT = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+CASES = (
+    "unlocked-two-output-apply-keep",
+    "locked-two-output-apply-keep",
+    "explicit-revert",
+    "confirmation-expiry",
+)
 POSITIVE = r"[1-9][0-9]{0,19}"
 LAYOUT_ROW = re.compile(
     rf"({POSITIVE}):({POSITIVE}):enabled:({POSITIVE}):({POSITIVE}):({POSITIVE}):"
@@ -99,26 +105,45 @@ def layout_intent(snapshot: dict[str, str], boot: str) -> tuple[str, str, tuple,
 
 
 def dimensions(sample: dict) -> tuple:
-    modes = [route["mode"] for route in sample["scanouts"]]
-    if any(mode is None for mode in modes):
+    routes = sample["scanouts"]
+    modes = [route["mode"] for route in routes]
+    if (
+        len(routes) != 2
+        or any(mode is None for mode in modes)
+        or len({route["crtc_id"] for route in routes}) != 2
+        or len({route["encoder_id"] for route in routes}) != 2
+    ):
         raise RuntimeError("S21 independent observer did not find two active scanouts")
     return tuple((mode["width"], mode["height"]) for mode in modes)
+
+
+def require_ordered_samples(first: dict, second: dict) -> None:
+    if (
+        first["drm_device"] != second["drm_device"]
+        or first["connectors"] != second["connectors"]
+        or first["uevent_sequence"] > second["uevent_sequence"]
+        or any(
+            first[key] >= second[key] for key in ("sampled_unix_ns", "sampled_boot_ns")
+        )
+    ):
+        raise RuntimeError("S21 scanout observer changed device or sample lifetime")
+
+
+def routed_modes(sample: dict) -> list[dict]:
+    return [
+        {
+            **route,
+            "mode": {k: v for k, v in route["mode"].items() if k != "framebuffer_id"},
+        }
+        for route in sample["scanouts"]
+    ]
 
 
 def compare_samples(
     before: dict, applied: dict, terminal: dict, expected: tuple, keep: bool
 ) -> None:
     for first, second in ((before, applied), (applied, terminal)):
-        if (
-            first["drm_device"] != second["drm_device"]
-            or first["connectors"] != second["connectors"]
-            or first["uevent_sequence"] > second["uevent_sequence"]
-            or any(
-                first[key] >= second[key]
-                for key in ("sampled_unix_ns", "sampled_boot_ns")
-            )
-        ):
-            raise RuntimeError("S21 scanout observer changed device or sample lifetime")
+        require_ordered_samples(first, second)
     start, pending, end = map(dimensions, (before, applied, terminal))
     if (
         sorted(pending) != sorted(expected)
@@ -128,19 +153,9 @@ def compare_samples(
             "S21 actual KMS did not perform the single intended mode change"
         )
     chosen = applied if keep else before
-    if end != (pending if keep else start) or [
-        {
-            **route,
-            "mode": {k: v for k, v in route["mode"].items() if k != "framebuffer_id"},
-        }
-        for route in terminal["scanouts"]
-    ] != [
-        {
-            **route,
-            "mode": {k: v for k, v in route["mode"].items() if k != "framebuffer_id"},
-        }
-        for route in chosen["scanouts"]
-    ]:
+    if end != (pending if keep else start) or routed_modes(terminal) != routed_modes(
+        chosen
+    ):
         raise RuntimeError(
             "S21 terminal actual KMS does not match the exact retained or restored modes"
         )
@@ -149,7 +164,12 @@ def compare_samples(
 def receipt(
     native, raw: bytes, operation: str, resource: str, state: str
 ) -> dict[str, str]:
-    value = native.fields(raw)
+    return validate_receipt(native.fields(raw), operation, resource, state)
+
+
+def validate_receipt(
+    value: dict[str, str], operation: str, resource: str, state: str
+) -> dict[str, str]:
     request = "request:v010:display-layout:" + operation
     if (
         set(value)
@@ -173,6 +193,12 @@ def receipt(
             "S21 display receipt differs from the exact request or phase"
         )
     return value
+
+
+def verify_late_keep(terminal: dict, after: dict, restored: dict, late: dict) -> None:
+    require_ordered_samples(terminal, after)
+    if late != restored or routed_modes(terminal) != routed_modes(after):
+        raise RuntimeError("S21 late Keep changed a restored layout or its receipt")
 
 
 def approve_two_output_review(protected_input, response: str) -> None:
@@ -231,6 +257,7 @@ def run(args: argparse.Namespace) -> dict:
     operation = secrets.token_hex(32)
     response = secrets.token_hex(12)
     lock_evidence = {}
+    late_keep = None
     with qmp.NativeInput(
         args.qmp_socket, expected_pid=args.qemu_pid
     ) as protected_input:
@@ -321,6 +348,21 @@ def run(args: argparse.Namespace) -> dict:
                     "S21 terminal scanout does not bind the original phase and expiry"
                 )
             compare_samples(before, applied, terminal, expected, keep)
+            if expired:
+                # The late request can only return the settled restoration.
+                # Supply no new input and independently sample KMS again.
+                late = receipt(
+                    native,
+                    guest.run(
+                        CLIENT + "confirm-display-layout " + pending["request_id"]
+                    ),
+                    operation,
+                    resource,
+                    "restored",
+                )
+                after = observe()
+                verify_late_keep(terminal, after, finished, late)
+                late_keep = {"receipt": late, "after": after}
             if locked:
                 lock_evidence["after"] = native.validate_assistive_report(
                     guest.run(native.ASSISTIVE_COMMAND + "locked"),
@@ -348,8 +390,10 @@ def run(args: argparse.Namespace) -> dict:
         terminal_receipt=finished,
         intent=material,
         expected_dimensions=expected,
+        client_snapshot=snapshot,
         native_bootstrap=bootstrap,
         lock_evidence=lock_evidence,
+        late_keep=late_keep,
     )
 
 
@@ -358,12 +402,7 @@ def main() -> None:
     parser.add_argument(
         "--case",
         required=True,
-        choices=(
-            "unlocked-two-output-apply-keep",
-            "locked-two-output-apply-keep",
-            "explicit-revert",
-            "confirmation-expiry",
-        ),
+        choices=CASES,
     )
     for name in (
         "display-bus-socket",

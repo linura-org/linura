@@ -744,6 +744,10 @@ def read_bootstrap(path: Path) -> dict:
         bootstrap = json.loads(wire, object_pairs_hook=unique_object)
     except (ValueError, RecursionError):
         raise RuntimeError("native bootstrap report is malformed") from None
+    return validate_bootstrap(bootstrap)
+
+
+def validate_bootstrap(bootstrap: object) -> dict:
     if (
         not isinstance(bootstrap, dict)
         or type(bootstrap.get("schema_version")) is not int
