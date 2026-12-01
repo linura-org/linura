@@ -11,10 +11,11 @@ pub use kept_adoption::{
     IndependentKeptPredecessorRetirementVerifier, KeptAdoptionCheckpointInventory,
     KeptAdoptionCompletionPort, KeptAdoptionEvidence, KeptDisplayAdoptionAuthorizer,
     KeptDisplayAdoptionHandoff, KeptDisplayAdoptionPort, KeptDisplayAdoptionRequest,
-    KeptDisplayAdoptionReview, KeptPredecessorComparison, KeptPredecessorRetirementApproval,
-    KeptPredecessorRetirementAuthorizer, KeptPredecessorRetirementEvidence,
-    KeptPredecessorRetirementHandoff, KeptPredecessorRetirementPort,
-    KeptPredecessorRetirementRequest, KeptPredecessorRetirementReview,
+    KeptDisplayAdoptionReview, KeptPredecessorArchivalPort, KeptPredecessorComparison,
+    KeptPredecessorRetirementApproval, KeptPredecessorRetirementAuthorizer,
+    KeptPredecessorRetirementEvidence, KeptPredecessorRetirementHandoff,
+    KeptPredecessorRetirementPort, KeptPredecessorRetirementRequest,
+    KeptPredecessorRetirementReview, VerifiedKeptPredecessorArchival,
 };
 use linura_core::DisplayLayoutMaterial;
 use linura_observation::{ObservationAuthority, ObservationEnvelope, ObservedValue};

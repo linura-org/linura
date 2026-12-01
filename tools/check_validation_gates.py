@@ -165,6 +165,8 @@ SPECIALIZED = {
             "qualification/v010/session-security/qualify-s21-layout.py",
             "qualification/v010/session-security/stage-s21-layout.py",
             "qualification/v010/session-security/verify-s21-layout-observations.py",
+            "qualification/v010/session-security/replace-s21-protection.py",
+            "qualification/v010/session-security/observe-s21-archive.py",
             "tests/tooling/test_s21_display_console.py",
             "tests/tooling/test_s21_drm_connectors.py",
             ".github/workflows/v010-shell-runtime-qualification.yml",
@@ -1293,7 +1295,7 @@ REVIEWED_SHELL_EXECUTION = {
     # recorder paths and callback helpers. Here-doc data is conservatively
     # included in the scan; the digest also binds those opaque bodies.
     "scripts/prepare_qualification_storage.sh": "4967e7217aeb4644fb645f47e1f47c4983785e4a134c146ab1dbea770bd55546",
-    "qualification/v010/session-security/qualify-s21-drm.sh": "243b15068bd8df9241f8b7a5f9f2c3a1aaf4292f67e7050411eada4bd06fd373",
+    "qualification/v010/session-security/qualify-s21-drm.sh": "4c5c6fd079bcdfc98a30252262a9e55e286726314a3b76722981023ab4f18c12",
     "qualification/v010/shell-runtime/prepare-substrate.sh": "34d2eb1f7bca02a19bbc3683a94989d2385fd3f426feda4e01ca926693bb183f",
     "qualification/v010/shell-runtime/run-shell-runtime.sh": "69c489d06175c89840e38adbc80ecdbea7486d8ff6a955f3a68e1073c05d8755",
     "qualification/v010/shell-runtime/start-vm.sh": "09171a2fb4fdd53e289aa907a496493c2ec25f5630c2f995f2895f2c3799c3fe",

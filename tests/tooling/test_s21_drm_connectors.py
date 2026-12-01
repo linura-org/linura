@@ -33,6 +33,85 @@ ROWS = [
 
 
 class LayoutCaseTests(unittest.TestCase):
+    def test_journal_fault_rejects_reinitialized_or_unrelated_evidence(self):
+        spec = importlib.util.spec_from_file_location(
+            "qualify_s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert spec and spec.loader
+        layout = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(layout)
+        boot = BOOT.decode().strip()
+        evidence = {
+            "source_sha": SOURCE_SHA,
+            "boot_id": boot,
+            "initial_bytes": 4096,
+            "faulted_bytes": 512,
+            "before": "1" * 64,
+            "faulted": "2" * 64,
+            "after": "2" * 64,
+            "cold_start_exit": 1,
+            "authority_owned": False,
+            "fault_class": "sqlite-cold-refusal",
+        }
+        case = "torn-display-journal-cold-start"
+        layout.verify_journal_fault(evidence, SOURCE_SHA, boot, case)
+        for field, value in (
+            ("after", "1" * 64),
+            ("faulted_bytes", 4096),
+            ("authority_owned", True),
+            ("fault_class", "unknown"),
+        ):
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                layout.verify_journal_fault(
+                    {**evidence, field: value}, SOURCE_SHA, boot, case
+                )
+
+    def test_workflow_runs_every_case_expected_by_the_observation_verifier(self):
+        spec = importlib.util.spec_from_file_location(
+            "qualify_s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert spec and spec.loader
+        layout = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(layout)
+        workflow = (
+            ROOT / ".github/workflows/v010-shell-runtime-qualification.yml"
+        ).read_text(encoding="utf-8")
+        run = workflow.split("Run real S21 two-output cases in fresh KVM guests", 1)[1]
+        cases = run.split("cases=(\n", 1)[1].split("\n          )", 1)[0].split()
+        self.assertCountEqual(cases, layout.CASES)
+
+    def test_archive_reader_rejects_malformed_predecessor_bytes(self):
+        spec = importlib.util.spec_from_file_location(
+            "observe_s21_archive",
+            ROOT / "qualification/v010/session-security/observe-s21-archive.py",
+        )
+        assert spec and spec.loader
+        observer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(observer)
+        scope = tuple(str(value) * 64 for value in range(1, 6))
+        predecessor = f"attempt-{scope[1]}.checkpoint".encode("ascii")
+        payload = b"historical checkpoint payload"
+        body = (
+            struct.pack(">HI", len(predecessor), len(payload)) + predecessor + payload
+        )
+        raw = b"LNDA:2\n" + "".join(scope).encode("ascii") + b"\0\1" + body
+        fields, members = observer.archive_members(raw)
+        self.assertEqual(fields, scope)
+        self.assertEqual(
+            members,
+            {predecessor.decode(): observer.hashlib.sha256(payload).hexdigest()},
+        )
+        for malformed in (
+            raw[:-1],
+            raw + b"trailing",
+            raw.replace(predecessor, b"attempt-" + b"6" * 64 + b".checkpoint"),
+            raw[:327] + b"\0\2" + body + body,
+        ):
+            with self.assertRaises((RuntimeError, ValueError, struct.error)):
+                observer.archive_members(malformed)
+
     def test_retained_observations_require_private_bounded_unambiguous_json(self):
         spec = importlib.util.spec_from_file_location(
             "verify_s21_layout",
@@ -190,6 +269,59 @@ class LayoutCaseTests(unittest.TestCase):
             f"LNDI:1;{lock};{baseline}LNDL:1;{topology};{left}"
             "12:1:enabled:800:600:60000:1000:0:1024:0:-;",
         )
+        changed = {
+            "layout-disable": "12:1:disabled;",
+            "layout-mirror": "12:1:enabled:1024:768:60000:1000:0:0:0:9,1;",
+            "layout-scale": "12:1:enabled:1024:768:60000:1250:0:1024:0:-;",
+            "layout-transform": "12:1:enabled:1024:768:60000:1000:2:1024:0:-;",
+        }
+        for case, expected_row in changed.items():
+            with self.subTest(case=case):
+                self.assertEqual(
+                    layout.variant_layout(snapshot, resource, case),
+                    f"LNDI:1;{lock};{baseline}LNDL:1;{topology};{left}{expected_row}",
+                )
+        slower = {
+            **snapshot,
+            "output.0.modes": "1024,768,60000;800,600,60000",
+            "output.1.modes": "1024,768,59940;800,600,60000",
+        }
+        self.assertEqual(
+            layout.variant_layout(slower, resource, "layout-mirror"),
+            f"LNDI:1;{lock};{baseline}LNDL:1;{topology};"
+            "9:1:enabled:800:600:60000:1000:0:0:0:-;"
+            "12:1:enabled:800:600:60000:1000:0:0:0:9,1;",
+        )
+        new_topology = topology.replace(":c2:42:seat0:", ":c3:73:seat0:").replace(
+            f":seat0:{boot}:", ":seat0:33333333-1234-4567-89ab-0123456789ab:"
+        )
+        current = {
+            **snapshot,
+            "layout": baseline.replace(topology, new_topology).replace(
+                "9:1:enabled:", "30:2:enabled:"
+            ),
+            "lock_resource": lock.replace(":c2:42:", ":c3:73:"),
+            "output.0.handle": "30",
+            "output.0.generation": "2",
+        }
+        self.assertEqual(
+            layout.kept_mapping(snapshot, current, boot, True),
+            ["9", "1", "30", "2", "12", "1", "12", "1"],
+        )
+        with self.assertRaises(RuntimeError):
+            layout.kept_mapping(snapshot, current, boot, False)
+        with self.assertRaises(RuntimeError):
+            layout.kept_mapping(
+                snapshot,
+                {**current, "layout": current["layout"].replace(":seat0:", ":seat1:")},
+                boot,
+                True,
+            )
+        negative = layout.denied_layout_intents(snapshot, resource, intent)
+        self.assertIn(
+            "9:1:disabled;12:1:disabled;", negative["disable-last-visible-output"]
+        )
+        self.assertEqual(negative["foreign-generation"].count(f";{topology[:-1]}4;"), 2)
         for field, value in (
             ("output.1.generation", "2"),
             ("output.1.powered", "false"),

@@ -13,6 +13,8 @@ const ANNOTATIONS: [(&str, &str); 3] = [
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum S21QualificationStep {
+    BeginOriginalRestoration,
+    RetireOriginalRestoration,
     BeginOrdinaryRelease,
     CompleteOrdinary,
     RetireNativePower,
@@ -27,6 +29,7 @@ pub enum S21QualificationStep {
     ReviewKeptPredecessorRetirement,
     BeginKeptPredecessorRetirement,
     CompleteKeptPredecessorRetirement,
+    ArchiveKeptPredecessor,
 }
 
 fn canonical_hex(text: &str) -> bool {
@@ -40,6 +43,8 @@ fn canonical_hex(text: &str) -> bool {
 impl S21QualificationStep {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::BeginOriginalRestoration => "begin-original-restoration",
+            Self::RetireOriginalRestoration => "retire-original-restoration",
             Self::BeginOrdinaryRelease => "begin-ordinary-release",
             Self::CompleteOrdinary => "complete-ordinary",
             Self::RetireNativePower => "retire-native-power",
@@ -54,11 +59,14 @@ impl S21QualificationStep {
             Self::ReviewKeptPredecessorRetirement => "review-predecessor-retirement",
             Self::BeginKeptPredecessorRetirement => "begin-predecessor-retirement",
             Self::CompleteKeptPredecessorRetirement => "complete-predecessor-retirement",
+            Self::ArchiveKeptPredecessor => "archive-kept-predecessor",
         }
     }
 
     fn decode(stage: &str, request: &str, operation: &str) -> Result<Self, String> {
         let step = match stage {
+            "begin-original-restoration" => Self::BeginOriginalRestoration,
+            "retire-original-restoration" => Self::RetireOriginalRestoration,
             "begin-ordinary-release" => Self::BeginOrdinaryRelease,
             "complete-ordinary" => Self::CompleteOrdinary,
             "retire-native-power" => Self::RetireNativePower,
@@ -73,16 +81,20 @@ impl S21QualificationStep {
             "review-predecessor-retirement" => Self::ReviewKeptPredecessorRetirement,
             "begin-predecessor-retirement" => Self::BeginKeptPredecessorRetirement,
             "complete-predecessor-retirement" => Self::CompleteKeptPredecessorRetirement,
+            "archive-kept-predecessor" => Self::ArchiveKeptPredecessor,
             _ => return Err("unknown S21 qualification step".into()),
         };
         let prefix = match step {
-            Self::BeginOrdinaryRelease => linura_protocol::DISPLAY_LAYOUT_REQUEST_PREFIX,
+            Self::BeginOrdinaryRelease | Self::BeginOriginalRestoration => {
+                linura_protocol::DISPLAY_LAYOUT_REQUEST_PREFIX
+            }
+            Self::RetireOriginalRestoration => "request:v010:display-restoration:",
             Self::VerifyPendingKeptAdoption
             | Self::CompleteKeptAdoption
             | Self::VerifyKeptPredecessorClaims
             | Self::ReviewKeptPredecessorRetirement
             | Self::BeginKeptPredecessorRetirement => "request:v010:display-kept-adoption:",
-            Self::CompleteKeptPredecessorRetirement => {
+            Self::CompleteKeptPredecessorRetirement | Self::ArchiveKeptPredecessor => {
                 "request:v010:display-kept-predecessor-retirement:"
             }
             _ => "request:v010:display-ordinary-release:",
@@ -91,6 +103,7 @@ impl S21QualificationStep {
             || if matches!(
                 step,
                 Self::BeginOrdinaryRelease
+                    | Self::BeginOriginalRestoration
                     | Self::ReviewKeptPredecessorRetirement
                     | Self::BeginKeptPredecessorRetirement
             ) {
@@ -265,6 +278,26 @@ mod tests {
     }
     #[test]
     fn closed_steps_bind_original_or_release_namespaces_without_authority_arguments() {
+        let layout = format!(
+            "{}{}",
+            linura_protocol::DISPLAY_LAYOUT_REQUEST_PREFIX,
+            "1".repeat(64)
+        );
+        let restoration = format!("request:v010:display-restoration:{}", "2".repeat(64));
+        let operation = "2".repeat(64);
+        let begin = S21QualificationStep::BeginOriginalRestoration;
+        let retire = S21QualificationStep::RetireOriginalRestoration;
+        assert_eq!(
+            S21QualificationStep::decode(begin.as_str(), &layout, &operation),
+            Ok(begin)
+        );
+        assert_eq!(
+            S21QualificationStep::decode(retire.as_str(), &restoration, ""),
+            Ok(retire)
+        );
+        assert!(S21QualificationStep::decode(begin.as_str(), &restoration, &operation).is_err());
+        assert!(S21QualificationStep::decode(retire.as_str(), &layout, "").is_err());
+        assert!(S21QualificationStep::decode(retire.as_str(), &restoration, &operation).is_err());
         for step in [
             S21QualificationStep::BeginOrdinaryRelease,
             S21QualificationStep::CompleteOrdinary,

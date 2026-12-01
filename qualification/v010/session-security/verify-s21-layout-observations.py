@@ -72,6 +72,16 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
             "native_bootstrap",
             "lock_evidence",
             "late_keep",
+            "negative_layouts",
+            "dpms_denial",
+            "native_variant",
+            "ordinary_release",
+            "kept_replacement",
+            "pending_hotplug",
+            "original_restoration",
+            "storage_fault",
+            "owner_replacement",
+            "power_conflict",
             "prepared_substrate_sha256",
             "runtime_bundle_sha256",
         }
@@ -108,9 +118,12 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
     if not isinstance(snapshot, dict) or snapshot.get("lock_resource") != lock:
         raise ValueError("S21 case snapshot does not match the exact native owner")
     intent, resource, baseline, target = layout.layout_intent(snapshot, boot)
-    if item["intent"] != intent or item["expected_dimensions"] != [
-        list(row) for row in target
-    ]:
+    variant_case = case in layout.VARIANT_CASES
+    if variant_case:
+        intent = layout.variant_layout(snapshot, resource, case)
+    if item["intent"] != intent or item["expected_dimensions"] != (
+        [] if variant_case else [list(row) for row in target]
+    ):
         raise ValueError(
             "S21 case material differs from the independently reconstructed intent"
         )
@@ -124,19 +137,89 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
         raise ValueError(
             "S21 client baseline differs from the independent initial DRM sample"
         )
-    locked = case == "locked-two-output-apply-keep"
-    keep = locked or case == "unlocked-two-output-apply-keep"
-    layout.compare_samples(before, applied, terminal, target, keep)
+    owner_loss = case == layout.OWNER_LOSS_CASE
+    power_conflict = case == layout.POWER_CONFLICT_CASE
+    locked = case == "locked-two-output-apply-keep" or owner_loss or power_conflict
+    keep = case in (
+        "locked-two-output-apply-keep",
+        "unlocked-two-output-apply-keep",
+        layout.ROOT_REPLACEMENT_CASE,
+        layout.COMPOSITOR_KEPT_CASE,
+        layout.ARCHIVE_CAPACITY_CASE,
+    )
+    variant = item["native_variant"]
+    hotplug_case = case == layout.HOTPLUG_CASE
+    restoration_case = case == layout.ORIGINAL_RESTORATION_CASE
+    storage_case = case in layout.JOURNAL_FAULTS
+    if variant_case:
+        if not isinstance(variant, dict) or set(variant) != {"applied", "terminal"}:
+            raise ValueError("S21 layout variant lacks both actual native readbacks")
+        layout.verify_variant_readback(
+            case,
+            before,
+            applied,
+            terminal,
+            snapshot,
+            variant["applied"],
+            variant["terminal"],
+            intent,
+        )
+    else:
+        if variant != {}:
+            raise ValueError("S21 other layout contains variant observations")
+        if hotplug_case or restoration_case:
+            layout.compare_pending_sample(before, applied, target)
+        else:
+            layout.compare_samples(before, applied, terminal, target, keep)
+    refusals = item["negative_layouts"]
+    dpms = item["dpms_denial"]
+    if case == "unlocked-two-output-apply-keep":
+        expected_denials = layout.denied_layout_intents(snapshot, resource, intent)
+        if not isinstance(refusals, dict) or set(refusals) != set(expected_denials):
+            raise ValueError("S21 layout evidence lacks the fixed denial checks")
+        previous = before
+        for purpose, denied in expected_denials.items():
+            entry = refusals[purpose]
+            if (
+                not isinstance(entry, dict)
+                or set(entry) != {"intent", "after"}
+                or entry["intent"] != denied
+            ):
+                raise ValueError(
+                    "S21 denied layout differs from the reconstructed challenge"
+                )
+            drm.verify_scanout(entry["after"], args.source_sha, boot)
+            layout.require_same_routed_modes(previous, entry["after"])
+            previous = entry["after"]
+        layout.verify_dpms_denial(previous, dpms)
+        for sample in dpms.values():
+            drm.verify_scanout(sample, args.source_sha, boot)
+        layout.require_ordered_samples(dpms["on"], applied)
+    elif refusals != {} or dpms != {}:
+        raise ValueError("S21 denied layouts are outside the designated case")
 
     pending, finished = item["pending_receipt"], item["terminal_receipt"]
     request_prefix = "request:v010:display-layout:"
     operation = pending["request_id"].removeprefix(request_prefix)
     if DIGEST.fullmatch(operation) is None:
         raise ValueError("S21 pending receipt has another operation identity")
-    for entry, state in (
-        (pending, "awaiting-confirmation"),
-        (finished, "confirmed" if keep else "restored"),
-    ):
+    terminal_state = (
+        "indeterminate"
+        if hotplug_case or restoration_case or owner_loss
+        else "confirmed"
+        if keep
+        else "restored"
+    )
+    receipts = [(pending, "awaiting-confirmation")]
+    if storage_case:
+        if finished is not None:
+            raise ValueError("S21 fault case cannot report a Control terminal receipt")
+        layout.verify_journal_fault(item["storage_fault"], args.source_sha, boot, case)
+    else:
+        receipts.append((finished, terminal_state))
+        if item["storage_fault"] != {}:
+            raise ValueError("S21 other layout contains unrelated storage evidence")
+    for entry, state in receipts:
         if not isinstance(entry, dict) or any(
             not isinstance(value, str) for value in entry.values()
         ):
@@ -144,13 +227,50 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
         layout.validate_receipt(entry, operation, resource, state)
     expires_ns = int(pending["confirmation_expires_at_unix_ms"]) * 1_000_000
     if (
-        finished["transaction_id"] != pending["transaction_id"]
+        (
+            finished is not None
+            and finished["transaction_id"] != pending["transaction_id"]
+        )
         or not 0 < expires_ns - applied["sampled_unix_ns"] <= 15_000_000_000
-        or (terminal["sampled_unix_ns"] >= expires_ns)
-        != (case == "confirmation-expiry")
+        or (
+            not restoration_case
+            and (terminal["sampled_unix_ns"] >= expires_ns)
+            != (
+                case
+                in (
+                    "confirmation-expiry",
+                    *layout.JOURNAL_FAULTS,
+                    layout.OWNER_LOSS_CASE,
+                    layout.POWER_CONFLICT_CASE,
+                )
+            )
+        )
     ):
         raise ValueError(
             "S21 case terminal ordering differs from the original native deadline"
+        )
+    if hotplug_case or restoration_case or owner_loss:
+        if (
+            finished["confirmation_expires_at_unix_ms"]
+            != pending["confirmation_expires_at_unix_ms"]
+        ):
+            raise ValueError("S21 interruption changed the original deadline")
+    if hotplug_case:
+        layout.verify_pending_hotplug(
+            drm, applied, terminal, pending, item["pending_hotplug"]
+        )
+    elif item["pending_hotplug"] != {}:
+        raise ValueError(
+            "S21 layout evidence contains an unrelated connector transition"
+        )
+    if restoration_case:
+        layout.require_ordered_samples(applied, terminal)
+        layout.verify_original_restoration(
+            drm, item["original_restoration"], bootstrap, before, terminal
+        )
+    elif item["original_restoration"] != {}:
+        raise ValueError(
+            "S21 layout evidence contains unrelated compositor restoration"
         )
     late = item["late_keep"]
     if case == "confirmation-expiry":
@@ -160,17 +280,186 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
         layout.verify_late_keep(terminal, late["after"], finished, late["receipt"])
     elif late is not None:
         raise ValueError("S21 late Keep is outside the expiration case")
-    protection = item["lock_evidence"]
-    if locked:
+    release = item["ordinary_release"]
+    if variant_case or hotplug_case or restoration_case or storage_case or owner_loss:
+        if release != {}:
+            raise ValueError("S21 variant evidence has another release purpose")
+    else:
         if (
-            set(protection) != {"receipt", "before", "after"}
-            or protection["before"] != protection["after"]
+            not isinstance(release, dict)
+            or set(release) != {"operation", "steps"}
+            or not isinstance(release["operation"], str)
+            or DIGEST.fullmatch(release["operation"]) is None
+            or not isinstance(release["steps"], list)
+            or len(release["steps"]) != len(layout.ORDINARY_RELEASE_STEPS)
+        ):
+            raise ValueError(
+                "S21 ordinary release evidence differs from the exact continuation matrix"
+            )
+        request = "request:v010:display-ordinary-release:" + release["operation"]
+        previous = late["after"] if late is not None else terminal
+        for expected_stage, entry in zip(
+            layout.ORDINARY_RELEASE_STEPS, release["steps"], strict=True
+        ):
+            if (
+                not isinstance(entry, dict)
+                or set(entry) != {"stage", "request", "after"}
+                or entry["stage"] != expected_stage
+                or entry["request"] != request
+            ):
+                raise ValueError("S21 ordinary release continuation scope differs")
+            drm.verify_scanout(entry["after"], args.source_sha, boot)
+            layout.require_same_routed_modes(previous, entry["after"])
+            previous = entry["after"]
+    replacement = item["kept_replacement"]
+    if case in (
+        layout.ROOT_REPLACEMENT_CASE,
+        layout.COMPOSITOR_KEPT_CASE,
+        layout.ARCHIVE_CAPACITY_CASE,
+    ):
+        compositor = case == layout.COMPOSITOR_KEPT_CASE
+        storage_full = case == layout.ARCHIVE_CAPACITY_CASE
+        steps = (
+            layout.COMPOSITOR_KEPT_STEPS
+            if compositor
+            else layout.ROOT_REPLACEMENT_STEPS
+        )
+        if (
+            not isinstance(replacement, dict)
+            or set(replacement)
+            != {
+                "service",
+                "native",
+                "adoption_operation",
+                "retirement_operation",
+                "steps",
+                "archive",
+                "pre_adoption",
+                "mapping",
+                "unsafe_mapping",
+                "storage",
+            }
+            or not isinstance(replacement["steps"], list)
+            or len(replacement["steps"]) != len(steps)
+            or not isinstance(replacement["adoption_operation"], str)
+            or DIGEST.fullmatch(replacement["adoption_operation"]) is None
+            or not isinstance(replacement["retirement_operation"], str)
+        ):
+            raise ValueError("S21 replacement lacks its exact continuation evidence")
+        archive = replacement["archive"]
+        if not storage_full and replacement["storage"] != {}:
+            raise ValueError("S21 case contains an unrelated archive capacity fault")
+        native_after = replacement["native"]
+        mapping = layout.kept_mapping(snapshot, native_after, boot, compositor)
+        layout.verify_service_replacement(
+            replacement["service"],
+            args.source_sha,
+            boot,
+            (lock, native_after["lock_resource"]) if compositor else None,
+        )
+        if replacement["mapping"] != mapping:
+            raise ValueError("S21 adoption used another explicit output mapping")
+        prior_scanout = replacement["pre_adoption"]
+        drm.verify_scanout(prior_scanout, args.source_sha, boot)
+        retained = previous
+        layout.require_ordered_samples(retained, prior_scanout)
+        unsafe = replacement["unsafe_mapping"]
+        if compositor:
+            if (
+                archive != {}
+                or replacement["retirement_operation"] != ""
+                or replacement["service"]["before"]["pid"]
+                != bootstrap["compositor_pid"]
+                or not isinstance(unsafe, dict)
+                or set(unsafe) != {"mapping", "after"}
+                or unsafe["mapping"] != [*mapping[:6], *mapping[2:4]]
+            ):
+                raise ValueError(
+                    "S21 compositor adoption lacks independent unsafe remap evidence"
+                )
+            # The replacement boots the fixture's original modes. The kept
+            # desired modes must appear only after separately approved adoption.
+            layout.require_same_routed_modes(before, prior_scanout)
+            drm.verify_scanout(unsafe["after"], args.source_sha, boot)
+            layout.require_same_routed_modes(prior_scanout, unsafe["after"])
+            previous = unsafe["after"]
+        else:
+            if (
+                unsafe != {}
+                or not isinstance(archive, dict)
+                or set(archive) != {"before", "after"}
+                or DIGEST.fullmatch(replacement["retirement_operation"]) is None
+                or native_after["layout"] != "LNDL:1;" + intent.rsplit("LNDL:1;", 1)[1]
+            ):
+                raise ValueError(
+                    "S21 Root replacement lacks kept layout or archival evidence"
+                )
+            layout.require_same_routed_modes(retained, prior_scanout)
+            previous = prior_scanout
+        request = (
+            "request:v010:display-kept-adoption:" + replacement["adoption_operation"]
+        )
+        for expected_stage, entry in zip(steps, replacement["steps"], strict=True):
+            if expected_stage == "begin-predecessor-retirement":
+                request = (
+                    "request:v010:display-kept-predecessor-retirement:"
+                    + replacement["retirement_operation"]
+                )
+            if (
+                not isinstance(entry, dict)
+                or set(entry) != {"stage", "request", "after"}
+                or entry["stage"] != expected_stage
+                or entry["request"] != request
+            ):
+                raise ValueError("S21 replacement continuation scope differs")
+            drm.verify_scanout(entry["after"], args.source_sha, boot)
+            layout.require_ordered_samples(previous, entry["after"])
+            layout.require_same_routed_modes(retained, entry["after"])
+            if expected_stage == "archive-kept-predecessor":
+                layout.verify_archive_sweep(
+                    archive["before"], archive["after"], previous, entry["after"]
+                )
+                if storage_full:
+                    layout.verify_archive_capacity(
+                        replacement["storage"],
+                        archive,
+                        replacement["service"],
+                        args.source_sha,
+                        boot,
+                    )
+            previous = entry["after"]
+    elif replacement != {}:
+        raise ValueError("S21 other layout contains a protected service replacement")
+    protection = item["lock_evidence"]
+    replacement_lock = lock
+    if owner_loss:
+        replacement_lock = layout.verify_owner_loss(
+            item["owner_replacement"], bootstrap, args.source_sha, boot
+        )
+        pre_confirmation = item["owner_replacement"]["pre_confirmation"]
+        drm.verify_scanout(pre_confirmation, args.source_sha, boot)
+        layout.require_ordered_samples(applied, pre_confirmation)
+        if pre_confirmation["sampled_unix_ns"] < expires_ns:
+            raise ValueError(
+                "S21 replaced owner late Keep arrived before the original expiry"
+            )
+        layout.require_same_routed_modes(pre_confirmation, terminal)
+    elif item["owner_replacement"] != {}:
+        raise ValueError("S21 case contains an unrelated native owner replacement")
+    if power_conflict:
+        layout.verify_power_conflict(item["power_conflict"])
+    elif item["power_conflict"] != {}:
+        raise ValueError("S21 case contains unrelated power conflict observations")
+    if locked:
+        if set(protection) != {"receipt", "before", "after"} or (
+            not owner_loss and protection["before"] != protection["after"]
         ):
             raise ValueError(
                 "S21 lock owner changed or disappeared during protected Apply"
             )
-        wire = json.dumps(protection["after"]).encode("ascii")
-        native.validate_assistive_report(wire, lock, "locked")
+        for field, resource in (("before", lock), ("after", replacement_lock)):
+            wire = json.dumps(protection[field]).encode("ascii")
+            native.validate_assistive_report(wire, resource, "locked")
         fields = protection["receipt"]
         operation = fields["request_id"].removeprefix("request:v010:session-lock:")
         if DIGEST.fullmatch(operation) is None:

@@ -271,6 +271,13 @@ FAILURE_MARKERS = (
         "owner-discovery-churn",
         b"native owner discovery remained unstable within its bounded probe",
     ),
+    *(
+        (
+            "display-approval-" + stage,
+            ("display protected approval " + stage + ":").encode("ascii"),
+        )
+        for stage in ("binding", "arm", "ready", "authenticate", "consume")
+    ),
     (
         "owner-discovery-changed",
         b"native security owner changed during discovery",
@@ -830,8 +837,11 @@ class Guest:
         payload: bytes | None = None,
         expect_failure: bool = False,
         allow_early_denial: bool = False,
+        expected_failure_text: bytes | None = None,
     ) -> bytes:
-        if allow_early_denial and not expect_failure:
+        if (
+            allow_early_denial or expected_failure_text is not None
+        ) and not expect_failure:
             raise RuntimeError("early native denial is restricted to negative cases")
         # Only fixed call sites below construct commands; no model, arbitrary
         # command option, response argument or production credential is accepted.
@@ -895,6 +905,13 @@ class Guest:
                     raise RuntimeError(
                         "native action result differs from its required acceptance outcome: "
                         f"exit={process.returncode}; categories={failure_categories(diagnostics)}"
+                    )
+                if (
+                    expected_failure_text is not None
+                    and expected_failure_text not in diagnostics
+                ):
+                    raise RuntimeError(
+                        "native action did not return the required authoritative denial"
                     )
                 return bytes(wire)
             except (OSError, subprocess.SubprocessError):

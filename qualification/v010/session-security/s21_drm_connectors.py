@@ -736,6 +736,39 @@ def _host_hotplug(args: argparse.Namespace) -> dict:
         return result
 
 
+def qualification_connector_transition(args: argparse.Namespace, action: str) -> dict:
+    """Observe one fixed connector change against the same disposable guest."""
+    state = {
+        "disconnect-secondary": "disconnected",
+        "reconnect-secondary": "connected",
+    }[action]
+    original = "connected" if state == "disconnected" else "disconnected"
+    adapter = _display_console_module()
+    ssh = _guest_ssh(args)
+    with adapter.DisplayConsole(args.display_bus_socket, args.qemu_pid) as console:
+        deadline = time.monotonic() + DEADLINE_NS / 1_000_000_000
+        console.require_disposable_launch(deadline)
+
+        def observe(until: float) -> dict:
+            console.require_current(until)
+            raw = adapter.bounded_command(ssh, until)
+            report = json.loads(raw, object_pairs_hook=_closed_pairs)
+            if not isinstance(report, dict):
+                raise RuntimeError(
+                    "S21 DRM guest response must be a single observation"
+                )
+            return report
+
+        before = observe(deadline)
+        _verify_samples([before], args.source_sha, args.boot_id, (original,))
+        console.change(action, deadline)
+        after = _after_hotplug(
+            observe, before, state, deadline, args.source_sha, args.boot_id
+        )
+        console.require_current(deadline)
+        return {"before": before, "after": after}
+
+
 def verify_scanout(report: dict, source_sha: str, boot_id: str) -> None:
     if report.get("claim") != "kernel-scanout-state-only":
         raise RuntimeError("S21 DRM scanout report has another purpose")
@@ -798,11 +831,12 @@ def verify_scanout(report: dict, source_sha: str, boot_id: str) -> None:
             raise RuntimeError("S21 DRM scanout mode evidence is invalid")
 
 
-def _host_scanout(args: argparse.Namespace) -> dict:
+def _host_scanout(args: argparse.Namespace, deadline: float | None = None) -> dict:
     adapter = _display_console_module()
     ssh = _guest_ssh(args)
     ssh[-1] += " observe-scanout"
-    deadline = time.monotonic() + DEADLINE_NS / 1_000_000_000
+    if deadline is None:
+        deadline = time.monotonic() + DEADLINE_NS / 1_000_000_000
     with adapter.DisplayConsole(args.display_bus_socket, args.qemu_pid) as console:
         console.require_disposable_launch(deadline)
         raw = adapter.bounded_command(ssh, deadline)
