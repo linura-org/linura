@@ -17,6 +17,8 @@ int main()
     assert(!frame.completedBuffer() && frame.completedCommit() == 0);
     assert(frame.queuedCommit() == 0);
     assert(frame.rendered(&first, Kind::Safety));
+    assert(frame.preparedOpaque(&first) && !frame.preparedOpaque(&replacement));
+    assert(!frame.completed()); // The opaque staging buffer has no queued proof.
     assert(frame.queued(&first, 1));
     assert(frame.queuedCommit() == 1);
     assert(frame.highWater() == std::optional<std::uint64_t>{1});
@@ -27,6 +29,7 @@ int main()
     assert(frame.completedBuffer() == &first && frame.completedCommit() == 1);
     assert(frame.presented(1, true) == Presentation::Ignored);
     assert(frame.rendered(&replacement, Kind::Content));
+    assert(!frame.preparedOpaque(&replacement));
     assert(!frame.prepared(&first) && frame.prepared(&replacement));
     assert(frame.queued(&replacement, 2));
     assert(!frame.completed());
@@ -77,7 +80,7 @@ int main()
     assert(configure.rendered(&first, Kind::Content));
     assert(configure.queued(&first, 11));
     configure.invalidate();
-    assert(!configure.prepared(&first));
+    assert(!configure.prepared(&first) && !configure.preparedOpaque(&first));
     assert(configure.submitted(11, true));
     assert(configure.presented(11, true) == Presentation::Ignored);
     assert(configure.rendered(&replacement, Kind::Safety));

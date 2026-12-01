@@ -1354,6 +1354,12 @@ void initialize(wl_display &display, wl_event_loop &loop)
                 if (!startupEvents)
                     startupFence.invalidate();
                 startupAdmissionChanged();
+                // The live ordinary startup grant is a scene transition even
+                // if the last opaque frame already consumed all native damage.
+                if (startupFence.ordinaryAllowed() && g_pHyprRenderer && State::monitorState())
+                    for (const auto &monitor : State::monitorState()->monitors())
+                        if (monitor && monitor->m_enabled && monitor->m_dpmsStatus)
+                            g_pHyprRenderer->damageMonitor(monitor);
                 return true; // Ownership transferred, even if event setup failed.
             },
             [] {
@@ -1449,6 +1455,10 @@ bool authenticatesKeptAdoptionGrant(const KeptAdoptionReviewProtection &protecti
 bool startupBlocked()
 {
     return !startupFence.ordinaryAllowed();
+}
+bool startupInitializationPending()
+{
+    return startupFence.phase() == 0;
 }
 bool lockReleased()
 {

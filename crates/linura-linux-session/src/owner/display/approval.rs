@@ -489,27 +489,65 @@ impl NativeDisplayApprovalRequest {
     }
 }
 
+/// Correlation for one conversation between the requesting Control connection
+/// and the first fully attested unique owner. Every step rechecks that peer
+/// and its supervised invocation. A peer replacement ends the conversation.
+pub struct NativeDisplayApprovalBinding<'a> {
+    channel: &'a NativeSessionChannel,
+    request: &'a NativeDisplayApprovalRequest,
+    owner: super::super::NativeOwnerIdentity,
+}
+
+impl std::fmt::Debug for NativeDisplayApprovalBinding<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("NativeDisplayApprovalBinding")
+            .finish_non_exhaustive()
+    }
+}
+
 impl NativeSessionChannel {
-    fn display_approval_call(
-        &self,
-        request: &NativeDisplayApprovalRequest,
-        method: &str,
-    ) -> Result<bool, String> {
+    pub fn bind_display_approval<'a>(
+        &'a self,
+        request: &'a NativeDisplayApprovalRequest,
+    ) -> Result<NativeDisplayApprovalBinding<'a>, String> {
         self.require_role(NativeSessionRole::Control)?;
+        request.remaining()?;
+        let started = Instant::now();
+        let owner = self.discover(request.lock.epoch().uid(), started)?;
+        let binding = NativeDisplayApprovalBinding {
+            channel: self,
+            request,
+            owner,
+        };
+        binding.require_current(started)?;
+        request.remaining()?;
+        Ok(binding)
+    }
+}
+
+impl NativeDisplayApprovalBinding<'_> {
+    fn require_current(&self, started: Instant) -> Result<(), String> {
+        if self.owner.invocation != *self.request.lock.security_owner_invocation()
+            || current_boot()? != *self.request.lock.epoch().boot()
+        {
+            return Err("display approval native owner/boot was replaced".into());
+        }
+        self.channel.revalidate(&self.owner, started)
+    }
+
+    fn call(&self, method: &str) -> Result<bool, String> {
+        self.channel.require_role(NativeSessionRole::Control)?;
+        let request = self.request;
         // Cancellation is scoped comparison-only cleanup. It must remain
         // possible after expiry/clock rollback, without reaching a new scope.
         if method != "CancelDisplayApproval" {
             request.remaining()?;
         }
         let started = Instant::now();
-        let owner = self.discover(request.lock.epoch().uid(), started)?;
-        if owner.invocation != *request.lock.security_owner_invocation()
-            || current_boot()? != *request.lock.epoch().boot()
-        {
-            return Err("display approval native owner/boot was replaced".into());
-        }
-        let reply = self.call_with_budget(
-            &owner.unique_name,
+        self.require_current(started)?;
+        let reply = self.channel.call_with_budget(
+            &self.owner.unique_name,
             ENDPOINT,
             INTERFACE,
             method,
@@ -529,7 +567,7 @@ impl NativeSessionChannel {
         if reply
             .header()
             .sender()
-            .is_none_or(|sender| sender.as_str() != owner.unique_name)
+            .is_none_or(|sender| sender.as_str() != self.owner.unique_name)
             || reply.body().signature().to_string() != "b"
         {
             return Err("display approval native reply identity/shape mismatch".into());
@@ -538,52 +576,39 @@ impl NativeSessionChannel {
             .body()
             .deserialize()
             .map_err(|_| "display approval native result is malformed")?;
-        self.revalidate(&owner, started)?;
+        self.require_current(started)?;
         if method != "CancelDisplayApproval" {
             request.remaining()?;
         }
         Ok(result)
     }
 
-    pub fn arm_display_approval(
-        &self,
-        request: &NativeDisplayApprovalRequest,
-    ) -> Result<bool, String> {
-        self.display_approval_call(request, "ArmDisplayApproval")
+    pub fn arm(&self) -> Result<bool, String> {
+        self.call("ArmDisplayApproval")
     }
-    pub fn display_approval_ready(
-        &self,
-        request: &NativeDisplayApprovalRequest,
-    ) -> Result<bool, String> {
-        self.display_approval_call(request, "DisplayApprovalReady")
+    pub fn ready(&self) -> Result<bool, String> {
+        self.call("DisplayApprovalReady")
     }
-    pub fn consume_display_approval(
-        &self,
-        request: &NativeDisplayApprovalRequest,
-    ) -> Result<bool, String> {
-        self.display_approval_call(request, "ConsumeDisplayApproval")
+    pub fn consume(&self) -> Result<bool, String> {
+        self.call("ConsumeDisplayApproval")
     }
-    pub fn cancel_display_approval(
-        &self,
-        request: &NativeDisplayApprovalRequest,
-    ) -> Result<bool, String> {
-        self.display_approval_call(request, "CancelDisplayApproval")
+    pub fn cancel(&self) -> Result<bool, String> {
+        self.call("CancelDisplayApproval")
     }
 
     /// Same Control connection, official Polkit/PAM and original dual-clock
     /// interaction window. A positive reply still requires native consumption.
-    pub fn authenticate_display_approval(
-        &self,
-        request: &NativeDisplayApprovalRequest,
-    ) -> Result<(), String> {
+    pub fn authenticate(&self) -> Result<(), String> {
+        let request = self.request;
         let budget = request.remaining()?;
         request.wire()?;
-        self.authenticate_native_scope(
+        self.channel.authenticate_native_scope(
             &request.lock,
             &request.request,
             request.purpose.authentication_action()?,
             "linura-s21-display",
             budget,
+            Some(&self.owner),
         )?;
         request.remaining()?;
         Ok(())

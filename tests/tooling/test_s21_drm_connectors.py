@@ -5,11 +5,16 @@ from __future__ import annotations
 from argparse import Namespace
 from copy import deepcopy
 import ctypes
+import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import selectors
 import struct
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -23,6 +28,13 @@ spec = importlib.util.spec_from_file_location(
 assert spec and spec.loader
 drm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(drm)
+progress_spec = importlib.util.spec_from_file_location(
+    "s21_progress",
+    ROOT / "qualification/v010/session-security/filter-s21-progress.py",
+)
+assert progress_spec and progress_spec.loader
+progress = importlib.util.module_from_spec(progress_spec)
+progress_spec.loader.exec_module(progress)
 
 SOURCE_SHA = "a" * 40
 BOOT = b"11112222-1234-4567-89ab-0123456789ab\n"
@@ -33,6 +45,840 @@ ROWS = [
 
 
 class LayoutCaseTests(unittest.TestCase):
+    def test_live_progress_reaches_workflow_before_the_case_closes_stderr(self) -> None:
+        script = ROOT / "qualification/v010/session-security/filter-s21-progress.py"
+        expected = b"S21 native stage owner-authentication-ready\n"
+        with subprocess.Popen(
+            [sys.executable, "-I", "-S", str(script)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        ) as process:
+            assert process.stdin is not None and process.stdout is not None
+            try:
+                process.stdin.write(b"raw diagnostic text\n" + expected)
+                process.stdin.flush()
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    self.assertTrue(selector.select(timeout=5))
+                self.assertEqual(os.read(process.stdout.fileno(), 1024), expected)
+                self.assertIsNone(process.poll())
+                process.stdin.close()
+                self.assertEqual(process.wait(timeout=5), 0)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+    def test_live_progress_flushes_only_closed_complete_labels(self) -> None:
+        class Output(io.StringIO):
+            flushes = 0
+
+            def flush(self) -> None:
+                self.flushes += 1
+
+        # A long rejected line cannot expose a suffix that resembles a label.
+        long_line = b"x" * 1024 + b"S21 native stage compositor-review-ready\n"
+        safe = [
+            b"S21 starting disposable DRM guest",
+            b"S21 protected review page 3/5",
+            b"S21 native stage compositor-review-ready",
+            b"S21 qualification continuation retire-final",
+            b"S21 display failure stages owner-wire-denied,compositor-wire-status",
+        ]
+        reading = io.BytesIO(
+            b"\n".join(
+                [
+                    *safe,
+                    b"S21 native stage arbitrary-record",
+                    b"S21 qualification continuation ::error::private-data",
+                    b"S21 protected review page 6/5",
+                    b"S21 native stage compositor-review-ready\r::error::private-data",
+                    b"S21 display failure stages owner-wire-denied,response-private-data",
+                    b"owner password fixture output",
+                ]
+            )
+            + b"\n"
+            + long_line
+            + b"S21 baseline observation"  # An unterminated record is private.
+        )
+        result = Output()
+        progress.stream_progress(reading, result)
+        self.assertEqual(
+            result.getvalue().splitlines(), [line.decode() for line in safe]
+        )
+        self.assertEqual(result.flushes, len(safe))
+        self.assertEqual(reading.read(), b"")
+
+    def test_live_progress_drains_retained_stream_after_output_cap(self) -> None:
+        line = b"S21 native stage compositor-content-bound\n"
+        reading = io.BytesIO(line * 530 + b"additional retained diagnostic\n")
+        result = io.StringIO()
+        progress.stream_progress(reading, result)
+        self.assertEqual(result.getvalue(), line.decode() * 512)
+        self.assertEqual(reading.read(), b"")
+
+    def test_diagnostic_keep_waits_for_current_one_page_choice_inside_original_window(
+        self,
+    ):
+        script = importlib.util.spec_from_file_location(
+            "s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert script and script.loader
+        layout = importlib.util.module_from_spec(script)
+        script.loader.exec_module(layout)
+        guest, keyboard, native = Mock(), Mock(), Mock()
+        native.ASSISTIVE_COMMAND = "observe "
+        native.validate_assistive_report.return_value = {
+            "native_display_page": {"index": 1, "count": 1}
+        }
+        for observed, observed_at, accepted in (
+            (1, 2.0, True),
+            (5, 2.0, False),
+            (1, 5.0, False),
+        ):
+            with self.subTest(pages=observed, observed_at=observed_at):
+                keyboard.reset_mock()
+                guest.reset_mock()
+                native.validate_display_page.return_value = (1, observed)
+                with patch.object(
+                    layout.time, "monotonic", side_effect=[1.0, observed_at]
+                ):
+                    if accepted:
+                        layout.approve_diagnostic_keep(
+                            guest, native, "bound-owner", keyboard, 5.0
+                        )
+                        keyboard.key.assert_called_once_with("ret")
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            layout.approve_diagnostic_keep(
+                                guest, native, "bound-owner", keyboard, 5.0
+                            )
+                        keyboard.key.assert_not_called()
+                guest.run.assert_called_once_with("observe display-review", budget=4.0)
+
+    def test_protected_review_never_repeats_a_press_on_an_unchanged_page(self):
+        layout_spec = importlib.util.spec_from_file_location(
+            "qualify_s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert layout_spec and layout_spec.loader
+        layout = importlib.util.module_from_spec(layout_spec)
+        layout_spec.loader.exec_module(layout)
+        native = layout.sibling("qualify-native-auth")
+        lock = (
+            f"session:lock:{BOOT.decode().strip()}:1000:session1:10:"
+            "abcd1234-abcd-1234-abcd-1234abcd1234:42"
+        )
+        report = {
+            "schema_version": 1,
+            "claim": "native-assistive-metadata-cases-only",
+            "native_owner_pid": 123,
+            "native_owner_invocation": "abcd1234abcd1234abcd1234abcd1234",
+            "native_owner_start_ticks": "42",
+            "checks": dict.fromkeys(
+                (
+                    "registry-discovers-actual-native-owner",
+                    "typed-protected-presentation-tree",
+                    "no-text-value-editable-action-or-geometry-interface",
+                    "remote-input-and-relabel-methods-rejected",
+                ),
+                True,
+            ),
+            "s17_complete": False,
+            "release_support_promotion": False,
+        }
+
+        def page(index, count=2):
+            return json.dumps(
+                report
+                | {
+                    "phase": "display-review",
+                    "native_display_page": {"index": index, "count": count},
+                }
+            ).encode("ascii")
+
+        prompt = json.dumps(
+            report
+            | {
+                "phase": "display-prompt",
+                "native_prompt": {
+                    "kind": "response",
+                    "uid": 1000,
+                    "index": 0,
+                    "count": 0,
+                },
+            }
+        ).encode("ascii")
+        guest, keyboard = Mock(), Mock()
+        guest.run.side_effect = [page(1), page(1), page(2), prompt]
+        layout.approve_two_output_review(guest, native, lock, keyboard, "fixture", 2)
+        self.assertEqual(keyboard.key.call_count, 2)
+        keyboard.response.assert_called_once_with("fixture")
+        guest, keyboard = Mock(), Mock()
+        replaced = json.loads(prompt) | {"native_owner_start_ticks": "43"}
+        guest.run.side_effect = [page(1), page(2), json.dumps(replaced).encode("ascii")]
+        with self.assertRaises(RuntimeError):
+            layout.approve_two_output_review(
+                guest, native, lock, keyboard, "fixture", 2
+            )
+        keyboard.response.assert_not_called()
+        for invalid in (page(2), page(1, 3), page(True), page(1, 1)):
+            with self.subTest(invalid=invalid):
+                guest, keyboard = Mock(), Mock()
+                guest.run.return_value = invalid
+                with self.assertRaises(RuntimeError):
+                    layout.approve_two_output_review(
+                        guest, native, lock, keyboard, "fixture", 2
+                    )
+                keyboard.key.assert_not_called()
+                keyboard.response.assert_not_called()
+
+    def test_s21_running_owner_matches_the_attested_lock(self):
+        layout_spec = importlib.util.spec_from_file_location(
+            "qualify_s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert layout_spec and layout_spec.loader
+        layout = importlib.util.module_from_spec(layout_spec)
+        layout_spec.loader.exec_module(layout)
+        boot = BOOT.decode().strip()
+        owner_invocation = "abcd1234-abcd-1234-abcd-1234abcd1234"
+        bootstrap = {
+            "native_owner_pid": 124,
+            "lock_resource": f"session:lock:{boot}:1000:session1:10:{owner_invocation}:42",
+        }
+        services = {
+            "authority": {"pid": 121, "invocation": "1" * 32, "sha256": "1" * 64},
+            "executor": {"pid": 122, "invocation": "2" * 32, "sha256": "2" * 64},
+            "protection": {"pid": 123, "invocation": "3" * 32, "sha256": "2" * 64},
+            "owner": {
+                "pid": 124,
+                "invocation": owner_invocation.replace("-", ""),
+                "sha256": "4" * 64,
+            },
+        }
+        report = {"source_sha": SOURCE_SHA, "boot_id": boot, "services": services}
+        self.assertEqual(
+            layout.validate_runtime_binding(report, SOURCE_SHA, boot, bootstrap),
+            services,
+        )
+        for field, value in (("pid", 125), ("invocation", "4" * 32)):
+            changed = deepcopy(report)
+            changed["services"]["owner"][field] = value
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                layout.validate_runtime_binding(changed, SOURCE_SHA, boot, bootstrap)
+
+    def test_strict_parallel_scanout_rejects_serialized_and_late_evidence(self):
+        layout_spec = importlib.util.spec_from_file_location(
+            "qualify_s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert layout_spec and layout_spec.loader
+        layout = importlib.util.module_from_spec(layout_spec)
+        layout_spec.loader.exec_module(layout)
+
+        def scanout(time_ns):
+            return {
+                "source_sha": SOURCE_SHA,
+                "boot_id": BOOT.decode().strip(),
+                "sampled_unix_ns": time_ns,
+                "sampled_boot_ns": time_ns,
+                "drm_device": "card0",
+                "connectors": ROWS,
+                "scanouts": [],
+                "uevent_sequence": 24,
+            }
+
+        interval = {
+            "opened": 1,
+            "reads": [
+                {"start": 2, "complete": 4, "value": scanout(20)},
+                {"start": 3, "complete": 5, "value": scanout(30)},
+            ],
+            "actions": {
+                name: {"start": 3, "complete": 6, "value": result}
+                for name, result in {"focus": "tab", **layout.POWER_REFUSALS}.items()
+            },
+        }
+        verifier = Mock()
+        layout.verify_concurrent_scanout(verifier, interval, scanout(10), scanout(40))
+        self.assertEqual(verifier.verify_scanout.call_count, 2)
+        for field, value in (
+            ("start", 4),
+            ("complete", 2_000_000_001),
+            ("value", scanout(20)),
+        ):
+            invalid = deepcopy(interval)
+            invalid["reads"][1][field] = value
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                layout.verify_concurrent_scanout(
+                    verifier, invalid, scanout(10), scanout(40)
+                )
+        for field, value in (("start", 4), ("value", "esc")):
+            invalid = deepcopy(interval)
+            invalid["actions"]["focus"][field] = value
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                layout.verify_concurrent_scanout(
+                    verifier, invalid, scanout(10), scanout(40)
+                )
+
+    def test_terminal_commit_restart_requires_the_same_durable_root_spend(self):
+        layout_spec = importlib.util.spec_from_file_location(
+            "qualify_s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert layout_spec and layout_spec.loader
+        layout = importlib.util.module_from_spec(layout_spec)
+        layout_spec.loader.exec_module(layout)
+        boot = BOOT.decode().strip()
+
+        def clock(value):
+            return {
+                "source_sha": SOURCE_SHA,
+                "boot_id": boot,
+                "sampled_unix_ns": 10 + value,
+                "sampled_boot_ns": value,
+            }
+
+        def scanout(value):
+            return {
+                **clock(value),
+                "drm_device": "card0",
+                "connectors": ROWS,
+                "scanouts": [],
+                "uevent_sequence": 24,
+            }
+
+        def history(value):
+            return {
+                **clock(value),
+                "record_count": 6,
+                "inventory_sha256": "1" * 64,
+                "current_commit_sha256": "2" * 64,
+            }
+
+        evidence = {
+            "service": {
+                "source_sha": SOURCE_SHA,
+                "boot_id": boot,
+                "before": {"pid": 123, "invocation": "1" * 32},
+                "after": {"pid": 456, "invocation": "2" * 32},
+            },
+            "scanout": scanout(3),
+            "original": history(2),
+            "reconciled": history(5),
+        }
+        verifier = Mock()
+        layout.verify_control_restart(
+            verifier, evidence, scanout(1), scanout(4), "current_commit_sha256"
+        )
+        verifier.verify_scanout.assert_called_once_with(scanout(3), SOURCE_SHA, boot)
+        for field, value in (
+            ("current_commit_sha256", "3" * 64),
+            ("inventory_sha256", "3" * 64),
+            ("sampled_boot_ns", 3),
+        ):
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                layout.verify_control_restart(
+                    verifier,
+                    {
+                        **evidence,
+                        "reconciled": {**evidence["reconciled"], field: value},
+                    },
+                    scanout(1),
+                    scanout(4),
+                    "current_commit_sha256",
+                )
+        finished = deepcopy(evidence)
+        for phase in ("original", "reconciled"):
+            record = finished[phase]
+            record["final_retirement_sha256"] = record.pop("current_commit_sha256")
+            record["released_sha256"] = None if phase == "original" else "3" * 64
+        layout.verify_control_restart(
+            verifier, finished, scanout(1), scanout(4), "final_retirement_sha256"
+        )
+        finished["reconciled"]["released_sha256"] = None
+        with self.assertRaisesRegex(RuntimeError, "exact release metadata"):
+            layout.verify_control_restart(
+                verifier, finished, scanout(1), scanout(4), "final_retirement_sha256"
+            )
+
+    def test_layout_submits_only_for_the_focused_fixture_identity(self):
+        layout_spec = importlib.util.spec_from_file_location(
+            "qualify_s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert layout_spec and layout_spec.loader
+        layout = importlib.util.module_from_spec(layout_spec)
+        layout_spec.loader.exec_module(layout)
+        codec = layout.sibling("qualify-native-auth")
+        resource = f"session:lock:{BOOT.decode().strip()}:1000:session1:10:{'a' * 8}-{'a' * 4}-{'a' * 4}-{'a' * 4}-{'a' * 12}:42"
+        checks = dict.fromkeys(
+            (
+                "registry-discovers-actual-native-owner",
+                "typed-protected-presentation-tree",
+                "no-text-value-editable-action-or-geometry-interface",
+                "remote-input-and-relabel-methods-rejected",
+            ),
+            True,
+        )
+
+        def wire(kind, uid, index=0, count=0):
+            return json.dumps(
+                {
+                    "schema_version": 1,
+                    "claim": "native-assistive-metadata-cases-only",
+                    "phase": "display-prompt",
+                    "native_owner_pid": 123,
+                    "native_owner_invocation": "a" * 32,
+                    "native_owner_start_ticks": "42",
+                    "checks": checks,
+                    "s17_complete": False,
+                    "release_support_promotion": False,
+                    "native_prompt": {
+                        "kind": kind,
+                        "uid": uid,
+                        "index": index,
+                        "count": count,
+                    },
+                }
+            ).encode()
+
+        port = Mock()
+        other = wire("identity-selection", 0, 1, 2)
+        owner = wire("identity-selection", 1000, 2, 2)
+        guest = Mock()
+        guest.run.side_effect = [other, other, owner, owner, wire("response", 1000)]
+        with patch.object(layout.time, "sleep"):
+            layout.approve_two_output_review(
+                guest, codec, resource, port, "fixture", pages=0
+            )
+        self.assertEqual(
+            port.method_calls,
+            [call.key("down"), call.key("ret"), call.response("fixture")],
+        )
+        port.reset_mock()
+        guest.run.side_effect = [wire("response", 0)]
+        with self.assertRaisesRegex(RuntimeError, "different identity"):
+            layout.approve_two_output_review(
+                guest, codec, resource, port, "fixture", pages=0
+            )
+        self.assertEqual(port.method_calls, [])
+
+    def test_journal_fault_rejects_reinitialized_or_unrelated_evidence(self):
+        spec = importlib.util.spec_from_file_location(
+            "qualify_s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert spec and spec.loader
+        layout = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(layout)
+        boot = BOOT.decode().strip()
+        evidence = {
+            "source_sha": SOURCE_SHA,
+            "boot_id": boot,
+            "initial_bytes": 4096,
+            "faulted_bytes": 512,
+            "before": "1" * 64,
+            "faulted": "2" * 64,
+            "after": "2" * 64,
+            "cold_start_exit": 1,
+            "authority_owned": False,
+            "fault_class": "sqlite-cold-refusal",
+        }
+        case = "torn-display-journal-cold-start"
+        layout.verify_journal_fault(evidence, SOURCE_SHA, boot, case)
+        for field, value in (
+            ("after", "1" * 64),
+            ("faulted_bytes", 4096),
+            ("authority_owned", True),
+            ("fault_class", "unknown"),
+        ):
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                layout.verify_journal_fault(
+                    {**evidence, field: value}, SOURCE_SHA, boot, case
+                )
+
+    def test_workflow_runs_every_case_expected_by_the_observation_verifier(self):
+        spec = importlib.util.spec_from_file_location(
+            "qualify_s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert spec and spec.loader
+        layout = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(layout)
+        workflow = (
+            ROOT / ".github/workflows/v010-shell-runtime-qualification.yml"
+        ).read_text(encoding="utf-8")
+        run = workflow.split("Run real S21 two-output cases in fresh KVM guests", 1)[1]
+        cases = run.split("cases=(\n", 1)[1].split("\n          )", 1)[0].split()
+        self.assertCountEqual(cases, layout.CASES)
+        launcher = (
+            ROOT / "qualification/v010/session-security/qualify-s21-drm.sh"
+        ).read_text(encoding="utf-8")
+        variants = launcher.split('case "$case_id" in\n', 1)[1].splitlines()[1].strip()
+        self.assertTrue(variants.endswith(")"))
+        self.assertCountEqual(variants[:-1].split(" | "), cases)
+
+    def test_partial_runtime_cases_cannot_satisfy_complete_level_a(self):
+        root = ROOT / "qualification/v010/session-security"
+        script = importlib.util.spec_from_file_location(
+            "s21_layout", root / "qualify-s21-layout.py"
+        )
+        verify = importlib.util.spec_from_file_location(
+            "s21_verify", root / "verify-s21-layout-observations.py"
+        )
+        assert script and script.loader and verify and verify.loader
+        layout = importlib.util.module_from_spec(script)
+        script.loader.exec_module(layout)
+        verifier = importlib.util.module_from_spec(verify)
+        verify.loader.exec_module(verifier)
+        passed, missing = verifier.level_a_coverage(layout, set(layout.CASES))
+        self.assertIn("disable-mirror-scale-transform", passed)
+        self.assertIn("power-lock-and-focus-concurrency", passed)
+        self.assertIn("kill-during-recovery-and-terminal-commit", passed)
+        self.assertIn("shared-reference-retirement-and-bounded-archival", passed)
+        self.assertIn("kill-during-each-native-write-phase", missing)
+        self.assertIn("seat-boot-and-build-replacement-denial", missing)
+        self.assertEqual(len(passed) + len(missing), 16)
+        allowed = set(layout.CASES) - {
+            "layout-mirror",
+            layout.POWER_CONFLICT_CASE,
+            layout.FINAL_RETIREMENT_RESTART_CASE,
+            layout.ARCHIVE_CAPACITY_CASE,
+        }
+        missing_variants = verifier.level_a_coverage(layout, allowed)[1]
+        self.assertIn(
+            "disable-mirror-scale-transform",
+            missing_variants,
+        )
+        self.assertIn("power-lock-and-focus-concurrency", missing_variants)
+        self.assertIn("kill-during-recovery-and-terminal-commit", missing_variants)
+        self.assertIn(
+            "shared-reference-retirement-and-bounded-archival", missing_variants
+        )
+
+    def test_unlocked_diagnostic_repetitions_cannot_be_level_a_evidence(self):
+        root = ROOT / "qualification/v010/session-security"
+        script = importlib.util.spec_from_file_location(
+            "s21_verify", root / "verify-s21-layout-observations.py"
+        )
+        assert script and script.loader
+        verifier = importlib.util.module_from_spec(script)
+        script.loader.exec_module(verifier)
+        args = ["verify", "--source-sha", SOURCE_SHA]
+        for binding in (
+            "substrate",
+            "bundle",
+            "compositor",
+            "integration",
+            "authority",
+            "executor",
+        ):
+            args.extend((f"--{binding}-sha256", "a" * 64))
+        with tempfile.TemporaryDirectory() as work:
+            args.extend(("--observations", work))
+            for attempt in (1, 2, 3):
+                path = Path(work) / f"unlocked-two-output-apply-keep-{attempt}.json"
+                path.write_text(json.dumps({"attempt": attempt}), encoding="ascii")
+                path.chmod(0o600)
+            output = io.StringIO()
+            with (
+                patch.object(sys, "argv", args + ["--diagnostic-unlocked"]),
+                patch.object(sys, "stdout", output),
+                patch.object(
+                    verifier, "validate_case", side_effect=["boot1", "boot2", "boot3"]
+                ) as validate,
+                patch.object(verifier, "level_a_coverage") as acceptance,
+            ):
+                verifier.main()
+                acceptance.assert_not_called()
+                self.assertEqual(validate.call_count, 3)
+                self.assertEqual(
+                    {call.args[4] for call in validate.call_args_list},
+                    {"unlocked-two-output-apply-keep"},
+                )
+            value = json.loads(output.getvalue())
+            self.assertEqual(value["claim"], "s21-unlocked-apply-keep-diagnostic-only")
+            self.assertEqual(len(value["diagnostic_repetitions"]), 3)
+            with (
+                patch.object(sys, "argv", args + ["--diagnostic-unlocked"]),
+                patch.object(verifier, "validate_case", return_value="reused-boot"),
+                self.assertRaisesRegex(SystemExit, "independent guest boots"),
+            ):
+                verifier.main()
+            with (
+                patch.object(sys, "argv", args + ["--require-level-a"]),
+                self.assertRaisesRegex(SystemExit, "unknown entry"),
+            ):
+                verifier.main()
+
+    def test_archive_reader_rejects_malformed_predecessor_bytes(self):
+        spec = importlib.util.spec_from_file_location(
+            "observe_s21_archive",
+            ROOT / "qualification/v010/session-security/observe-s21-archive.py",
+        )
+        assert spec and spec.loader
+        observer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(observer)
+        scope = tuple(str(value) * 64 for value in range(1, 6))
+        predecessor = f"attempt-{scope[1]}.checkpoint".encode("ascii")
+        payload = b"historical checkpoint payload"
+        body = (
+            struct.pack(">HI", len(predecessor), len(payload)) + predecessor + payload
+        )
+        raw = b"LNDA:2\n" + "".join(scope).encode("ascii") + b"\0\1" + body
+        fields, members = observer.archive_members(raw)
+        self.assertEqual(fields, scope)
+        self.assertEqual(
+            members,
+            {predecessor.decode(): observer.hashlib.sha256(payload).hexdigest()},
+        )
+        for malformed in (
+            raw[:-1],
+            raw + b"trailing",
+            raw.replace(predecessor, b"attempt-" + b"6" * 64 + b".checkpoint"),
+            raw[:327] + b"\0\2" + body + body,
+        ):
+            with self.assertRaises((RuntimeError, ValueError, struct.error)):
+                observer.archive_members(malformed)
+
+    def test_interrupted_archive_sweep_needs_identical_copies_under_the_lock(self):
+        layout_spec = importlib.util.spec_from_file_location(
+            "qualify_s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert layout_spec and layout_spec.loader
+        layout = importlib.util.module_from_spec(layout_spec)
+        layout_spec.loader.exec_module(layout)
+        boot = BOOT.decode().strip()
+        scope = {"source_sha": SOURCE_SHA, "boot_id": boot}
+
+        def clock(seconds):
+            return {
+                **scope,
+                "sampled_unix_ns": seconds * 10**9 + 1,
+                "sampled_boot_ns": seconds * 10**9,
+            }
+
+        capacity = {**scope, "device": 4, "inode": 5, "limit": 8 * 1024 * 1024}
+        protection = {"pid": 42, "invocation": "1" * 32}
+        original = {
+            **clock(1),
+            "active": {"one": "old", "two": "new"},
+            "archived": {},
+            "archive_sha256": None,
+            "inventory_sha256": "same",
+            "retirement_markers": {"spent": "a", "detached": "b"},
+        }
+        blocked = {
+            **original,
+            **clock(5),
+            "archived": {"one": "old"},
+            "archive_sha256": "content",
+        }
+        final = {**blocked, **clock(14), "active": {"two": "new"}}
+        evidence = {
+            "setup": {**capacity, "available": capacity["limit"], "protection": None},
+            "full": {**capacity, "available": 0, "protection": protection},
+            "cleared": {
+                **capacity,
+                "available": capacity["limit"],
+                "protection": protection,
+            },
+            "refused": {**original, **clock(2)},
+            "blocked_sweep": blocked,
+            "after_root_loss": {},
+            "read_lock": {
+                **clock(13),
+                "entered_boot_ns": 4 * 10**9,
+                "leaving_boot_ns": 12 * 10**9,
+            },
+        }
+
+        def validate(value):
+            layout.verify_archive_capacity(
+                value,
+                {"before": original, "after": final},
+                {"after": protection},
+                SOURCE_SHA,
+                boot,
+            )
+
+        validate(evidence)
+        route = {
+            "drm_device": "card0",
+            "connectors": ROWS,
+            "scanouts": [],
+            "uevent_sequence": 7,
+        }
+        replacement = {
+            **scope,
+            "before": protection,
+            "after": {"pid": 43, "invocation": "2" * 32},
+        }
+        request = "request:v010:display-kept-predecessor-retirement:fixture"
+        lost = {
+            "service": replacement,
+            "request": request,
+            "refusal": layout.ARCHIVE_ROOT_LOSS_REFUSAL.decode("ascii"),
+            "records": {**final, **clock(16)},
+            "scanout": {**clock(17), **route},
+        }
+        layout.verify_archival_after_root_loss(
+            lost, {"after": protection}, final, {**clock(15), **route}, request
+        )
+        for key in ("archive_sha256", "retirement_markers"):
+            changed = deepcopy(lost)
+            changed["records"][key] = None
+            with self.subTest(root_loss_key=key), self.assertRaises(RuntimeError):
+                layout.verify_archival_after_root_loss(
+                    changed,
+                    {"after": protection},
+                    final,
+                    {**clock(15), **route},
+                    request,
+                )
+        for area, field, changed in (
+            ("blocked_sweep", "active", final["active"]),
+            ("blocked_sweep", "archived", {"one": "different"}),
+            ("read_lock", "entered_boot_ns", 6 * 10**9),
+        ):
+            with self.subTest(field=field):
+                invalid = deepcopy(evidence)
+                invalid[area][field] = changed
+                with self.assertRaises(RuntimeError):
+                    validate(invalid)
+
+    def test_exact_private_case_inventory(self):
+        spec = importlib.util.spec_from_file_location(
+            "verify_s21_layout",
+            ROOT
+            / "qualification/v010/session-security/verify-s21-layout-observations.py",
+        )
+        assert spec and spec.loader
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            case = directory / "first.json"
+            case.write_bytes(b"{}")
+            (directory / "second.json").write_bytes(b"{}")
+            (directory / "first.stderr").write_bytes(b"")
+            (directory / "verification.json").write_bytes(b"")
+            for entry in directory.iterdir():
+                entry.chmod(0o600)
+            fd = os.open(
+                directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
+            )
+            try:
+                cases = ("first", "second")
+                inventory = verifier.case_inventory(fd, cases)
+                self.assertEqual(set(inventory), set(cases))
+                self.assertEqual(verifier.case_inventory(fd, cases), inventory)
+                self.assertEqual(
+                    verifier.read_observation(
+                        Path("first.json"),
+                        drm._closed_pairs,
+                        directory_fd=fd,
+                        expected_identity=inventory["first"],
+                    ),
+                    ({}, hashlib.sha256(b"{}").hexdigest()),
+                )
+                with self.assertRaisesRegex(ValueError, "admitted directory entry"):
+                    verifier.read_observation(
+                        case,
+                        drm._closed_pairs,
+                        directory_fd=fd,
+                        expected_identity=inventory["first"],
+                    )
+                for bad in (
+                    ("first", "first"),
+                    ("first",),
+                    (),
+                    ("../first", "second"),
+                    ("verification", "first", "second"),
+                ):
+                    with self.subTest(cases=bad), self.assertRaises(ValueError):
+                        verifier.case_inventory(fd, bad)
+                for name in ("third.json", "other.stderr", "unknown"):
+                    extra = directory / name
+                    extra.write_bytes(b"{}")
+                    with self.subTest(name=name), self.assertRaises(ValueError):
+                        verifier.case_inventory(fd, cases)
+                    extra.unlink()
+                case.chmod(0o666)
+                with self.assertRaises(ValueError):
+                    verifier.case_inventory(fd, cases)
+                case.chmod(0o600)
+                case.unlink()
+                with self.assertRaises(ValueError):
+                    verifier.case_inventory(fd, cases)
+                case.symlink_to(directory / "second.json")
+                with self.assertRaises(ValueError):
+                    verifier.case_inventory(fd, cases)
+                case.unlink()
+                os.link(directory / "second.json", case)
+                with self.assertRaises(ValueError):
+                    verifier.case_inventory(fd, cases)
+                case.unlink()
+                case.write_bytes(b"")
+                with self.assertRaises(ValueError):
+                    verifier.case_inventory(fd, cases)
+                case.write_bytes(b"{}")
+                case.chmod(0o600)
+                directory.chmod(0o777)
+                with self.assertRaises(ValueError):
+                    verifier.case_inventory(fd, cases)
+                directory.chmod(0o700)
+            finally:
+                os.close(fd)
+
+    def test_inventory_detects_report_substitution_and_mutation(self):
+        spec = importlib.util.spec_from_file_location(
+            "verify_s21_layout",
+            ROOT
+            / "qualification/v010/session-security/verify-s21-layout-observations.py",
+        )
+        assert spec and spec.loader
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            case = directory / "first.json"
+            case.write_bytes(b'{"x":1}')
+            case.chmod(0o600)
+            fd = os.open(
+                directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
+            )
+            try:
+                cases = ("first",)
+                original = verifier.case_inventory(fd, cases)
+                replacement = directory / "replacement"
+                replacement.write_bytes(b'{"x":1}')
+                replacement.chmod(0o600)
+                replacement.replace(case)
+                with self.assertRaisesRegex(ValueError, "identity differs"):
+                    verifier.read_observation(
+                        Path("first.json"),
+                        drm._closed_pairs,
+                        directory_fd=fd,
+                        expected_identity=original["first"],
+                    )
+                self.assertNotEqual(verifier.case_inventory(fd, cases), original)
+                current = verifier.case_inventory(fd, cases)
+                case.write_bytes(b'{"x":2}')
+                with self.assertRaisesRegex(ValueError, "identity differs"):
+                    verifier.read_observation(
+                        Path("first.json"),
+                        drm._closed_pairs,
+                        directory_fd=fd,
+                        expected_identity=current["first"],
+                    )
+                self.assertNotEqual(verifier.case_inventory(fd, cases), current)
+            finally:
+                os.close(fd)
+
     def test_retained_observations_require_private_bounded_unambiguous_json(self):
         spec = importlib.util.spec_from_file_location(
             "verify_s21_layout",
@@ -44,11 +890,17 @@ class LayoutCaseTests(unittest.TestCase):
         spec.loader.exec_module(verifier)
         with tempfile.TemporaryDirectory() as directory:
             report = Path(directory) / "case.json"
-            report.write_bytes(b'{"case":"confirmation-expiry"}')
+            raw = b'{"case":"confirmation-expiry"}'
+            report.write_bytes(raw)
             report.chmod(0o600)
             self.assertEqual(
                 verifier.read_observation(report, drm._closed_pairs),
-                {"case": "confirmation-expiry"},
+                ({"case": "confirmation-expiry"}, hashlib.sha256(raw).hexdigest()),
+            )
+            report.write_bytes(raw + b"\n")
+            self.assertNotEqual(
+                verifier.read_observation(report, drm._closed_pairs)[1],
+                hashlib.sha256(raw).hexdigest(),
             )
             link = Path(directory) / "linked.json"
             link.symlink_to(report)
@@ -190,6 +1042,59 @@ class LayoutCaseTests(unittest.TestCase):
             f"LNDI:1;{lock};{baseline}LNDL:1;{topology};{left}"
             "12:1:enabled:800:600:60000:1000:0:1024:0:-;",
         )
+        changed = {
+            "layout-disable": "12:1:disabled;",
+            "layout-mirror": "12:1:enabled:1024:768:60000:1000:0:0:0:9,1;",
+            "layout-scale": "12:1:enabled:1024:768:60000:1250:0:1024:0:-;",
+            "layout-transform": "12:1:enabled:1024:768:60000:1000:2:1024:0:-;",
+        }
+        for case, expected_row in changed.items():
+            with self.subTest(case=case):
+                self.assertEqual(
+                    layout.variant_layout(snapshot, resource, case),
+                    f"LNDI:1;{lock};{baseline}LNDL:1;{topology};{left}{expected_row}",
+                )
+        slower = {
+            **snapshot,
+            "output.0.modes": "1024,768,60000;800,600,60000",
+            "output.1.modes": "1024,768,59940;800,600,60000",
+        }
+        self.assertEqual(
+            layout.variant_layout(slower, resource, "layout-mirror"),
+            f"LNDI:1;{lock};{baseline}LNDL:1;{topology};"
+            "9:1:enabled:800:600:60000:1000:0:0:0:-;"
+            "12:1:enabled:800:600:60000:1000:0:0:0:9,1;",
+        )
+        new_topology = topology.replace(":c2:42:seat0:", ":c3:73:seat0:").replace(
+            f":seat0:{boot}:", ":seat0:33333333-1234-4567-89ab-0123456789ab:"
+        )
+        current = {
+            **snapshot,
+            "layout": baseline.replace(topology, new_topology).replace(
+                "9:1:enabled:", "30:2:enabled:"
+            ),
+            "lock_resource": lock.replace(":c2:42:", ":c3:73:"),
+            "output.0.handle": "30",
+            "output.0.generation": "2",
+        }
+        self.assertEqual(
+            layout.kept_mapping(snapshot, current, boot, True),
+            ["9", "1", "30", "2", "12", "1", "12", "1"],
+        )
+        with self.assertRaises(RuntimeError):
+            layout.kept_mapping(snapshot, current, boot, False)
+        with self.assertRaises(RuntimeError):
+            layout.kept_mapping(
+                snapshot,
+                {**current, "layout": current["layout"].replace(":seat0:", ":seat1:")},
+                boot,
+                True,
+            )
+        negative = layout.denied_layout_intents(snapshot, resource, intent)
+        self.assertIn(
+            "9:1:disabled;12:1:disabled;", negative["disable-last-visible-output"]
+        )
+        self.assertEqual(negative["foreign-generation"].count(f";{topology[:-1]}4;"), 2)
         for field, value in (
             ("output.1.generation", "2"),
             ("output.1.powered", "false"),
@@ -297,6 +1202,45 @@ class DrmSampleTests(unittest.TestCase):
         ):
             drm.sample(SOURCE_SHA, scanout=True)
         connectors.assert_has_calls([call(detect=False), call()])
+
+    def test_framebuffer_flip_requires_a_complete_fresh_sample_in_the_original_window(
+        self,
+    ):
+        first = {
+            "connector_id": 40,
+            "encoder_id": 55,
+            "crtc_id": 70,
+            "mode": {"framebuffer_id": 1},
+        }
+        fresh = {**first, "mode": {"framebuffer_id": 2}}
+        for elapsed, matches in (
+            (100, True),
+            (drm.DEADLINE_NS + 1, False),
+        ):
+            with (
+                self.subTest(elapsed=elapsed),
+                patch.object(
+                    drm,
+                    "read_field",
+                    side_effect=lambda path, _: BOOT if path == drm.BOOT else b"100\n",
+                ),
+                patch.object(drm, "connector_rows", return_value=("226:0", ROWS)),
+                patch.object(
+                    drm,
+                    "_scanout_rows",
+                    side_effect=[[first], [fresh], [fresh], [fresh]],
+                ),
+                patch.object(
+                    drm.time, "clock_gettime_ns", side_effect=[1, 25, elapsed]
+                ),
+            ):
+                if matches:
+                    value = drm.sample(SOURCE_SHA, scanout=True)
+                    self.assertEqual(value["scanouts"], [fresh])
+                    self.assertEqual(value["sampled_boot_ns"], 25)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "expired"):
+                        drm.sample(SOURCE_SHA, scanout=True)
 
     def test_host_scanout_binds_the_disposable_guest_without_console_mutation(self):
         boot_id = BOOT.decode("ascii").strip()

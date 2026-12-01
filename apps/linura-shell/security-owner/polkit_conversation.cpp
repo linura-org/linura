@@ -1,5 +1,7 @@
 #include "polkit_conversation.h"
 
+#include <cstdio>
+
 #include <QThread>
 
 #define POLKIT_AGENT_I_KNOW_API_IS_SUBJECT_TO_CHANGE
@@ -197,10 +199,12 @@ void PolkitConversation::requested(NativePromptKind kind)
     const auto expected = *scope_;
     ++promptStep_;
     if (expected.isDisplay()) {
+        std::fputs("linura-s21-display: owner-pam-challenge\n", stderr);
         const auto token = entry_->prepareNativePrompt(kind, promptStep_, authenticatedUid_);
         if (!token || !native_ || !scope_ || *scope_ != expected || !entry_ ||
             !entry_->preparedNativePromptMatches(*token) || !displayPresentation_ ||
             presentationGeneration_ == std::numeric_limits<quint64>::max()) {
+            std::fputs("linura-s21-display: owner-pam-prepare-refused\n", stderr);
             cancel();
             return;
         }
@@ -245,10 +249,12 @@ void PolkitConversation::presented(const NativeApprovalScope &expected, quint64 
         g_cancellable_is_cancelled(native_->cancellable) ||
         !entry_->activatePreparedNativePrompt(token) || !native_ || !scope_ ||
         *scope_ != expected || !entry_ || !entry_->acceptsInput()) {
+        std::fputs("linura-s21-display: owner-pam-frame-refused\n", stderr);
         cancel();
         return;
     }
     waiting_ = true;
+    std::fputs("linura-s21-display: owner-pam-input-ready\n", stderr);
     Q_EMIT inputRequested();
 }
 
