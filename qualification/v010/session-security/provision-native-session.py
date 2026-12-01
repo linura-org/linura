@@ -31,6 +31,7 @@ BINARY_ROOT = Path("/tmp/linura-s17-binaries")
 CANDIDATE_ROOT = Path("/opt/linura-s21-candidate")
 SOURCE_SHA_FILE = Path("/etc/linura-qualification/s21-source-sha")
 OWNER_BUILD_HEADER = Path("/etc/linura-qualification/s21-owner-build.h")
+OWNER_BUILD_SHA = Path("/etc/linura-qualification/s21-owner-build.sha256")
 COMPOSITOR = Path("/usr/bin/Hyprland")
 AUTHORITY = Path("/usr/lib/linura/linura-authorityd")
 S21_AUTHORITY_INPUTS = Path("/opt/linura-s21-authority")
@@ -452,7 +453,11 @@ def provision(*, s21_display: bool = False) -> None:
         check=True,
         timeout=15,
     )
-    build_root = Path(tempfile.mkdtemp(prefix="linura-s17-native-build-", dir="/tmp"))
+    build_root = Path(
+        tempfile.mkdtemp(
+            prefix="linura-s17-native-build-", dir="/run" if s21_display else "/tmp"
+        )
+    )
     try:
         subprocess.run(
             [
@@ -480,6 +485,18 @@ def provision(*, s21_display: bool = False) -> None:
             check=True,
             timeout=30,
         )
+        if s21_display:
+            from tools.arch_qualification_package_inputs import publish_fresh
+
+            built = build_root / "linura-security-owner"
+            require_root_file(built)
+            digest, _ = candidate.artifacts._bind_file(built, max_size=64 * 1024 * 1024)
+            publish_fresh(
+                OWNER_BUILD_SHA,
+                65,
+                None,
+                lambda output: output.write((digest + "\n").encode("ascii")),
+            )
         # Read-only AT-SPI qualification client. It is not part of the product
         # image asset graph and receives no credentials or authority handles.
         probe_build = build_root / "native-probes"

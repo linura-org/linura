@@ -190,10 +190,13 @@ class NativeRuntime::Impl final
     }
     void publishAssistiveMetadata()
     {
-        if (assistive && presentation && backend)
+        if (assistive && presentation && backend) {
+            const bool protectedFocus =
+                display && display->fenced() && backend->protectedInputFocused();
             assistive->publish(presentation->assistiveProjection(
-                backend->secureCoverage() || backend->lockConfirmationVisible() ||
-                (display && display->fenced() && backend->protectedInputFocused())));
+                backend->secureCoverage() || backend->lockConfirmationVisible() || protectedFocus,
+                protectedFocus && display->reviewAcceptsInput()));
+        }
     }
     void maintainReplacementProtection()
     {
@@ -822,6 +825,8 @@ bool NativeRuntime::armDisplayApproval(const QDBusMessage &received,
             impl_->publishAssistiveMetadata();
         },
         Qt::QueuedConnection);
+    connect(display.get(), &NativeDisplayFlow::reviewInputAvailabilityChanged, this,
+            [this] { impl_->publishAssistiveMetadata(); });
     impl_->display = std::move(display);
     return true;
 }

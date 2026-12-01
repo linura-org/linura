@@ -84,6 +84,8 @@ inline constexpr char UpstreamVersion[] = "0.56.2";
 void initialize(wl_display &, wl_event_loop &);
 void shutdown();
 [[nodiscard]] bool startupBlocked();
+// The compositor's initial opaque scanout, before it receives any Root grant.
+[[nodiscard]] bool startupInitializationPending();
 // Private presentation eligibility only, never original restoration authority.
 [[nodiscard]] bool startupRecoveryAvailable();
 [[nodiscard]] bool keptAdoptionReviewProtectionCurrent(const KeptAdoptionReviewProtection &);

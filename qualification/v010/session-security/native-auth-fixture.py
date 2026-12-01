@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 from pathlib import Path
+import pwd
 import re
 import stat
 import subprocess
@@ -18,6 +20,52 @@ import sys
 
 ROOT = Path("/opt/linura-source/qualification/v010/session-security")
 ENVIRONMENT = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+DISPLAY_FAILURES = (
+    "owner-window",
+    "owner-wire-status",
+    "owner-wire-poll-expired",
+    "owner-wire-denied",
+    "owner-wire-invalid-status",
+    "owner-wire-roundtrip",
+    "owner-wire-incomplete",
+    "owner-ready-regressed",
+    "owner-focus-epoch",
+    "owner-armed-focus",
+    "owner-review-arm",
+    "owner-review-armed",
+    "owner-authentication-arm",
+    "compositor-frame-submit",
+    "compositor-frame-present",
+    "compositor-status-refresh",
+    "compositor-cursor-fence",
+    "compositor-cursor-commit",
+    "compositor-cursor-applied",
+    "compositor-startup-reject",
+    "compositor-startup-opaque",
+    "compositor-scene-admitted",
+    "compositor-surface-attached",
+    "compositor-surface-acked",
+    "compositor-review-ready",
+    "compositor-begin-protection",
+    "compositor-begin-input",
+    "compositor-begin-held-input",
+    "compositor-begin-inventory",
+    "compositor-begin-scope",
+    "compositor-begin-replay",
+    "compositor-begin-retirement",
+    "compositor-state-inventory",
+    "compositor-state-cancelled",
+    "compositor-state-inventory-change",
+    "compositor-state-clock-regressed",
+    "compositor-state-deadline",
+    "compositor-content-commit",
+    "compositor-content-bound",
+    "compositor-frame-queue",
+    "compositor-wire-begin",
+    "compositor-wire-attach",
+    "compositor-wire-ack",
+    "compositor-wire-status",
+)
 
 
 def require_guest() -> None:
@@ -127,12 +175,58 @@ def operate(action: str, response: bytes | None = None) -> None:
         require_locked_fixture_account()
 
 
+def display_diagnostics() -> None:
+    uid = pwd.getpwnam("linura").pw_uid
+    if not 0 < uid < 2**31:
+        raise RuntimeError("native display diagnostics owner is unsupported")
+    prefix = "linura-s21-display: "
+    result = subprocess.run(
+        [
+            "/usr/bin/journalctl",
+            "--boot=0",
+            "--no-pager",
+            "--quiet",
+            "--output=cat",
+            "--lines=16",
+            "--grep=^" + prefix + "(" + "|".join(DISPLAY_FAILURES) + ")$",
+            f"_SYSTEMD_UNIT=linura-security-owner@{uid}.service",
+            "+",
+            "_SYSTEMD_UNIT=linura-s17-session.service",
+            "+",
+            # PAM may move the compositor process into a session scope.
+            "_EXE=/usr/bin/Hyprland",
+            f"_UID={uid}",
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=ENVIRONMENT,
+        timeout=3,
+        check=False,
+    )
+    if result.returncode == 1 and not result.stdout:
+        print("[]")
+        return
+    result.check_returncode()
+    labels = [
+        row.removeprefix(prefix) for row in result.stdout.decode("ascii").splitlines()
+    ]
+    if len(labels) > 16 or any(label not in DISPLAY_FAILURES for label in labels):
+        raise RuntimeError("native display diagnostics are malformed")
+    print(json.dumps(labels))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("set-response", "clear-response"))
+    parser.add_argument(
+        "action", choices=("set-response", "clear-response", "display-diagnostics")
+    )
     args = parser.parse_args()
     # Guard BEFORE accepting even bounded secret input in an unexpected context.
     require_guest()
+    if args.action == "display-diagnostics":
+        display_diagnostics()
+        return
     operate(
         args.action,
         sys.stdin.buffer.read(26) if args.action == "set-response" else None,

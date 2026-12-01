@@ -74,6 +74,8 @@ on:
       - "qualification/v010/session-security/qualify-s21-layout.py"
       - "qualification/v010/session-security/stage-s21-layout.py"
       - "qualification/v010/session-security/verify-s21-layout-observations.py"
+      - "qualification/v010/session-security/replace-s21-protection.py"
+      - "qualification/v010/session-security/observe-s21-archive.py"
       - "tests/tooling/test_s21_display_console.py"
       - "tests/tooling/test_s21_drm_connectors.py"
       - "tools/workstation_acceptance.py"
