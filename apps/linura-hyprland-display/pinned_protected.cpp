@@ -40,6 +40,7 @@
 #include <libinput.h>
 #include <libudev.h>
 #include <cstring>
+#include <cstdio>
 #include <string_view>
 #include <algorithm>
 #include <cmath>
@@ -75,6 +76,7 @@ std::uint64_t nextEpoch = 1;
 ProtectedScopeHistory scopes;
 wl_event_source *drainTimer = nullptr;
 std::map<std::pair<IPointer *, std::uint32_t>, WP<IPointer>> heldButtons;
+constexpr std::uint32_t CursorShape = Aquamarine::COutputState::AQ_OUTPUT_STATE_CURSOR_SHAPE;
 
 bool protectionAllowsScene(const ProtectedInteraction::Scope &scope, bool originalRestoration)
 {
@@ -222,6 +224,7 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
         SP<ISurfaceRole> role;
         ProtectedScene::Configure configure;
         std::uint32_t serial = 0;
+        std::uint32_t initialDrmFormat = DRM_FORMAT_INVALID;
         bool acknowledged = false, contentCommitted = false, selectedFrame = false;
         bool selectedOrdinaryFrame = false;
         ProtectedFrame frame;
@@ -290,6 +293,7 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
     std::uint64_t mutationEpoch = 0, mutationDeadlineBootMs = 0;
     ClockSample mutationClock;
     bool escapeDown = false;
+    bool failureReported = false;
     std::uint64_t exitBootMs = 0, exitEpoch = 0;
     wl_event_source *timer = nullptr;
     NativeData(ProtectedInteraction value) : interaction(std::move(value))
@@ -303,6 +307,13 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
         }
         for (const auto &pointer : g_pInputManager->m_pointers)
             pointers.emplace_back(pointer);
+    }
+    void reportFailure(const char *stage)
+    {
+        if (!failureReported) {
+            std::fprintf(stderr, "linura-s21-display: %s\n", stage);
+            failureReported = true;
+        }
     }
     bool devicesCurrent() const
     {
@@ -451,8 +462,28 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
             }
             return true;
         }
-        if (!devices || !facts || !clock || !interaction.refresh(*facts, *clock)) {
+        if (!devices || !facts || !clock) {
+            reportFailure("compositor-state-inventory");
             interaction.cancel();
+            return false;
+        }
+        using Failure = ProtectedInteraction::RefreshFailure;
+        Failure failure = Failure::Cancelled;
+        if (!interaction.refresh(*facts, *clock, &failure)) {
+            switch (failure) {
+            case Failure::Cancelled:
+                reportFailure("compositor-state-cancelled");
+                break;
+            case Failure::InventoryChanged:
+                reportFailure("compositor-state-inventory-change");
+                break;
+            case Failure::ClockRegressed:
+                reportFailure("compositor-state-clock-regressed");
+                break;
+            case Failure::DeadlineReached:
+                reportFailure("compositor-state-deadline");
+                break;
+            }
             return false;
         }
         return true;
@@ -613,20 +644,18 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
         }
         return nullptr;
     }
-    SP<CWLSurfaceResource> focused()
+    SP<CWLSurfaceResource> preferredKeyboardSurface()
     {
         if (!refresh())
             return nullptr;
         for (auto &[key, surface] : surfaces) {
             const auto resource = surface.resource.lock();
             const auto monitor = surface.monitor.lock();
-            if (resource && monitor && monitor->m_dpmsStatus && !monitor->isMirror() &&
-                surface.acknowledged) {
-                interaction.focus(key);
+            (void)key;
+            if (resource && monitor && monitor->m_enabled && monitor->m_dpmsStatus &&
+                !monitor->isMirror() && surface.acknowledged)
                 return resource;
-            }
         }
-        interaction.focus(std::nullopt);
         return nullptr;
     }
     bool interactiveContent() const noexcept
@@ -640,7 +669,7 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
             return false;
         if (!refresh())
             return false;
-        const auto resource = focused();
+        const auto resource = preferredKeyboardSurface();
         if (!resource || !g_pSeatManager || g_pSeatManager->m_state.keyboardFocus != resource) {
             interaction.focus(std::nullopt);
             return false;
@@ -1680,6 +1709,7 @@ class PinnedScene final : public ProtectedScene
         auto &surface = at->second;
         surface.output = key;
         surface.monitor = monitor->m_self;
+        surface.initialDrmFormat = monitor->m_output->state->state().drmFormat;
         surface.resource = resource;
         surface.role = makeShared<PrivateRole>();
         resource->m_role = surface.role;
@@ -1702,6 +1732,7 @@ class PinnedScene final : public ProtectedScene
             if (!resource || !monitor || !surface.acknowledged || !resource->m_current.buffer ||
                 !resource->m_current.texture || resource->m_current.size != monitor->m_size ||
                 !resource->m_subsurfaces.empty()) {
+                live->reportFailure("compositor-content-commit");
                 live->cancelInput();
                 return;
             }
@@ -1727,6 +1758,7 @@ class PinnedScene final : public ProtectedScene
                 if (!surface.frame.submitted(
                         event.id, event.status == Aquamarine::IOutput::AQ_OUTPUT_COMMIT_SUBMITTED &&
                                       event.error == 0)) {
+                    live->reportFailure("compositor-frame-submit");
                     live->cancelInput();
                     live->damage();
                     return;
@@ -1743,6 +1775,7 @@ class PinnedScene final : public ProtectedScene
                     event.presented &&
                         (event.flags & Aquamarine::IOutput::AQ_OUTPUT_PRESENT_HW_COMPLETION));
                 if (presentation == ProtectedFrame::Presentation::Failed) {
+                    live->reportFailure("compositor-frame-present");
                     live->cancelInput();
                     live->damage();
                     return;
@@ -1751,10 +1784,14 @@ class PinnedScene final : public ProtectedScene
                     return;
                 if (!live->interactiveContent())
                     return;
+                const auto before = live->interaction.phase();
                 live->interaction.presented(key, event.commitID, true);
-                const auto focus = live->focused();
+                const auto focus = live->preferredKeyboardSurface();
                 if (focus && g_pSeatManager)
                     g_pSeatManager->setKeyboardFocus(focus);
+                if (before == ProtectedInteraction::Phase::Arming &&
+                    live->interaction.phase() == ProtectedInteraction::Phase::Ready)
+                    std::fputs("linura-s21-display: compositor-review-ready\n", stderr);
             });
         if (monitor->m_enabled) {
             resource->enter(monitor->m_self.lock());
@@ -1807,8 +1844,10 @@ class PinnedScene final : public ProtectedScene
     }
     std::optional<ProtectedSceneStatus> status() override
     {
-        if (!data->refresh())
+        if (!data->refresh()) {
+            data->reportFailure("compositor-status-refresh");
             return std::nullopt;
+        }
         if (data->terminalActive && (data->ownerLost || data->mutationFault))
             return std::nullopt;
         const auto facts = nativeBackend()->snapshot();
@@ -1873,37 +1912,44 @@ void initializeProtectedDisplay(wl_display &display)
     endpoint = std::make_unique<ProtectedWireEndpoint>(
         display, attestDisplayOwner,
         [](const ProtectedInteraction::Scope &scope) -> std::unique_ptr<ProtectedScene> {
-            if (!protectionAllowsScene(scope, false) || !supportedPresentation() ||
-                !active.expired() || draining() || !nativeBackend() || !g_pInputManager ||
-                !g_pSeatManager || !Pointer::mgr() || keysHeld() ||
-                !g_pInputManager->getKeysFromAllKBs().empty() ||
-                g_pInputManager->hasHeldButtons() || g_pInputManager->m_keyboards.empty() ||
-                g_pInputManager->m_keyboards.size() > 16 ||
-                g_pInputManager->m_pointers.size() > 16 ||
-                !std::ranges::any_of(g_pInputManager->m_keyboards,
-                                     [](const auto &keyboard) {
-                                         return nativeKeyboardDevice(keyboard) &&
-                                                keyboard->m_xkbKeymap && keyboard->m_enabled &&
-                                                keyboard->m_allowed;
-                                     }) ||
-                nextEpoch >= std::numeric_limits<std::uint64_t>::max() - 1)
+            const auto refuse = [](const char *stage) -> std::unique_ptr<ProtectedScene> {
+                std::fprintf(stderr, "linura-s21-display: %s\n", stage);
                 return nullptr;
+            };
+            if (!protectionAllowsScene(scope, false) || !supportedPresentation() ||
+                !active.expired() || draining() || !nativeBackend())
+                return refuse("compositor-begin-protection");
+            if (!g_pInputManager || !g_pSeatManager || !Pointer::mgr() ||
+                g_pInputManager->m_keyboards.empty() || g_pInputManager->m_keyboards.size() > 16 ||
+                g_pInputManager->m_pointers.size() > 16 ||
+                !std::ranges::any_of(g_pInputManager->m_keyboards, [](const auto &keyboard) {
+                    return nativeKeyboardDevice(keyboard) && keyboard->m_xkbKeymap &&
+                           keyboard->m_enabled && keyboard->m_allowed;
+                }))
+                return refuse("compositor-begin-input");
+            if (keysHeld() || !g_pInputManager->getKeysFromAllKBs().empty() ||
+                g_pInputManager->hasHeldButtons())
+                return refuse("compositor-begin-held-input");
+            if (nextEpoch >= std::numeric_limits<std::uint64_t>::max() - 1)
+                return refuse("compositor-begin-scope");
             if (scope.purpose == ProtectedInteraction::Purpose::Apply && mutationFence &&
                 (!mutationFence->currentMode || !mutationFence->retiredCurrent ||
                  !mutationFence->retiredCurrent->live() || !mutationFence->refreshCurrent()))
-                return nullptr;
+                return refuse("compositor-begin-protection");
             const auto facts = nativeBackend()->snapshot();
             const auto clock = compositorClock();
             if (!facts || !clock)
-                return nullptr;
+                return refuse("compositor-begin-inventory");
             auto interaction = ProtectedInteraction::start(scope, *facts, *clock, nextEpoch++);
-            if (!interaction || !scopes.reserve(scope, *clock))
-                return nullptr;
+            if (!interaction)
+                return refuse("compositor-begin-scope");
+            if (!scopes.reserve(scope, *clock))
+                return refuse("compositor-begin-replay");
             auto data = std::make_shared<NativeData>(std::move(*interaction));
             for (auto &keyboard : data->keyboards) {
                 const auto device = keyboard.device.lock();
                 if (!device)
-                    return nullptr;
+                    return refuse("compositor-begin-input");
                 keyboard.changed = device->m_keyboardEvents.keymap.listen(
                     [weak = std::weak_ptr<NativeData>(data)](const IKeyboard::SKeymapEvent &) {
                         if (const auto live = weak.lock())
@@ -1912,11 +1958,12 @@ void initializeProtectedDisplay(wl_display &display)
             }
             auto scene = std::make_unique<PinnedScene>(data);
             if (!inputRetirement.begin(heldInput()))
-                return nullptr;
+                return refuse("compositor-begin-retirement");
             activeNative = data.get();
             active = data;
             Pointer::mgr()->refreshProtectedCursorFence();
             if (!Pointer::mgr()->protectedCursorFenceReady()) {
+                data->reportFailure("compositor-cursor-fence");
                 data->close();
                 return nullptr;
             }
@@ -2020,6 +2067,10 @@ bool renderProtectedDisplay(Monitor::CMonitor *monitor, const Time::steady_tp &n
         return false;
     }
     if (!data->refresh() || !surface || (data->terminalActive && !data->interactiveContent()))
+        return true;
+    // Aquamarine stages cursor removal for a synchronous commit. Paint only
+    // black until that transaction has consumed the pending cursor property.
+    if (!monitor->m_output || (monitor->m_output->state->state().committed & CursorShape))
         return true;
     const auto resource = surface->resource.lock();
     if (!surface->acknowledged || !surface->contentCommitted || !resource || !resource->m_mapped ||
@@ -2139,6 +2190,69 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor)
     const auto buffer = monitor->m_output->state->state().buffer;
     if (!buffer)
         return false;
+    const auto &pending = monitor->m_output->state->state();
+    const auto committed = pending.committed;
+    if (committed & CursorShape) {
+        constexpr std::uint32_t cursorClear =
+            CursorShape | Aquamarine::COutputState::AQ_OUTPUT_STATE_CURSOR_POS |
+            Aquamarine::COutputState::AQ_OUTPUT_STATE_BUFFER |
+            Aquamarine::COutputState::AQ_OUTPUT_STATE_DAMAGE |
+            Aquamarine::COutputState::AQ_OUTPUT_STATE_EXPLICIT_IN_FENCE;
+        // The pinned backend refuses cursor-shape changes in commitAsync. A
+        // separate opaque transaction can consume only the staged hide and
+        // renderer-owned pixels. It provides no Ready frame or write proof.
+        if (data->mutation || (committed & ~cursorClear) != 0 ||
+            surface->renderedBuffer != buffer || !surface->frame.preparedOpaque(buffer.get()) ||
+            !data->interaction.safetyFrame(surface->output) || !data->refresh() ||
+            !ownedCommitAllowed() || !monitor->m_output->commit() ||
+            (monitor->m_output->state->state().committed & CursorShape)) {
+            data->reportFailure("compositor-cursor-commit");
+            data->cancelInput();
+            return false;
+        }
+        surface->frame.invalidate();
+        surface->renderedBuffer.reset();
+        data->damage();
+        // The current requested frame was used for the opaque cursor clear.
+        // Hyprland coalesces already-dirty damage, so request the next native
+        // frame explicitly for the still-pending protected content.
+        monitor->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_NEEDS_FRAME);
+        std::fputs("linura-s21-display: compositor-cursor-applied\n", stderr);
+        return true;
+    }
+    using OutputState = Aquamarine::COutputState;
+    if (committed & OutputState::AQ_OUTPUT_STATE_MODE) {
+        // Queued framebuffer commits cannot change a mode in the pinned
+        // backend. The already-prepared native write alone can issue a
+        // synchronous modeset, with an opaque buffer and no frame receipt.
+        constexpr std::uint32_t modeWrite =
+            OutputState::AQ_OUTPUT_STATE_MODE | OutputState::AQ_OUTPUT_STATE_ENABLED |
+            OutputState::AQ_OUTPUT_STATE_FORMAT | OutputState::AQ_OUTPUT_STATE_BUFFER |
+            OutputState::AQ_OUTPUT_STATE_DAMAGE | OutputState::AQ_OUTPUT_STATE_EXPLICIT_IN_FENCE;
+        const auto &targets =
+            data->lastWrite == MutationProtection::Write::Apply ? data->desired : data->baseline;
+        const auto target = std::ranges::find(targets, surface->output, &Target::output);
+        const auto mode = pending.mode.lock();
+        if (!data->mutation || !data->writing || !ownedModesetInProgress() ||
+            (committed & ~modeWrite) != 0 || target == targets.end() || !target->enabled || !mode ||
+            pending.customMode || target->mode.refreshMilliHz <= 0 ||
+            mode->pixelSize.x != target->mode.width || mode->pixelSize.y != target->mode.height ||
+            mode->refreshRate != static_cast<std::uint32_t>(target->mode.refreshMilliHz) ||
+            std::ranges::find(monitor->m_output->modes, mode) == monitor->m_output->modes.end() ||
+            pending.drmFormat == DRM_FORMAT_INVALID ||
+            pending.drmFormat != surface->initialDrmFormat ||
+            !renderOpaqueBuffer(monitor, buffer) || !data->refresh() || !ownedCommitAllowed())
+            return false;
+        if (data->lastWrite == MutationProtection::Write::Apply &&
+            (data->mutationFault || data->ownerLost ||
+             data->mutationClock.unixMs >= data->bound.deadlineUnixMs ||
+             data->mutationClock.bootMs >= data->mutationDeadlineBootMs))
+            return false;
+        surface->frame.invalidate();
+        surface->renderedBuffer.reset();
+        // endWrite schedules the subsequent per-output hardware evidence.
+        return monitor->m_output->commit();
+    }
     if (data->nativeHandoffActive && !data->currentMode && surface->frame.queuedCommit() != 0)
         return false; // Freeze the immutable first buffer until durable completion.
     if (surface->renderedBuffer != buffer || !surface->frame.prepared(buffer.get())) {
@@ -2168,6 +2282,7 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor)
         (data->interactiveContent() &&
          surface->frame.queuedKind() == ProtectedFrame::Kind::Content &&
          !data->interaction.commit(surface->output, surface->serial, submission.id))) {
+        data->reportFailure("compositor-frame-queue");
         data->cancelInput();
         return false;
     }
@@ -2761,23 +2876,16 @@ bool focusAllowed(const SP<CWLSurfaceResource> &resource, bool keyboard)
     if (startupBlocksProtectedScene())
         return !resource;
     const auto data = active.lock();
-    if (!resource) {
-        if (data && keyboard)
-            data->interaction.focus(std::nullopt);
-        return true;
-    }
+    if (!resource)
+        return !data || data->interaction.routeFocus(keyboard, false, std::nullopt);
     if (!data)
         return !draining();
     for (const auto &[key, surface] : data->surfaces) {
         (void)key;
-        if (surface.resource.lock() == resource) {
-            if (keyboard)
-                data->interaction.focus(key);
-            return true;
-        }
+        if (surface.resource.lock() == resource)
+            return data->interaction.routeFocus(keyboard, true, key);
     }
-    data->interaction.focus(std::nullopt);
-    return false;
+    return data->interaction.routeFocus(keyboard, true, std::nullopt);
 }
 bool protectedKeyboardFocusAllowed(const SP<CWLSurfaceResource> &surface)
 {
@@ -2884,8 +2992,7 @@ bool protectedPointerRefocus(std::uint32_t time)
     const auto data = active.lock();
     if (!data)
         return draining();
-    const auto focus = data->focused();
-    if (!focus || !data->inputReady()) {
+    if (!data->inputReady()) {
         g_pSeatManager->setPointerFocus(nullptr, {});
         return true;
     }

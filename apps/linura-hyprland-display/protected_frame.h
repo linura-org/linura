@@ -27,6 +27,10 @@ class ProtectedFrame final
     {
         return !failed_ && buffer && pending_ == buffer;
     }
+    [[nodiscard]] bool preparedOpaque(const void *buffer) const noexcept
+    {
+        return prepared(buffer) && pendingKind_ == Kind::Safety;
+    }
     [[nodiscard]] bool queued(const void *buffer, std::uint64_t id) noexcept
     {
         if (!prepared(buffer) || id == 0 || id <= highWater_) {

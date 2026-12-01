@@ -35,7 +35,8 @@ class NativePresentation final : public QObject
     [[nodiscard]] bool initialize();
     [[nodiscard]] bool ready() const noexcept;
     [[nodiscard]] SecretEntry &protectedEntry();
-    [[nodiscard]] NativeAssistiveProjection assistiveProjection(bool nativelyVisible) const;
+    [[nodiscard]] NativeAssistiveProjection
+    assistiveProjection(bool nativelyVisible, bool reviewInputArmed = false) const;
     void present(State state);
     void presentAuthentication(ApprovalPurpose purpose);
     [[nodiscard]] bool presentDisplayReview(const NativeApprovalScope &,

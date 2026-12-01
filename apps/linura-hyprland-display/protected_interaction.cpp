@@ -188,6 +188,18 @@ void ProtectedInteraction::presented(OutputKey output, std::uint64_t nativeCommi
         frame->second.presented = true;
     updateReady();
 }
+bool ProtectedInteraction::routeFocus(bool keyboard, bool hasSurface,
+                                      std::optional<OutputKey> protectedOutput)
+{
+    if (hasSurface != protectedOutput.has_value() ||
+        (protectedOutput && !frames_.contains(*protectedOutput)))
+        return false;
+    // Pointer focus and rejected targets never change the actual keyboard
+    // focus. Only a permitted keyboard transition changes its proof epoch.
+    if (keyboard)
+        focus(protectedOutput);
+    return true;
+}
 void ProtectedInteraction::focus(std::optional<OutputKey> output)
 {
     if (phase_ == Phase::Cancelled || output == focused_)
@@ -209,14 +221,23 @@ void ProtectedInteraction::inputReplaced()
 {
     cancel();
 }
-bool ProtectedInteraction::refresh(const Snapshot &sample, ClockSample clock)
+bool ProtectedInteraction::refresh(const Snapshot &sample, ClockSample clock,
+                                   RefreshFailure *failure)
 {
-    if (phase_ == Phase::Cancelled || sample != inventory_ || clock.unixMs < armed_.unixMs ||
-        clock.bootMs < armed_.bootMs || clock.unixMs >= scope_.deadlineUnixMs ||
-        clock.bootMs >= deadlineBootMs_) {
+    const auto refuse = [this, failure](RefreshFailure reason) {
+        if (failure)
+            *failure = reason;
         cancel();
         return false;
-    }
+    };
+    if (phase_ == Phase::Cancelled)
+        return refuse(RefreshFailure::Cancelled);
+    if (sample != inventory_)
+        return refuse(RefreshFailure::InventoryChanged);
+    if (clock.unixMs < armed_.unixMs || clock.bootMs < armed_.bootMs)
+        return refuse(RefreshFailure::ClockRegressed);
+    if (clock.unixMs >= scope_.deadlineUnixMs || clock.bootMs >= deadlineBootMs_)
+        return refuse(RefreshFailure::DeadlineReached);
     // Track every probe, so a rollback within the original window is rejected.
     armed_ = clock;
     return true;
