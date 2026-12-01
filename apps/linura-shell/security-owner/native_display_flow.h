@@ -78,6 +78,7 @@ class NativeDisplayFlow final : public QObject
 
   Q_SIGNALS:
     void closed();
+    void reviewInputArmed();
 
   private:
     NativeDisplayFlow(NativeApprovalScope, NativeDisplayIntent, NativeDisplaySnapshot,
@@ -100,6 +101,7 @@ class NativeDisplayFlow final : public QObject
     QTimer timer_;
     NativeDisplayClock last_{};
     quint64 deadlineBoot_ = 0, epoch_ = 0, proofGeneration_ = 0, inputGeneration_ = 0;
+    quint64 firstReadyEpoch_ = 0, firstReadyBootMs_ = 0;
     quint64 consumedTerminalGeneration_ = 0;
     std::size_t page_ = 0, pageCount_ = 0;
     bool failed_ = false, reviewArmed_ = false, authenticateSelected_ = false;

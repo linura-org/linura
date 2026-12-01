@@ -23,12 +23,12 @@ pub use display::{
     IndependentKeptPredecessorRetirementVerifier, KeptAdoptionCheckpointInventory,
     KeptAdoptionCompletionPort, KeptAdoptionEvidence, KeptDisplayAdoptionAuthorizer,
     KeptDisplayAdoptionHandoff, KeptDisplayAdoptionPort, KeptDisplayAdoptionRequest,
-    KeptDisplayAdoptionReview, KeptPredecessorComparison, KeptPredecessorRetirementApproval,
-    KeptPredecessorRetirementAuthorizer, KeptPredecessorRetirementEvidence,
-    KeptPredecessorRetirementHandoff, KeptPredecessorRetirementPort,
-    KeptPredecessorRetirementRequest, KeptPredecessorRetirementReview,
-    OrdinaryDisplayCommittedAdoption, OrdinaryDisplayCompletionPort,
-    OrdinaryDisplayCompletionReceipt, OrdinaryDisplayCurrentCommit,
+    KeptDisplayAdoptionReview, KeptPredecessorArchivalPort, KeptPredecessorComparison,
+    KeptPredecessorRetirementApproval, KeptPredecessorRetirementAuthorizer,
+    KeptPredecessorRetirementEvidence, KeptPredecessorRetirementHandoff,
+    KeptPredecessorRetirementPort, KeptPredecessorRetirementRequest,
+    KeptPredecessorRetirementReview, OrdinaryDisplayCommittedAdoption,
+    OrdinaryDisplayCompletionPort, OrdinaryDisplayCompletionReceipt, OrdinaryDisplayCurrentCommit,
     OrdinaryDisplayCurrentCommitPort, OrdinaryDisplayCurrentInspection,
     OrdinaryDisplayFinalRetirementPort, OrdinaryDisplayFinalRetirementVerification,
     OrdinaryDisplayHandoffInspection, OrdinaryDisplayHandoffVerification,
@@ -55,7 +55,7 @@ pub use display::{
     OriginalDisplayRestorationRequest, OriginalDisplayRestorationTerminalReceipt,
     OriginalDisplayRetirementPreparationPort, OriginalDisplayRootPowerInspection,
     OriginalDisplayRootPowerRetirementPort, RetainedOrdinaryDisplayKeptIntent,
-    TrustedDisplayDecision,
+    TrustedDisplayDecision, VerifiedKeptPredecessorArchival,
 };
 
 use linura_core::{

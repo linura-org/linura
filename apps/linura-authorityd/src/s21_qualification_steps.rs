@@ -120,6 +120,164 @@ impl ManagedRuntime {
         let Authority1SessionContext { principal, actor } = context;
         let mut result_id = request.as_str().to_owned();
         match step {
+            S21QualificationStep::BeginOriginalRestoration => {
+                let uid = own_uid(&principal)?;
+                let (display, lock) = self.session_channel.observe_current_display(uid, 1)?;
+                let replacement = linura_core::DisplayTopologyId::from_resource(&display.resource)
+                    .map_err(|error| error.to_string())?;
+                let reason = SemanticReason {
+                    summary:
+                        "Restore the original display after the qualification compositor exited"
+                            .into(),
+                    intent_ids: vec![
+                        IntentId::new(format!("intent:v010:s21-qualification:{operation}"))
+                            .map_err(|error| error.to_string())?,
+                    ],
+                    requirement_ids: vec![],
+                    capability_ids: vec![],
+                };
+                let receipt = control
+                    .begin_original_display_restoration(
+                        principal,
+                        actor,
+                        linura_control::OriginalDisplayRestorationRequest {
+                            operation_id: operation,
+                            original_request: request,
+                            replacement,
+                            lock,
+                            reason,
+                        },
+                        &approval,
+                        &mut self.session_executor,
+                    )
+                    .map_err(|error| error.to_string())?;
+                result_id = receipt.request_id.as_str().to_owned();
+            }
+            S21QualificationStep::RetireOriginalRestoration => {
+                control
+                    .retire_original_display_restoration(principal, actor, &request)
+                    .map_err(|error| error.to_string())?;
+            }
+            S21QualificationStep::BeginOriginalFinalization => {
+                let reason = SemanticReason {
+                    summary: "Finish the independently verified original display recovery".into(),
+                    intent_ids: vec![
+                        IntentId::new(format!("intent:v010:s21-qualification:{operation}"))
+                            .map_err(|error| error.to_string())?,
+                    ],
+                    requirement_ids: vec![],
+                    capability_ids: vec![],
+                };
+                let receipt = control
+                    .begin_original_display_finalization(
+                        principal,
+                        actor,
+                        linura_control::OriginalDisplayFinalizationRequest {
+                            operation_id: operation,
+                            restoration_request: request,
+                            reason,
+                        },
+                        &approval,
+                        &mut native,
+                    )
+                    .map_err(|error| error.to_string())?;
+                result_id = receipt.request_id.as_str().to_owned();
+            }
+            S21QualificationStep::PrepareOriginalRetirement => {
+                control
+                    .prepare_original_display_terminal_retirement(
+                        principal,
+                        actor,
+                        &request,
+                        &mut native,
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
+            S21QualificationStep::ReserveOriginalRelease => {
+                control
+                    .prepare_original_display_native_release(
+                        principal,
+                        actor,
+                        &request,
+                        &mut native,
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
+            S21QualificationStep::SpendOriginalRelease => {
+                control
+                    .spend_original_display_native_release(principal, actor, &request, &mut native)
+                    .map_err(|error| error.to_string())?;
+            }
+            S21QualificationStep::CompleteOriginalHandoff => {
+                control
+                    .dispatch_original_display_completion(principal, actor, &request, &mut native)
+                    .map_err(|error| error.to_string())?;
+            }
+            S21QualificationStep::RetireOriginalNativePower => {
+                control
+                    .dispatch_original_display_native_power_retirement(
+                        principal,
+                        actor,
+                        &request,
+                        &mut native,
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
+            S21QualificationStep::RetireOriginalRootPower => {
+                control
+                    .dispatch_original_display_root_power_retirement(
+                        principal,
+                        actor,
+                        &request,
+                        &mut native,
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
+            S21QualificationStep::CommitOriginalState => {
+                control
+                    .commit_original_display_current(principal, actor, &request)
+                    .map_err(|error| error.to_string())?;
+            }
+            S21QualificationStep::CommitOriginalCurrent => {
+                control
+                    .dispatch_original_display_current_commit(
+                        principal,
+                        actor,
+                        &request,
+                        &mut native,
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
+            S21QualificationStep::VerifyOriginalCurrent => {
+                control
+                    .verify_original_display_qualified_current(principal, &request)
+                    .map_err(|error| error.to_string())?;
+            }
+            S21QualificationStep::RetireOriginalFinal => {
+                control
+                    .dispatch_original_display_final_retirement(
+                        principal,
+                        actor,
+                        &request,
+                        &mut native,
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
+            S21QualificationStep::CompleteOriginalRelease => {
+                control
+                    .complete_original_display_released_current(principal, &request, &mut native)
+                    .map_err(|error| error.to_string())?;
+            }
+            S21QualificationStep::ArchiveKeptPredecessor => {
+                control
+                    .archive_kept_predecessor(
+                        &principal,
+                        &request,
+                        &mut self.session_verifier,
+                        &mut native,
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
             S21QualificationStep::BeginKeptPredecessorRetirement => {
                 let handoff = control
                     .begin_kept_predecessor_retirement(

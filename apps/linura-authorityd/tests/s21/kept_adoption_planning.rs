@@ -708,13 +708,18 @@ fn verify_adoption_dispatch(
             .is_err()
     );
     verified_native.root_inventory_drifts = false;
-    let retirement_fixture = fork_retained_fixture(database);
-    verify_retirement_dispatch(retirement_fixture.path(), machine, &handoff);
     let additional_reference = value(RetainedRequest::new(
         value(PrincipalId::new("unix:uid:1001")),
         material.request_id().clone(),
         material.canonical().to_vec(),
     ));
+    let retirement_fixture = fork_retained_fixture(database);
+    verify_retirement_dispatch(
+        retirement_fixture.path(),
+        machine,
+        &handoff,
+        &additional_reference,
+    );
     value(journal.retain(&additional_reference));
     assert!(
         reopened
@@ -738,6 +743,7 @@ fn verify_retirement_dispatch(
     database: &Path,
     machine: &Arc<Mutex<Machine>>,
     replacement: &linura_control::KeptDisplayAdoptionHandoff,
+    additional_reference: &RetainedRequest,
 ) {
     #[derive(Debug)]
     struct Approval(bool);
@@ -820,6 +826,10 @@ fn verify_retirement_dispatch(
     struct RetirementVerifier {
         native: SimulatedConfirmedNative,
         fault: u8,
+        append_reference: Option<(
+            linura_persistence_sqlite::SqliteApprovedRequestJournal,
+            RetainedRequest,
+        )>,
     }
     impl linura_control::IndependentKeptPredecessorRetirementVerifier for RetirementVerifier {
         fn observe_retired_kept_predecessor(
@@ -845,6 +855,9 @@ fn verify_retirement_dispatch(
                 (self.fault == 1).then_some(root.predecessor_dispatch);
             if self.fault == 2 {
                 protection.sampled_from_unix_ms -= 2_001;
+            }
+            if let Some((mut journal, reference)) = self.append_reference.take() {
+                value(journal.retain(&reference));
             }
             Ok(linura_control::KeptPredecessorRetirementEvidence {
                 protection,
@@ -945,6 +958,31 @@ fn verify_retirement_dispatch(
     }
     assert_eq!(port.0, [handoff.dispatch_digest]);
     let mut verifier = RetirementVerifier::default();
+    #[derive(Debug, Default)]
+    struct ArchivePort(Vec<[linura_provider_sdk::ComponentDigest; 3]>);
+    impl linura_control::KeptPredecessorArchivalPort for ArchivePort {
+        fn archive_kept_predecessor(
+            &mut self,
+            archive: linura_control::VerifiedKeptPredecessorArchival<'_>,
+        ) -> Result<linura_provider_sdk::ComponentDigest, String> {
+            assert_ne!(archive.deadline().0, 0);
+            assert_ne!(archive.deadline().1, 0);
+            self.0.push(archive.scope());
+            Ok(linura_provider_sdk::ComponentDigest::from_bytes([61; 32]))
+        }
+    }
+    let mut archive = ArchivePort::default();
+    assert!(
+        restarted
+            .archive_kept_predecessor(
+                &principal(),
+                &handoff.request_id,
+                &mut verifier,
+                &mut archive,
+            )
+            .is_err()
+    );
+    assert!(archive.0.is_empty());
     for fault in 1..=3 {
         verifier.fault = fault;
         assert!(
@@ -978,7 +1016,29 @@ fn verify_retirement_dispatch(
         value(store.snapshot(&handoff.transaction_id)).state,
         TransactionState::Committed
     );
+    assert_eq!(
+        value(restarted.archive_kept_predecessor(
+            &principal(),
+            &handoff.request_id,
+            &mut verifier,
+            &mut archive,
+        )),
+        linura_provider_sdk::ComponentDigest::from_bytes([61; 32]),
+    );
+    assert_eq!(archive.0.len(), 1);
+    assert_eq!(archive.0[0][1], handoff.dispatch_digest);
     verifier.fault = 1;
+    assert!(
+        restarted
+            .archive_kept_predecessor(
+                &principal(),
+                &handoff.request_id,
+                &mut verifier,
+                &mut archive,
+            )
+            .is_err()
+    );
+    assert_eq!(archive.0.len(), 1);
     assert!(
         restarted
             .reconcile_kept_predecessor_retirement(
@@ -988,6 +1048,32 @@ fn verify_retirement_dispatch(
                 &mut verifier,
             )
             .is_err()
+    );
+    verifier.fault = 0;
+    verifier.append_reference = Some((
+        value(
+            linura_persistence_sqlite::SqliteApprovedRequestJournal::open(
+                database.with_extension("requests.sqlite3"),
+                value(SqliteIntegrityKey::new(fixture_key(6))),
+            ),
+        ),
+        additional_reference.clone(),
+    ));
+    let conflicted = restarted.archive_kept_predecessor(
+        &principal(),
+        &handoff.request_id,
+        &mut verifier,
+        &mut archive,
+    );
+    assert!(
+        matches!(&conflicted, Err(ManagedLifecycleError::Authority(reason))
+            if reason == "another retained adoption references the kept predecessor"),
+        "archival with a new authenticated reference: {conflicted:?}"
+    );
+    assert_eq!(archive.0.len(), 1);
+    assert_eq!(
+        value(restarted.inspect_kept_predecessor_retirement(&principal(), &handoff.request_id)),
+        handoff,
     );
 }
 
