@@ -20,6 +20,23 @@ Architecture and security requirements are defined by [ADR 0042](../../../docs/a
 
 ## Recorded Level A native evidence
 
+The authentication runner now also requires a read-only S21 display admission
+predicate case. The guest explicitly builds the probe against the same
+`native_owner_admission.cpp` and `owner_identity.cpp` used by the pinned compositor,
+using the guest's native libsystemd. The disposable guest installs the probe
+without file capabilities and executes it as the ordinary session account in a
+separate process/session. It must admit the actual immutable root-supervised
+owner, reject its own same-UID process and unsupported root/PID identities, then
+match independently re-read owner PID, invocation and process-start evidence.
+Unknown/missing checks, substituted identities and completion/support promotion
+claims reject the report. The workflow retains source and probe-binary digests.
+
+This case is implemented but requires a fresh executed native run for evidence.
+It qualifies only the admission predicate on that source/image; actual private
+Wayland binding, authorized display effects, first-frame protection and recovery
+remain separate required S21-2 cases. Component fixtures and the SDK's missing-bus
+denial check do not establish the positive supervised-owner result.
+
 On 2026-10-24 UTC, the [v0.10 exact-source native run](https://github.com/linura-org/linura/actions/runs/40141305916) completed successfully against
 implementation commit `a99511d5bd22afa5dcf7878a3fb9e0feca74c87f`. The
 workflow executed real native session bootstrap, same-UID denial, PAM/Polkit
@@ -68,6 +85,26 @@ the observed post-logout watcher failure.
 
 `check-native-session.py` checks automatic first-login owner activation, native
 identity, installed capability and post-drop process state. It independently
+checks the compositor's kernel secure-exec vector, complete UID/GID restoration,
+empty capabilities and unchanged no-new-privileges behavior. The same-UID report
+uses schema 2 and requires both owner and compositor memory/environment/auxiliary
+vector/ptrace denial with guest Yama restrictions removed and restored afterward.
+A guest-only loader canary must first load into `/usr/bin/true`, then fail to
+load into the exact installed compositor using the same absolute `LD_PRELOAD`
+value. A missing/broken positive control or a failed compositor invocation is
+never accepted as secure-loader evidence. The canary is not a product asset.
+A separate ordinary unprivileged executable invokes real libEGL vendor discovery
+with a fixed JSON override and must load the same canary. The actual compositor
+fixture receives that override before exec. Bootstrap requires its exact installed
+fixture, current service MainPID/invocation, an available invocation journal and
+absence of the constructor marker, rechecking service identity afterward. This
+is an EGL environment-path check, not proof for every graphics/plugin loader.
+The bounded preinit environment allowlist and permanent legacy `env`/`envd`
+refusal prevent reintroducing those selectors after temporary group removal.
+The fixed product package helper establishes secure entry after candidate-byte
+verification; qualification does not invent another privilege configuration.
+These added cases remain unqualified until a new exact-head native execution.
+The checker independently
 revalidates the pinned Polkit 127 systemd service fragment, absence of drop-ins,
 current invocation/PID, exact running argv and local daemon UID after automatic
 owner startup and before accepting the bootstrap report. The production owner's
@@ -486,3 +523,36 @@ so a call timeout can be distinguished from an unsupported-interface denial and
 localized without publishing addresses, native prompt text or authentication
 responses. The original per-call, aggregate and fixture deadlines and all
 acceptance assertions remain unchanged.
+## Disposable S21 display authority
+
+Build the separate `linura-authorityd` artifact with
+`--features s21-display-qualification` and embed the clean checkout's full SHA
+using `LINURA_S21_QUALIFICATION_SOURCE_SHA`. Use the pinned release build
+envelope and keep the feature's build target separate from product binaries.
+In the dedicated S21 guest, stage that executable as
+`/opt/linura-s21-authority/linura-authorityd`. Stage the following record as
+`/opt/linura-s21-authority/binding.txt` with both values replaced by the
+runner's verified source and artifact digests. Both files and their ancestry
+must be root owned and immutable to other users.
+
+```text
+LNS21QA:1
+source_sha=<exact 40-character SHA>
+authority_sha256=<exact executable SHA-256>
+```
+
+Use `provision-native-session.py --s21-display` after staging the source,
+compositor candidate and standard S17 binaries. Provisioning replaces the
+stopped service's binary with the verified S21 artifact, checks the installed
+bytes, and publishes an eligibility marker bound to the guest's current boot.
+The actual supervised process must then expose the private closed D-Bus
+interface. This is deployment readiness. Level A display results still
+require the real mutation and recovery cases and their independent postconditions.
+
+The shell-runtime workflow accepts `s21_kernel_hotplug=true` on manual dispatch.
+A separate diagnostic job boots a snapshot-only KVM guest using the verified
+Arch substrate. Its cloud-init seed pins a fresh SSH host identity and installs
+the fixed read-only observer and its exact-source guard. Its unqualified
+`linura-s21-kernel-hotplug` artifact binds the guest boot, source SHA, prepared
+image digest and three independent DRM observations. Compositor mutation,
+ownership and lock coverage require the rest of the Level A matrix.

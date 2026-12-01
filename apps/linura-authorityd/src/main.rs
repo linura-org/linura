@@ -1,6 +1,12 @@
 #![forbid(unsafe_code)]
 
+mod display_adapter;
+mod display_approval;
+mod display_decision;
+mod display_safety;
 mod runtime;
+#[cfg(feature = "s21-display-qualification")]
+mod s21_qualification;
 mod session_adapter;
 mod session_approval;
 mod sleep_gate;

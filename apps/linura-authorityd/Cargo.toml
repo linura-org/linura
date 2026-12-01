@@ -8,6 +8,7 @@ repository.workspace = true
 
 [features]
 default = []
+s21-display-qualification = ["dep:rustix", "dep:sha2", "linura-dbus/s21-display-qualification"]
 v09-migration-qualification = [
     "dep:linura-intent",
     "dep:linura-library",
@@ -34,6 +35,8 @@ linura-protocol = { path = "../../crates/linura-protocol" }
 linura-provider-sdk = { path = "../../crates/linura-provider-sdk" }
 linura-transaction = { path = "../../crates/linura-transaction" }
 linura-verifier-systemd = { path = "../../verifiers/linura-verifier-systemd" }
+rustix = { version = "1.1", features = ["fs"], optional = true }
+sha2 = { version = "0.11", optional = true }
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 [[bin]]

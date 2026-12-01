@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import socket
 import stat
+import struct
 import time
 from typing import Any
 
@@ -57,7 +58,7 @@ def validate_socket(path: Path) -> None:
 
 
 class NativeInput:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, expected_pid: int | None = None):
         validate_socket(path)
         self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._socket.settimeout(2)
@@ -66,6 +67,13 @@ class NativeInput:
         self._events: deque[dict[str, Any]] = deque()
         try:
             self._socket.connect(str(path))
+            if expected_pid is not None:
+                peer = self._socket.getsockopt(
+                    socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
+                )
+                pid, uid, _ = struct.unpack("3i", peer)
+                if expected_pid <= 0 or pid != expected_pid or uid != os.getuid():
+                    raise RuntimeError("native input belongs to another QEMU process")
             greeting = self._read(time.monotonic() + 2)
             if set(greeting) != {"QMP"} or not isinstance(greeting["QMP"], dict):
                 raise RuntimeError("native input QMP greeting is malformed")

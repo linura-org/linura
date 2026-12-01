@@ -78,6 +78,16 @@ class QmpServer:
 
 
 class NativeInputTests(unittest.TestCase):
+    def test_pinned_qmp_peer_rejects_other_process_before_input(self):
+        with tempfile.TemporaryDirectory() as root:
+            server = QmpServer(Path(root))
+            try:
+                with self.assertRaisesRegex(RuntimeError, "initialization failed"):
+                    native_input.NativeInput(server.path, expected_pid=os.getpid() + 1)
+            finally:
+                server.close()
+            self.assertEqual(server.requests, [])
+
     def test_response_fits_a_bounded_guest_queue_and_does_not_submit_after_denial(self):
         # QMP success does not mean the guest consumed the scan codes. Model
         # the documented 16-byte PS/2 queue, with no drain between burst calls.

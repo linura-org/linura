@@ -18,7 +18,7 @@ use linura_dbus::{
 use linura_executor_systemd::{ManagedActiveState, ManagedUnitName};
 use linura_linux_observation::{LogindSessionObserver, SystemdObserver};
 use linura_linux_session::{
-    NativeLockObserver, NativePowerPermissionObserver, NativeSessionChannel,
+    NativeDisplayObserver, NativeLockObserver, NativePowerPermissionObserver, NativeSessionChannel,
     NativeSleepEntryObserver,
 };
 use linura_observation_control::ObservationCoordinator;
@@ -63,6 +63,33 @@ pub(crate) struct ManagedRuntime {
 }
 
 impl ManagedRuntime {
+    #[cfg(feature = "s21-display-qualification")]
+    fn qualified_display_decision(
+        &mut self,
+        context: Authority1SessionContext,
+        request_id: RequestId,
+        action: linura_control::DisplayContinuationAction,
+    ) -> Result<linura_protocol::DisplayLayoutReceipt, String> {
+        crate::s21_qualification::require_guest()?;
+        let approval = NativeSessionApprovalAuthorizer {
+            channel: self.session_channel.clone(),
+            principal: PrincipalId::new(context.principal.as_str()).map_err(|e| e.to_string())?,
+        };
+        self.control
+            .lock()
+            .map_err(|_| "managed Control state is poisoned")?
+            .decide_display_layout(
+                context.principal,
+                context.actor,
+                &request_id,
+                action,
+                &approval,
+                &mut self.session_executor,
+                &mut self.session_verifier,
+            )
+            .map_err(|e| e.to_string())
+    }
+
     pub(crate) fn open(
         state_dir: &Path,
         channel: NativeSessionChannel,
@@ -105,6 +132,15 @@ impl ManagedRuntime {
             .register_observer(Box::new(NativeLockObserver::new(channel.clone())?))
             .map_err(|error| error.to_string())?;
         coordinator
+            .register_observer(Box::new(NativeDisplayObserver::new(channel.clone())?))
+            .map_err(|error| error.to_string())?;
+        #[cfg(feature = "s21-display-qualification")]
+        coordinator
+            .register_observer(Box::new(
+                linura_linux_session::NativeOriginalDisplayObserver::new(channel.clone())?,
+            ))
+            .map_err(|error| error.to_string())?;
+        coordinator
             .register_observer(Box::new(NativePowerPermissionObserver::new(
                 channel.clone(),
             )?))
@@ -135,6 +171,7 @@ impl ManagedRuntime {
                 verifier: FreshSystemdVerifier::connect()?,
                 session_executor: SessionExecutorClient {
                     channel: channel.clone(),
+                    display_sequence: 0,
                 },
                 session_verifier: FreshSessionVerifier {
                     channel: channel.clone(),
@@ -149,7 +186,120 @@ impl ManagedRuntime {
     }
 }
 
+#[cfg(feature = "s21-display-qualification")]
+#[path = "s21_qualification_steps.rs"]
+mod s21_steps;
+
 impl Authority1Handler for ManagedRuntime {
+    #[cfg(feature = "s21-display-qualification")]
+    fn s21_qualification_ready(&self) -> bool {
+        crate::s21_qualification::require_guest().is_ok()
+    }
+    #[cfg(feature = "s21-display-qualification")]
+    fn s21_qualification_begin_kept_adoption(
+        &mut self,
+        context: Authority1SessionContext,
+        request: RequestId,
+        operation: String,
+        mapping: Vec<(u64, u64, u64, u64)>,
+    ) -> Result<String, String> {
+        self.qualified_begin_kept_adoption(context, request, operation, mapping)
+    }
+    #[cfg(feature = "s21-display-qualification")]
+    fn s21_qualification_step(
+        &mut self,
+        context: Authority1SessionContext,
+        step: linura_dbus::S21QualificationStep,
+        request: RequestId,
+        operation: String,
+    ) -> Result<String, String> {
+        self.qualified_ordinary_display_step(context, step, request, operation)
+    }
+
+    // Only the separately compiled, exact-source disposable-guest authority
+    // has these overrides. Default product composition retains Unsupported.
+    // Eligibility is not authorization: every request still enters unchanged
+    // canonical Control, protected native approval and prepared execution.
+    #[cfg(feature = "s21-display-qualification")]
+    fn begin_display_layout(
+        &mut self,
+        context: Authority1SessionContext,
+        request: linura_protocol::DisplayLayoutRequest,
+    ) -> Result<linura_protocol::DisplayLayoutReceipt, String> {
+        crate::s21_qualification::require_guest()?;
+        let material = linura_core::DisplayLayoutMaterial::decode(request.material())
+            .map_err(|e| e.to_string())?;
+        if own_uid(&context.principal)? != material.lock().epoch().uid() {
+            return Err("display intent belongs to another principal".into());
+        }
+        let mut structured = PlanDesiredStateRequest {
+            request_id: RequestId::new("request:v010:display-layout:pending")
+                .map_err(|e| e.to_string())?,
+            provider: ProviderId::new(linura_observation::DISPLAY_PROVIDER)
+                .map_err(|e| e.to_string())?,
+            resource: material
+                .topology()
+                .resource_id()
+                .map_err(|e| e.to_string())?,
+            observation_capability: CapabilityId::new(
+                linura_observation::DISPLAY_OUTPUTS_CAPABILITY,
+            )
+            .map_err(|e| e.to_string())?,
+            desired_state: BTreeMap::from([("layout".into(), request.material().into())]),
+            reason: SemanticReason {
+                summary: request.reason().into(),
+                intent_ids: vec![
+                    IntentId::new("intent:v010:s21:display-layout").map_err(|e| e.to_string())?,
+                ],
+                requirement_ids: vec![],
+                capability_ids: vec![],
+            },
+        };
+        structured.request_id =
+            managed_request_id(request.operation_id(), &structured).map_err(|e| e.to_string())?;
+        let approval = NativeSessionApprovalAuthorizer {
+            channel: self.session_channel.clone(),
+            principal: PrincipalId::new(context.principal.as_str()).map_err(|e| e.to_string())?,
+        };
+        self.control
+            .lock()
+            .map_err(|_| "managed Control state is poisoned")?
+            .begin_display_layout(
+                context.principal,
+                context.actor,
+                structured,
+                &approval,
+                &mut self.session_executor,
+                &mut self.session_verifier,
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    #[cfg(feature = "s21-display-qualification")]
+    fn confirm_display_layout(
+        &mut self,
+        context: Authority1SessionContext,
+        request_id: RequestId,
+    ) -> Result<linura_protocol::DisplayLayoutReceipt, String> {
+        self.qualified_display_decision(
+            context,
+            request_id,
+            linura_control::DisplayContinuationAction::Confirm,
+        )
+    }
+
+    #[cfg(feature = "s21-display-qualification")]
+    fn revert_display_layout(
+        &mut self,
+        context: Authority1SessionContext,
+        request_id: RequestId,
+    ) -> Result<linura_protocol::DisplayLayoutReceipt, String> {
+        self.qualified_display_decision(
+            context,
+            request_id,
+            linura_control::DisplayContinuationAction::Revert,
+        )
+    }
     fn own_native_sleep_gate_status(
         &mut self,
         context: Authority1SessionContext,
@@ -421,6 +571,51 @@ impl Authority1Handler for ManagedRuntime {
         let uid = own_uid(&context.principal)?;
         let observation = self.session_channel.observe_current_lock(uid, 1)?;
         Ok(observation.resource.as_str().into())
+    }
+
+    fn own_display_snapshot(
+        &mut self,
+        context: Authority1SessionContext,
+    ) -> Result<linura_protocol::DisplaySnapshot, String> {
+        let uid = own_uid(&context.principal)?;
+        // Independent logind and native owner facts are combined inward by
+        // Control. No policy/approval/executor or durable mutation is involved.
+        linura_control::DisplayLayoutSafetyReview::query_own_display_snapshot(
+            &context.principal,
+            || self.session_channel.observe_current_display(uid, 1),
+            |epoch| {
+                self.session_verifier
+                    .transitions
+                    .observe_authoritative(
+                        &epoch.resource_id().map_err(|e| e.to_string())?,
+                        &CapabilityId::new("session.epoch.observe").map_err(|e| e.to_string())?,
+                    )
+                    .map_err(|e| e.to_string())
+            },
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    fn display_layout_status(
+        &mut self,
+        context: Authority1SessionContext,
+        request_id: RequestId,
+    ) -> Result<linura_protocol::DisplayLayoutReceipt, String> {
+        let _uid = own_uid(&context.principal)?;
+        // Exact retained owner/request/history is checked inward. This path
+        // independently observes and reconciles bookkeeping; it cannot apply,
+        // confirm or restore a layout, including after adapter/Control restart.
+        self.control
+            .lock()
+            .map_err(|_| "managed Control state is poisoned")?
+            .display_layout_status(
+                context.principal,
+                context.actor,
+                &request_id,
+                &mut self.session_executor,
+                &mut self.session_verifier,
+            )
+            .map_err(|e| e.to_string())
     }
 
     fn converge_session_lock(

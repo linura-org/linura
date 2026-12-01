@@ -109,12 +109,17 @@ impl Observer for NativeLockObserver {
     }
 
     fn observation_capabilities(&self) -> Vec<Capability> {
-        vec![Capability { id: self.capability.clone(), provider: Some(self.provider.clone()),
-            support: SupportLevel::Supported, reason: Some("exact own-session native lock evidence; runtime attestation is required for every probe".into()) }]
+        vec![self.capability.clone(), CapabilityId::new(linura_observation::DISPLAY_KEPT_PROTECTION_CAPABILITY)
+            .unwrap_or_else(|e| unreachable!("fixed capability: {e}")), CapabilityId::new(linura_observation::DISPLAY_COVERAGE_CAPABILITY)
+            .unwrap_or_else(|e| unreachable!("fixed capability: {e}"))].into_iter().map(|id|
+            Capability { id, provider: Some(self.provider.clone()), support: SupportLevel::Supported,
+                reason: Some("exact own-session native lock evidence; runtime attestation is required for every probe".into()) }).collect()
     }
 
     fn supports_observation(&self, capability: &CapabilityId) -> bool {
         capability == &self.capability
+            || capability.as_str() == linura_observation::DISPLAY_COVERAGE_CAPABILITY
+            || capability.as_str() == linura_observation::DISPLAY_KEPT_PROTECTION_CAPABILITY
     }
     fn requires_live_health_preflight(&self) -> bool {
         false
@@ -151,8 +156,6 @@ impl Observer for NativeLockObserver {
                 "native lock capability is unsupported".into(),
             ));
         }
-        let lock = SessionLockId::from_resource(resource)
-            .map_err(|e| ProviderError::InvalidState(e.to_string()))?;
         let sequence = self
             .sequence
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
@@ -161,8 +164,25 @@ impl Observer for NativeLockObserver {
             .map_err(|_| {
                 ProviderError::Unavailable("native lock observation sequence exhausted".into())
             })?;
-        self.channel
-            .observe_lock(&lock, sequence + 1)
-            .map_err(ProviderError::Unavailable)
+        if capability.as_str() == linura_observation::DISPLAY_KEPT_PROTECTION_CAPABILITY {
+            let topology =
+                linura_observation::DisplayKeptProtectionFacts::topology_from_resource(resource)
+                    .map_err(|e| ProviderError::InvalidState(e.to_string()))?;
+            return self
+                .channel
+                .observe_kept_display_protection(&topology, sequence + 1)
+                .map_err(ProviderError::Unavailable);
+        }
+        let lock = SessionLockId::from_resource(resource)
+            .map_err(|e| ProviderError::InvalidState(e.to_string()))?;
+        if capability.as_str() == linura_observation::DISPLAY_COVERAGE_CAPABILITY {
+            self.channel
+                .observe_display_coverage(&lock, sequence + 1)
+                .map_err(ProviderError::Unavailable)
+        } else {
+            self.channel
+                .observe_lock(&lock, sequence + 1)
+                .map_err(ProviderError::Unavailable)
+        }
     }
 }
