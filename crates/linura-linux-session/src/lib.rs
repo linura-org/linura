@@ -74,11 +74,11 @@ pub use display_observer::NativeDisplayObserver;
 pub use observer::{NativeLockObserver, NativePowerPermissionObserver};
 pub use owner::{
     KeptAdoptionPresentation, NativeApprovalPurpose, NativeApprovalRequest,
-    NativeAuthenticationSubject, NativeDisplayApprovalPurpose, NativeDisplayApprovalRequest,
-    NativeDisplayContinuation, NativeDisplayDecisionRequest, NativeDisplayPowerFence,
-    NativeDisplayRecoveryCheckpoint, NativeDisplayRetiredPowerFence, NativeDisplaySafetyRequest,
-    NativeDisplayStartupPeer, NativeDisplayStartupRequest, NativeKeptAdoptionCheckpoint,
-    NativeOwnerIdentity,
+    NativeAuthenticationSubject, NativeDisplayApprovalBinding, NativeDisplayApprovalPurpose,
+    NativeDisplayApprovalRequest, NativeDisplayContinuation, NativeDisplayDecisionRequest,
+    NativeDisplayPowerFence, NativeDisplayRecoveryCheckpoint, NativeDisplayRetiredPowerFence,
+    NativeDisplaySafetyRequest, NativeDisplayStartupPeer, NativeDisplayStartupRequest,
+    NativeKeptAdoptionCheckpoint, NativeOwnerIdentity,
 };
 pub use service::protect_before_native_sleep;
 pub use sleep_gate::NativeSleepEntry;

@@ -271,6 +271,13 @@ FAILURE_MARKERS = (
         "owner-discovery-churn",
         b"native owner discovery remained unstable within its bounded probe",
     ),
+    *(
+        (
+            "display-approval-" + stage,
+            ("display protected approval " + stage + ":").encode("ascii"),
+        )
+        for stage in ("binding", "arm", "ready", "authenticate", "consume")
+    ),
     (
         "owner-discovery-changed",
         b"native security owner changed during discovery",
@@ -596,6 +603,7 @@ POWER_PROMPT_PHASES = {
     "reboot-prompt",
     "power-off-prompt",
 }
+NATIVE_PROMPT_PHASES = POWER_PROMPT_PHASES | {"display-prompt"}
 
 
 def validate_power_prompt(value: object) -> dict:
@@ -644,6 +652,7 @@ def validate_assistive_report(
             "logout-prompt",
             "reboot-prompt",
             "power-off-prompt",
+            "display-prompt",
         }
         or not isinstance(value, dict)
         or set(value)
@@ -658,7 +667,7 @@ def validate_assistive_report(
             "s17_complete",
             "release_support_promotion",
         }
-        | ({"native_prompt"} if phase in POWER_PROMPT_PHASES else set())
+        | ({"native_prompt"} if phase in NATIVE_PROMPT_PHASES else set())
         or type(value["schema_version"]) is not int
         or value["schema_version"] != 1
         or value["claim"] != "native-assistive-metadata-cases-only"
@@ -678,7 +687,7 @@ def validate_assistive_report(
         raise RuntimeError(
             "native assistive report differs from the exact owner/phase and partial claim"
         )
-    if phase in POWER_PROMPT_PHASES:
+    if phase in NATIVE_PROMPT_PHASES:
         validate_power_prompt(value["native_prompt"])
     return value
 
@@ -830,8 +839,14 @@ class Guest:
         payload: bytes | None = None,
         expect_failure: bool = False,
         allow_early_denial: bool = False,
+        expected_failure_text: bytes | None = None,
+        budget: float = 85,
     ) -> bytes:
-        if allow_early_denial and not expect_failure:
+        if not 0 < budget <= 85:
+            raise RuntimeError("native qualification transport budget is unsupported")
+        if (
+            allow_early_denial or expected_failure_text is not None
+        ) and not expect_failure:
             raise RuntimeError("early native denial is restricted to negative cases")
         # Only fixed call sites below construct commands; no model, arbitrary
         # command option, response argument or production credential is accepted.
@@ -843,7 +858,7 @@ class Guest:
                 stderr=subprocess.PIPE,
                 env=ENVIRONMENT,
             )
-            deadline = time.monotonic() + 85
+            deadline = time.monotonic() + budget
             assert process.stdout is not None
             assert process.stderr is not None
             reader.register(process.stdout, selectors.EVENT_READ)
@@ -895,6 +910,13 @@ class Guest:
                     raise RuntimeError(
                         "native action result differs from its required acceptance outcome: "
                         f"exit={process.returncode}; categories={failure_categories(diagnostics)}"
+                    )
+                if (
+                    expected_failure_text is not None
+                    and expected_failure_text not in diagnostics
+                ):
+                    raise RuntimeError(
+                        "native action did not return the required authoritative denial"
                     )
                 return bytes(wire)
             except (OSError, subprocess.SubprocessError):

@@ -19,7 +19,12 @@ on:
         default: false
         type: boolean
       s21_native_layout:
-        description: Run the S21 two-output Apply, Keep, Revert and expiry cases on exact-source KVM
+        description: Run the S21 two-output mutation, expiry, denial and layout variant cases on exact-source KVM
+        required: false
+        default: false
+        type: boolean
+      s21_require_level_a:
+        description: Require independent evidence for every S21 Level A case family
         required: false
         default: false
         type: boolean
@@ -1501,7 +1506,7 @@ jobs:
 
   kernel-hotplug:
     name: S21 kernel connector case on disposable KVM
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.s21_kernel_hotplug }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.s21_kernel_hotplug || inputs.s21_require_level_a) }}
     needs: substrate
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -1588,7 +1593,7 @@ jobs:
 
   layout-cases:
     name: S21 two-output display mutation and recovery on disposable KVM
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.s21_native_layout }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.s21_native_layout || inputs.s21_require_level_a) }}
     needs: [substrate, display-build]
     runs-on: ubuntu-26.04
     timeout-minutes: 140
@@ -1716,6 +1721,8 @@ jobs:
           tar --append --sort=name --format=posix --file="$staging/runtime.tar" -C "$staging" candidate release authority
           install -m 0600 "$staging/runtime.tar" "$bundle"
           printf 'S21_STAGE_BUNDLE=%s\n' "$bundle" >> "$GITHUB_ENV"
+          executor_sha="$(sha256sum "$staging/release/linura-executor-session" | cut -d' ' -f1)"
+          printf 'S21_AUTHORITY_SHA256=%s\nS21_EXECUTOR_SHA256=%s\n' "$authority_sha" "$executor_sha" >> "$GITHUB_ENV"
 
       - name: Run real S21 two-output cases in fresh KVM guests
         run: |
@@ -1727,7 +1734,14 @@ jobs:
           evidence="$LINURA_WORK_DIR/s21-layout-observations"
           install -d -m 0700 "$evidence"
           result=0
-          for case_id in unlocked-two-output-apply-keep locked-two-output-apply-keep explicit-revert confirmation-expiry; do
+          cases=(
+            unlocked-two-output-apply-keep locked-two-output-apply-keep explicit-revert confirmation-expiry
+            layout-disable layout-mirror layout-scale layout-transform root-only-kept-adoption archive-storage-full-refusal pending-secondary-hotplug
+            compositor-loss-original-restoration control-loss-during-original-restoration control-loss-after-ordinary-current-commit compositor-replacement-kept-adoption
+            corrupt-display-journal-cold-start torn-display-journal-cold-start native-owner-loss-during-apply
+            locked-display-power-and-focus-conflict
+          )
+          for case_id in "${cases[@]}"; do
             timeout --signal=TERM --kill-after=10s 1600s bash qualification/v010/session-security/qualify-s21-drm.sh "$case_id" \
               > "$evidence/$case_id.json" 2> "$evidence/$case_id.stderr" || result=1
             test -s "$evidence/$case_id.json" || result=1
@@ -1735,6 +1749,8 @@ jobs:
           exit "$result"
 
       - name: Independently bind the retained S21 layout cases to their exact source and KMS observations
+        env:
+          S21_REQUIRE_LEVEL_A: ${{ inputs.s21_require_level_a }}
         run: |
           set -euo pipefail
           umask 077
@@ -1742,12 +1758,18 @@ jobs:
           python3 tools/hyprland_display_candidate.py --candidate "$candidate" --source-sha "$SOURCE_SHA"
           integration_sha="$(python3 -I -S -c 'import json, sys; print(json.load(open(sys.argv[1]))["integration_source_digest"])' "$candidate/candidate.json")"
           evidence="$LINURA_WORK_DIR/s21-layout-observations"
+          acceptance=()
+          if [[ "$S21_REQUIRE_LEVEL_A" == true ]]; then
+            acceptance+=(--require-level-a)
+          fi
           python3 -I -S qualification/v010/session-security/verify-s21-layout-observations.py \
             --observations "$evidence" --source-sha "$SOURCE_SHA" \
             --substrate-sha256 "$(cat "$LINURA_WORK_DIR/s21-layout-substrate.sha256")" \
             --bundle-sha256 "$(sha256sum "$S21_STAGE_BUNDLE" | cut -d' ' -f1)" \
             --compositor-sha256 "$(sha256sum "$candidate/Hyprland" | cut -d' ' -f1)" \
-            --integration-sha256 "$integration_sha" > "$evidence/verification.json"
+            --integration-sha256 "$integration_sha" \
+            --authority-sha256 "$S21_AUTHORITY_SHA256" --executor-sha256 "$S21_EXECUTOR_SHA256" \
+            "${acceptance[@]}" > "$evidence/verification.json"
 
       - name: Retain S21 two-output partial case observations
         if: ${{ always() && steps.toolchain_data.outcome == 'success' }}
