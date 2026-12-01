@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use linura_control::{ManagedApprovalChallenge, ManagedApprovalClass, TrustedHumanApproval};
 use linura_core::{DisplayLayoutMaterial, PrincipalId};
-use linura_linux_session::{NativeDisplayApprovalRequest, NativeSessionChannel};
+use linura_linux_session::{
+    NativeDisplayApprovalBinding, NativeDisplayApprovalRequest, NativeSessionChannel,
+};
 
 const INTERACTION_BUDGET: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(100);
@@ -18,12 +20,7 @@ pub(crate) fn authorize(
     challenge: &ManagedApprovalChallenge,
 ) -> Result<TrustedHumanApproval, String> {
     let request = request(principal, challenge)?;
-    complete(
-        &ProductionPort { channel },
-        &request,
-        &|| request.remaining(),
-        &thread::sleep,
-    )?;
+    complete_native(channel, &request)?;
     Ok(TrustedHumanApproval::from_authorized_challenge(
         principal.clone(),
         challenge,
@@ -61,12 +58,7 @@ pub(crate) fn authorize_finalization(
         managed.reason(),
         INTERACTION_BUDGET,
     )?;
-    complete(
-        &ProductionPort { channel },
-        &request,
-        &|| request.remaining(),
-        &thread::sleep,
-    )?;
+    complete_native(channel, &request)?;
     Ok(TrustedHumanApproval::from_authorized_challenge(
         principal.clone(),
         managed,
@@ -102,12 +94,7 @@ pub(crate) fn authorize_ordinary_release(
         managed.reason(),
         INTERACTION_BUDGET,
     )?;
-    complete(
-        &ProductionPort { channel },
-        &request,
-        &|| request.remaining(),
-        &thread::sleep,
-    )?;
+    complete_native(channel, &request)?;
     Ok(TrustedHumanApproval::from_authorized_challenge(
         principal.clone(),
         managed,
@@ -143,12 +130,7 @@ pub(crate) fn authorize_kept_adoption(
         challenge.reason(),
         INTERACTION_BUDGET,
     )?;
-    complete(
-        &ProductionPort { channel },
-        &request,
-        &|| request.remaining(),
-        &thread::sleep,
-    )?;
+    complete_native(channel, &request)?;
     Ok(TrustedHumanApproval::from_authorized_challenge(
         principal.clone(),
         challenge,
@@ -203,12 +185,7 @@ pub(crate) fn authorize_kept_predecessor_retirement(
         challenge.reason(),
         INTERACTION_BUDGET,
     )?;
-    complete(
-        &ProductionPort { channel },
-        &request,
-        &|| request.remaining(),
-        &thread::sleep,
-    )?;
+    complete_native(channel, &request)?;
     Ok(TrustedHumanApproval::from_authorized_challenge(
         principal.clone(),
         challenge,
@@ -248,30 +225,38 @@ fn request(
     )
 }
 
+fn complete_native(
+    channel: &NativeSessionChannel,
+    request: &NativeDisplayApprovalRequest,
+) -> Result<(), String> {
+    let port = channel
+        .bind_display_approval(request)
+        .map_err(|detail| format!("display protected approval binding: {detail}"))?;
+    complete(&port, &|| request.remaining(), &thread::sleep)
+}
+
 trait Port {
-    fn arm(&self, request: &NativeDisplayApprovalRequest) -> Result<bool, String>;
-    fn ready(&self, request: &NativeDisplayApprovalRequest) -> Result<bool, String>;
-    fn authenticate(&self, request: &NativeDisplayApprovalRequest) -> Result<(), String>;
-    fn consume(&self, request: &NativeDisplayApprovalRequest) -> Result<bool, String>;
-    fn cancel(&self, request: &NativeDisplayApprovalRequest);
+    fn arm(&self) -> Result<bool, String>;
+    fn ready(&self) -> Result<bool, String>;
+    fn authenticate(&self) -> Result<(), String>;
+    fn consume(&self) -> Result<bool, String>;
+    fn cancel(&self);
 }
 
 struct Pending<'a, P: Port> {
     port: &'a P,
-    request: &'a NativeDisplayApprovalRequest,
     consumed: bool,
 }
 impl<P: Port> Drop for Pending<'_, P> {
     fn drop(&mut self) {
         if !self.consumed {
-            self.port.cancel(self.request);
+            self.port.cancel();
         }
     }
 }
 
 fn complete<P: Port>(
     port: &P,
-    request: &NativeDisplayApprovalRequest,
     remaining: &impl Fn() -> Result<Duration, String>,
     wait: &impl Fn(Duration),
 ) -> Result<(), String> {
@@ -279,17 +264,21 @@ fn complete<P: Port>(
     // Its exact immutable scope cannot cancel a later or replaced conversation.
     let mut pending = Pending {
         port,
-        request,
         consumed: false,
     };
     remaining()?;
-    if !port.arm(request)? {
+    if !port
+        .arm()
+        .map_err(|detail| format!("display protected approval arm: {detail}"))?
+    {
         return Err("native display owner refused the scoped review".into());
     }
     remaining()?;
     loop {
         remaining()?;
-        let ready = port.ready(request)?;
+        let ready = port
+            .ready()
+            .map_err(|detail| format!("display protected approval ready: {detail}"))?;
         remaining()?;
         if ready {
             break;
@@ -299,9 +288,13 @@ fn complete<P: Port>(
     // Only the native owner may report that the final physically acknowledged
     // page and fresh frame are ready. Control owns bounded scheduling; the
     // native adapter never polls, renews a deadline or supplies approval itself.
-    port.authenticate(request)?;
+    port.authenticate()
+        .map_err(|detail| format!("display protected approval authenticate: {detail}"))?;
     remaining()?;
-    if !port.consume(request)? {
+    if !port
+        .consume()
+        .map_err(|detail| format!("display protected approval consume: {detail}"))?
+    {
         return Err("native display owner did not prove fresh scoped authentication".into());
     }
     remaining()?; // A late consume reply cannot authorize dispatch.
@@ -309,54 +302,31 @@ fn complete<P: Port>(
     Ok(())
 }
 
-struct ProductionPort<'a> {
-    channel: &'a NativeSessionChannel,
-}
-impl Port for ProductionPort<'_> {
-    fn arm(&self, request: &NativeDisplayApprovalRequest) -> Result<bool, String> {
-        self.channel.arm_display_approval(request)
+impl Port for NativeDisplayApprovalBinding<'_> {
+    fn arm(&self) -> Result<bool, String> {
+        self.arm()
     }
-    fn ready(&self, request: &NativeDisplayApprovalRequest) -> Result<bool, String> {
-        self.channel.display_approval_ready(request)
+    fn ready(&self) -> Result<bool, String> {
+        self.ready()
     }
-    fn authenticate(&self, request: &NativeDisplayApprovalRequest) -> Result<(), String> {
-        self.channel.authenticate_display_approval(request)
+    fn authenticate(&self) -> Result<(), String> {
+        self.authenticate()
     }
-    fn consume(&self, request: &NativeDisplayApprovalRequest) -> Result<bool, String> {
-        self.channel.consume_display_approval(request)
+    fn consume(&self) -> Result<bool, String> {
+        self.consume()
     }
-    fn cancel(&self, request: &NativeDisplayApprovalRequest) {
-        let _cancelled_or_unavailable = self.channel.cancel_display_approval(request);
+    fn cancel(&self) {
+        let _cancelled_or_unavailable = self.cancel();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use linura_core::{PlanId, RequestId};
-    use linura_provider_sdk::ComponentDigest;
     use std::cell::{Cell, RefCell};
 
     fn value<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
         result.unwrap_or_else(|e| unreachable!("{e:?}"))
-    }
-    fn fixture() -> NativeDisplayApprovalRequest {
-        let topology = "display:topology:11111111-1111-4111-8111-111111111111:1000:c2:42:seat0:33333333-3333-4333-8333-333333333333:3";
-        let layout = format!("LNDL:1;{topology};1:2:enabled:1920:1080:60000:1000:0:0:0:-;");
-        let material = format!(
-            "LNDI:1;session:lock:11111111-1111-4111-8111-111111111111:1000:c2:42:22222222-2222-4222-8222-222222222222:1;{layout}{layout}"
-        );
-        value(NativeDisplayApprovalRequest::new(
-            value(PrincipalId::new("unix:uid:1000")),
-            value(RequestId::new("request:v010:display-layout:approval")),
-            value(PlanId::new("request:v010:display-layout:approval")),
-            ComponentDigest::from_bytes([1; 32]),
-            ComponentDigest::from_bytes([2; 32]),
-            ComponentDigest::from_bytes([3; 32]),
-            &material,
-            "Keep the requested native layout",
-            INTERACTION_BUDGET,
-        ))
     }
     struct Fake {
         calls: RefCell<Vec<&'static str>>,
@@ -387,10 +357,9 @@ mod tests {
             }
             Ok(self.refused != Some(stage))
         }
-        fn run(&self, request: &NativeDisplayApprovalRequest) -> Result<(), String> {
+        fn run(&self) -> Result<(), String> {
             complete(
                 self,
-                request,
                 &|| {
                     if self.budget.get() == 0 {
                         Err("original deadline expired".into())
@@ -408,30 +377,30 @@ mod tests {
         }
     }
     impl Port for Fake {
-        fn arm(&self, _: &NativeDisplayApprovalRequest) -> Result<bool, String> {
+        fn arm(&self) -> Result<bool, String> {
             self.call("arm")
         }
-        fn ready(&self, _: &NativeDisplayApprovalRequest) -> Result<bool, String> {
+        fn ready(&self) -> Result<bool, String> {
             Ok(self.call("ready")? && !self.waiting.get())
         }
-        fn authenticate(&self, _: &NativeDisplayApprovalRequest) -> Result<(), String> {
+        fn authenticate(&self) -> Result<(), String> {
             if self.call("authenticate")? {
                 Ok(())
             } else {
                 Err("denied".into())
             }
         }
-        fn consume(&self, _: &NativeDisplayApprovalRequest) -> Result<bool, String> {
+        fn consume(&self) -> Result<bool, String> {
             self.call("consume")
         }
-        fn cancel(&self, _: &NativeDisplayApprovalRequest) {
+        fn cancel(&self) {
             self.calls.borrow_mut().push("cancel");
         }
     }
     #[test]
     fn fresh_ready_frame_precedes_authentication_and_one_native_consumption() {
         let port = Fake::new();
-        assert!(port.run(&fixture()).is_ok());
+        assert!(port.run().is_ok());
         assert_eq!(
             *port.calls.borrow(),
             ["arm", "ready", "wait", "ready", "authenticate", "consume"]
@@ -447,7 +416,7 @@ mod tests {
                 } else {
                     port.fault = Some(stage);
                 }
-                assert!(port.run(&fixture()).is_err());
+                assert!(port.run().is_err());
                 let calls = port.calls.borrow();
                 assert_eq!(calls.last(), Some(&"cancel"));
                 assert_eq!(calls.iter().filter(|value| **value == stage).count(), 1);
@@ -466,7 +435,7 @@ mod tests {
         for stage in ["arm", "ready", "authenticate", "consume"] {
             let mut port = Fake::new();
             port.refused = Some(stage);
-            assert!(port.run(&fixture()).is_err());
+            assert!(port.run().is_err());
             let calls = port.calls.borrow();
             assert_eq!(calls.last(), Some(&"cancel"));
             if stage != "consume" {
@@ -475,7 +444,7 @@ mod tests {
         }
         let port = Fake::new();
         port.budget.set(0);
-        assert!(port.run(&fixture()).is_err());
+        assert!(port.run().is_err());
         assert_eq!(*port.calls.borrow(), ["cancel"]);
     }
 }

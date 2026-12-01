@@ -94,6 +94,15 @@ impl NativeCallError {
         {
             return Self::Failure(label);
         }
+        // The narrow archive method can report a real ENOSPC. Do not copy
+        // remote diagnostic text or treat a storage refusal as a retry grant.
+        if method == "ArchiveKeptRetirement"
+            && error_named(error, "org.freedesktop.DBus.Error.LimitsExceeded")
+            && matches!(error, zbus::Error::MethodError(_, Some(detail), _)
+                if detail == "kept predecessor archive storage is full")
+        {
+            return Self::other("kept predecessor archive storage is full");
+        }
         // These typed negatives are usable only while inspecting a complete
         // owner-discovery snapshot. Other callers still receive hard failures.
         if method == "GetConnectionCredentials"

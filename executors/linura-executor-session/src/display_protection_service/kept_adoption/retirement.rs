@@ -59,6 +59,24 @@ fn matches_root_inventory(
 }
 
 impl Witness {
+    fn detached_retirement(
+        &self,
+        retirement: ComponentDigest,
+        started: Instant,
+    ) -> zbus::fdo::Result<(RetirementCheckpoint, ComponentDigest)> {
+        let state =
+            super::super::super::protection_lock::acquire(&self.retirement, remaining(started)?)
+                .map_err(|_| unavailable())?;
+        match *state {
+            RetirementState::Detached(checkpoint, digest)
+                if checkpoint.retirement == retirement =>
+            {
+                Ok((checkpoint, digest))
+            }
+            _ => Err(unavailable()),
+        }
+    }
+
     pub(super) fn retirement_exchange(
         &self,
         service: &NativeProtection,
@@ -171,21 +189,7 @@ impl NativeProtection {
         let started = Instant::now();
         self.admit_control(sender)?;
         let witness = self.retained_kept_adoption_witness(adoption, started)?;
-        let (checkpoint, digest) = {
-            let state = super::super::super::protection_lock::acquire(
-                &witness.retirement,
-                remaining(started)?,
-            )
-            .map_err(|_| unavailable())?;
-            match *state {
-                RetirementState::Detached(checkpoint, digest)
-                    if checkpoint.retirement == retirement =>
-                {
-                    (checkpoint, digest)
-                }
-                _ => return Err(unavailable()),
-            }
-        };
+        let (checkpoint, digest) = witness.detached_retirement(retirement, started)?;
         if checkpoint.observe_detached().map_err(|_| unavailable())? != digest {
             return Err(unavailable());
         }
@@ -204,5 +208,55 @@ impl NativeProtection {
             checkpoint.inventory.to_hex(),
             digest.to_hex(),
         ))
+    }
+
+    pub(in crate::display_protection_service) fn archive_kept_retirement(
+        &self,
+        sender: &str,
+        [adoption, retirement, receipt]: [ComponentDigest; 3],
+        (wall, boot): (u64, u64),
+    ) -> zbus::fdo::Result<String> {
+        let started = Instant::now();
+        self.admit_control(sender)?;
+        let witness = self.retained_kept_adoption_witness(adoption, started)?;
+        let key = adoption.to_hex();
+        let (checkpoint, actual_receipt) = witness.detached_retirement(retirement, started)?;
+        if actual_receipt != receipt {
+            return Err(unavailable());
+        }
+        let current = || -> zbus::fdo::Result<()> {
+            let within = |deadline: u64, now: u64| {
+                deadline
+                    .checked_sub(now)
+                    .is_some_and(|age| (1..=2000).contains(&age))
+            };
+            self.admit_control(sender)?;
+            self.check_kept_adoption_witness(&key, &witness, started)?;
+            witness
+                .verify(&self.channel, remaining(started)?)
+                .map_err(|_| unavailable())?;
+            if !witness.grant.held() || !within(wall, unix_ms()?) || !within(boot, boot_ms()?) {
+                return Err(unavailable());
+            }
+            Ok(())
+        };
+        crate::display_checkpoint::archive_retired_predecessor(
+            &witness.record,
+            checkpoint,
+            receipt,
+            started,
+            || {
+                current()
+                    .map_err(|_| "live kept retirement archive authorization unavailable".into())
+            },
+        )
+        .map(|digest| digest.to_hex())
+        .map_err(|error| {
+            if error == crate::display_checkpoint::ARCHIVE_NO_SPACE {
+                zbus::fdo::Error::LimitsExceeded(error)
+            } else {
+                unavailable()
+            }
+        })
     }
 }

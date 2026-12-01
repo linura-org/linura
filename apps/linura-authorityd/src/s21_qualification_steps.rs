@@ -120,6 +120,54 @@ impl ManagedRuntime {
         let Authority1SessionContext { principal, actor } = context;
         let mut result_id = request.as_str().to_owned();
         match step {
+            S21QualificationStep::BeginOriginalRestoration => {
+                let uid = own_uid(&principal)?;
+                let (display, lock) = self.session_channel.observe_current_display(uid, 1)?;
+                let replacement = linura_core::DisplayTopologyId::from_resource(&display.resource)
+                    .map_err(|error| error.to_string())?;
+                let reason = SemanticReason {
+                    summary:
+                        "Restore the original display after the qualification compositor exited"
+                            .into(),
+                    intent_ids: vec![
+                        IntentId::new(format!("intent:v010:s21-qualification:{operation}"))
+                            .map_err(|error| error.to_string())?,
+                    ],
+                    requirement_ids: vec![],
+                    capability_ids: vec![],
+                };
+                let receipt = control
+                    .begin_original_display_restoration(
+                        principal,
+                        actor,
+                        linura_control::OriginalDisplayRestorationRequest {
+                            operation_id: operation,
+                            original_request: request,
+                            replacement,
+                            lock,
+                            reason,
+                        },
+                        &approval,
+                        &mut self.session_executor,
+                    )
+                    .map_err(|error| error.to_string())?;
+                result_id = receipt.request_id.as_str().to_owned();
+            }
+            S21QualificationStep::RetireOriginalRestoration => {
+                control
+                    .retire_original_display_restoration(principal, actor, &request)
+                    .map_err(|error| error.to_string())?;
+            }
+            S21QualificationStep::ArchiveKeptPredecessor => {
+                control
+                    .archive_kept_predecessor(
+                        &principal,
+                        &request,
+                        &mut self.session_verifier,
+                        &mut native,
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
             S21QualificationStep::BeginKeptPredecessorRetirement => {
                 let handoff = control
                     .begin_kept_predecessor_retirement(

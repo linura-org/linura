@@ -158,7 +158,8 @@ int main(int argc, char **argv)
         const bool logout = phase == QStringLiteral("logout-prompt");
         const bool reboot = phase == QStringLiteral("reboot-prompt");
         const bool powerOff = phase == QStringLiteral("power-off-prompt");
-        require(locked || unlock || suspend || logout || reboot || powerOff);
+        const bool display = phase == QStringLiteral("display-prompt");
+        require(locked || unlock || suspend || logout || reboot || powerOff || display);
         Probe probe;
         failure = 11;
         auto session = QDBusConnection::connectToBus(
@@ -232,6 +233,8 @@ int main(int argc, char **argv)
             require(fields.empty() &&
                     properties(Frame, "Name") == QStringLiteral("Session locked"));
         } else {
+            if (display && fields.empty())
+                return 20; // The protected response has not been presented.
             require(fields ==
                     std::vector<std::pair<QString, QString>>{{owner, QString::fromLatin1(Input)}});
             require(Probe::number(probe.call(bus, owner, Input, Accessible, "GetRole")) == 40);
@@ -246,7 +249,14 @@ int main(int argc, char **argv)
                 expectedHeading = QStringLiteral("Authorize restart");
             else
                 expectedHeading = QStringLiteral("Authorize shutdown");
-            require(properties(Frame, "Name") == expectedHeading);
+            const auto heading = properties(Frame, "Name");
+            if (display) {
+                static const QRegularExpression displayHeading(QStringLiteral(
+                    R"(^Authenticate: (?:Apply this exact layout\?|Restore original this exact layout\?|Adopt kept this exact layout\?|Finish this verified display change\?|Finish this verified recovery\?|Detach the previous display owner\?) \(([1-9][0-9]?)/\1\)$)"));
+                require(displayHeading.match(heading).hasMatch());
+            } else {
+                require(heading == expectedHeading);
+            }
             observedPrompt = properties(Input, "Name");
             nativePrompt = nativeAssistivePrompt(observedPrompt, unlock, getuid());
             require(nativePrompt.has_value());
@@ -255,7 +265,10 @@ int main(int argc, char **argv)
             const auto state = Probe::states(probe.call(bus, owner, Input, Accessible, "GetState"));
             // AT-SPI focused bit. The native model publishes it only while the
             // protected entry is both accepting and natively focused.
-            require(state.size() == 2 && (state[0] & (1U << 12)) != 0);
+            require(state.size() == 2);
+            if (display && (state[0] & (1U << 12)) == 0)
+                return 20;
+            require((state[0] & (1U << 12)) != 0);
         }
         failure = 17;
         const auto interfaces =

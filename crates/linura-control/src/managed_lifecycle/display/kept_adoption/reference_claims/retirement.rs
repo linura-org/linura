@@ -59,6 +59,43 @@ pub trait KeptPredecessorRetirementAuthorizer: Debug + Send {
     ) -> Result<TrustedHumanApproval, String>;
 }
 
+/// Scoped storage continuation of an already committed retirement. Only
+/// Control constructs it within a fresh independent ownership window.
+pub struct VerifiedKeptPredecessorArchival<'a> {
+    protection: &'a linura_core::DisplayProtectionInvocationId,
+    scope: [ComponentDigest; 3],
+    deadline: (u64, u64),
+}
+
+impl Debug for VerifiedKeptPredecessorArchival<'_> {
+    fn fmt(&self, output: &mut Formatter<'_>) -> std::fmt::Result {
+        output
+            .debug_struct("VerifiedKeptPredecessorArchival")
+            .finish_non_exhaustive()
+    }
+}
+
+impl VerifiedKeptPredecessorArchival<'_> {
+    pub const fn protection(&self) -> &linura_core::DisplayProtectionInvocationId {
+        self.protection
+    }
+
+    pub const fn scope(&self) -> [ComponentDigest; 3] {
+        self.scope
+    }
+
+    pub const fn deadline(&self) -> (u64, u64) {
+        self.deadline
+    }
+}
+
+pub trait KeptPredecessorArchivalPort: Debug + Send {
+    fn archive_kept_predecessor(
+        &mut self,
+        archive: VerifiedKeptPredecessorArchival<'_>,
+    ) -> Result<ComponentDigest, String>;
+}
+
 /// Correlation for independent verification and recovery of a spent attempt.
 /// A dispatch acknowledgement has no terminal meaning.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -464,7 +501,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         verifier: &mut dyn IndependentKeptPredecessorRetirementVerifier,
     ) -> Result<KeptPredecessorRetirementHandoff, ManagedLifecycleError> {
         let initial = self.retained_retirement(principal, request_id)?;
-        let (receipt, observation) =
+        let (receipt, observation, _) =
             self.retirement_postcondition(principal, &initial, verifier)?;
         if initial.snapshot.state == TransactionState::Committed {
             return Ok(initial.handoff);
@@ -490,7 +527,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 "verified predecessor retirement handoff changed",
             ));
         }
-        let (fresh_receipt, fresh) =
+        let (fresh_receipt, fresh, _) =
             self.retirement_postcondition(principal, &current, verifier)?;
         if fresh_receipt != receipt {
             return Err(contract_error(
@@ -500,7 +537,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         fresh.require_current(now_ms()?).map_err(contract_error)?;
         self.authority.commit_verified(principal, verified)?;
         let committed = self.retained_retirement(principal, request_id)?;
-        let (committed_receipt, _) =
+        let (committed_receipt, _, _) =
             self.retirement_postcondition(principal, &committed, verifier)?;
         if committed.snapshot.state != TransactionState::Committed
             || committed.handoff != initial.handoff
@@ -513,12 +550,48 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         Ok(committed.handoff)
     }
 
+    pub fn archive_kept_predecessor(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        request_id: &RequestId,
+        verifier: &mut dyn IndependentKeptPredecessorRetirementVerifier,
+        port: &mut dyn KeptPredecessorArchivalPort,
+    ) -> Result<ComponentDigest, ManagedLifecycleError> {
+        let retained = self.retained_retirement(principal, request_id)?;
+        if retained.snapshot.state != TransactionState::Committed {
+            return Err(contract_error(
+                "archival requires signed committed predecessor retirement",
+            ));
+        }
+        let material = DisplayKeptAdoptionMaterial::decode(&retained.replacement.text)
+            .map_err(contract_error)?;
+        let adoption = ComponentDigest::parse_hex(&retained.replacement.handoff.dispatch_digest)
+            .map_err(contract_error)?;
+        let (receipt, observation, boot_deadline) =
+            self.retirement_postcondition(principal, &retained, verifier)?;
+        let wall_deadline = observation
+            .observed_at_unix_ms
+            .checked_add(observation.valid_for_ms)
+            .ok_or_else(|| contract_error("retirement archive window overflow"))?;
+        if now_ms()? >= wall_deadline {
+            return Err(contract_error(
+                "retirement archive ownership evidence expired",
+            ));
+        }
+        port.archive_kept_predecessor(VerifiedKeptPredecessorArchival {
+            protection: material.protection(),
+            scope: [adoption, retained.handoff.dispatch_digest, receipt],
+            deadline: (wall_deadline, boot_deadline),
+        })
+        .map_err(contract_error)
+    }
+
     fn retirement_postcondition(
         &self,
         principal: &AuthenticatedPrincipal,
         retained: &RetainedRetirement,
         verifier: &mut dyn IndependentKeptPredecessorRetirementVerifier,
-    ) -> Result<(ComponentDigest, ObservationEnvelope), ManagedLifecycleError> {
+    ) -> Result<(ComponentDigest, ObservationEnvelope, u64), ManagedLifecycleError> {
         let started = std::time::Instant::now();
         let wall = now_ms()?;
         let replacement = DisplayKeptAdoptionMaterial::decode(&retained.replacement.text)
@@ -547,6 +620,11 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 "live predecessor retirement evidence differs or has expired",
             ));
         }
+        let boot_deadline = evidence
+            .protection
+            .sampled_from_boot_ms
+            .checked_add(2000)
+            .ok_or_else(|| contract_error("retirement BOOTTIME evidence window overflow"))?;
         let mut observation = evidence.protection.protection_envelope(
             principal,
             &retained.replacement,
@@ -573,7 +651,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         observation
             .require_current(now_ms()?)
             .map_err(contract_error)?;
-        Ok((evidence.root_receipt, observation))
+        Ok((evidence.root_receipt, observation, boot_deadline))
     }
 }
 

@@ -298,6 +298,51 @@ impl NativeSessionChannel {
         ])
     }
 
+    pub fn archive_kept_retirement(
+        &self,
+        expected_root: &linura_core::DisplayProtectionInvocationId,
+        [adoption, retirement, receipt]: [ComponentDigest; 3],
+        deadline: (u64, u64),
+    ) -> Result<ComponentDigest, String> {
+        let started = Instant::now();
+        self.require_role(NativeSessionRole::Control)?;
+        let role = NativeSessionRole::DisplayProtection;
+        let root = self.trusted_service(role, started)?;
+        let invalid = || "live kept predecessor archive unavailable".to_owned();
+        if protection_invocation(&root.invocation)? != *expected_root {
+            return Err(invalid());
+        }
+        let reply = self.call(
+            &root.sender,
+            "/org/linura/DisplayProtection1",
+            "org.linura.DisplayProtection1",
+            "ArchiveKeptRetirement",
+            &(
+                adoption.to_hex(),
+                retirement.to_hex(),
+                receipt.to_hex(),
+                deadline,
+            ),
+            started,
+        )?;
+        if reply.header().sender().map(|sender| sender.as_str()) != Some(root.sender.as_str())
+            || reply.body().signature().to_string() != "s"
+            || reply.body().len() != 69
+            || self.trusted_service(role, started)? != root
+        {
+            return Err(invalid());
+        }
+        let text = reply
+            .body()
+            .deserialize::<String>()
+            .map_err(|_| invalid())?;
+        let digest = ComponentDigest::parse_hex(&text).map_err(|_| invalid())?;
+        if digest.to_hex() != text || digest == ComponentDigest::from_bytes([0; 32]) {
+            return Err(invalid());
+        }
+        Ok(digest)
+    }
+
     pub(crate) fn corroborate_kept_adoption_lease(
         &self,
         topology: &linura_core::DisplayTopologyId,

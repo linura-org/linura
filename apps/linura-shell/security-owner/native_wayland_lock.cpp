@@ -1117,13 +1117,26 @@ std::optional<NativeDisplayPromptStatus> NativeWaylandLock::protectedDisplayStat
     if (thread() != QThread::currentThread() || !impl_->initialized || impl_->painting ||
         impl_->pumping || !impl_->protectedInteraction || !impl_->protectedWindow())
         return std::nullopt;
-    impl_->pollProtected();
-    if (!waitForNativeWaylandReady(impl_->display, std::chrono::milliseconds(250)) ||
-        !impl_->protectedInteraction || !impl_->protectedWindow() || !impl_->protectedStatus)
-        return std::nullopt;
-    if (impl_->keyboard)
-        impl_->keyboard->refreshProtectedFocus(impl_->protectedRevisionPending);
-    return impl_->protectedStatus;
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(250);
+    // A configure may invalidate the status earlier in the same Wayland
+    // batch. Poll the same live interaction once more inside the original
+    // round-trip window. A denial, timeout or lost interaction is still final.
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        impl_->pollProtected();
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+        if (remaining <= std::chrono::milliseconds::zero() ||
+            !waitForNativeWaylandReady(impl_->display, remaining) || Clock::now() >= deadline ||
+            !impl_->protectedInteraction || !impl_->protectedWindow())
+            return std::nullopt;
+        if (impl_->protectedStatus && !impl_->protectedPollPending) {
+            if (impl_->keyboard)
+                impl_->keyboard->refreshProtectedFocus(impl_->protectedRevisionPending);
+            return impl_->protectedStatus;
+        }
+    }
+    return std::nullopt;
 }
 std::optional<quint64>
 NativeWaylandLock::displayDecisionBootDeadline(const NativeDisplayCorrelation &bound)

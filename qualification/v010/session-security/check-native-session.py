@@ -6,7 +6,9 @@ from __future__ import annotations
 import importlib.util
 import hashlib
 import json
+import os
 from pathlib import Path
+import pwd
 import re
 import stat
 import struct
@@ -417,6 +419,107 @@ def wait_for_automatic_watcher(uid: int) -> None:
     raise RuntimeError("automatic native owner watcher readiness timed out")
 
 
+def inspect_s21_runtime(provision, boot: str) -> dict:
+    marker = provision.S21_AUTHORITY_MARKER
+    provision.require_root_file(marker)
+    with marker.open("rb") as stream:
+        binding = stream.read(513)
+    pattern = (
+        rb"LNS21Q:1\nsource_sha=([0-9a-f]{40})\nboot_id="
+        + boot.encode("ascii")
+        + rb"\nauthority_sha256=([0-9a-f]{64})\n"
+    )
+    match = re.fullmatch(pattern, binding)
+    if match is None:
+        raise RuntimeError(
+            "native S21 runtime has another exact source or boot binding"
+        )
+    source, authority_sha = (field.decode("ascii") for field in match.groups())
+    provision.require_root_file(provision.SOURCE_SHA_FILE)
+    if provision.SOURCE_SHA_FILE.read_text(encoding="ascii") != source + "\n":
+        raise RuntimeError(
+            "native S21 runtime source marker differs from its authority"
+        )
+    result = {}
+    for role, unit, image, uid in (
+        (
+            "authority",
+            "linura-authorityd.service",
+            "linura-authorityd",
+            pwd.getpwnam("linura-authority").pw_uid,
+        ),
+        ("executor", "linura-executor-session.service", "linura-executor-session", 0),
+        (
+            "protection",
+            "linura-display-protection.service",
+            "linura-executor-session",
+            0,
+        ),
+    ):
+        query = (
+            "/usr/bin/systemctl",
+            "show",
+            unit,
+            "--property=MainPID,InvocationID,ActiveState",
+        )
+        before = properties(*query)
+        if (
+            set(before) != {"MainPID", "InvocationID", "ActiveState"}
+            or before["ActiveState"] != "active"
+            or re.fullmatch(r"[1-9][0-9]{0,9}", before["MainPID"]) is None
+            or re.fullmatch(r"[0-9a-f]{32}", before["InvocationID"]) is None
+            or before["InvocationID"] == "0" * 32
+        ):
+            raise RuntimeError(
+                "native S21 runtime service is not independently supervised"
+            )
+        pid = int(before["MainPID"])
+        process = Path(f"/proc/{pid}")
+        executable = process / "exe"
+        expected = Path("/usr/lib/linura") / image
+        provision.require_root_file(expected)
+        installed = expected.stat()
+
+        def exact_process_uid() -> bool:
+            return (
+                properties_from_proc(process / "status").get("Uid", "").split()
+                == [str(uid)] * 4
+            )
+
+        if not 1 < pid < 2**31 or not exact_process_uid():
+            raise RuntimeError("native S21 runtime executes as another service owner")
+        with executable.open("rb") as stream:
+            pinned = os.fstat(stream.fileno())
+            if (pinned.st_dev, pinned.st_ino, pinned.st_size) != (
+                installed.st_dev,
+                installed.st_ino,
+                installed.st_size,
+            ) or not 1 <= pinned.st_size <= 256 * 1024 * 1024:
+                raise RuntimeError(
+                    "native S21 runtime executes another immutable binary"
+                )
+            value = hashlib.file_digest(stream, "sha256").hexdigest()
+            after = os.fstat(stream.fileno())
+        live = executable.stat()
+        if (
+            (live.st_dev, live.st_ino, live.st_size, live.st_ctime_ns)
+            != (pinned.st_dev, pinned.st_ino, pinned.st_size, pinned.st_ctime_ns)
+            or after.st_ctime_ns != pinned.st_ctime_ns
+            or properties(*query) != before
+            or not exact_process_uid()
+            or (role == "authority" and value != authority_sha)
+        ):
+            raise RuntimeError("native S21 runtime identity changed during observation")
+        result[role] = {
+            "pid": pid,
+            "invocation": before["InvocationID"],
+            "sha256": value,
+        }
+    if provision.BOOT_ID.read_text(encoding="ascii").strip() != boot:
+        raise RuntimeError("native S21 runtime observation changed boot")
+    return {"source_sha": source, "boot_id": boot, "services": result}
+
+
 def inspect() -> dict[str, object]:
     spec = importlib.util.spec_from_file_location(
         "s17_guest_provision", ROOT / "provision-native-session.py"
@@ -562,7 +665,7 @@ def inspect() -> dict[str, object]:
         time.time_ns() // 1_000_000,
     )
     native_loader_refusal = inspect_native_egl_override_refusal(leader)
-    return {
+    report: dict[str, object] = {
         "schema_version": 1,
         "claim": "native-session-bootstrap-only",
         "session": facts,
@@ -581,6 +684,12 @@ def inspect() -> dict[str, object]:
         "s17_complete": False,
         "release_support_promotion": False,
     }
+    if (
+        provision.S21_AUTHORITY_MARKER.exists()
+        or provision.S21_AUTHORITY_MARKER.is_symlink()
+    ):
+        report["s21_runtime_binding"] = inspect_s21_runtime(provision, boot)
+    return report
 
 
 def inspect_native_egl_override_refusal(leader: int) -> dict[str, object]:
