@@ -9,7 +9,7 @@ case_id="${1:-kernel-connector}"
 [[ $# -le 1 ]]
 case "$case_id" in
     kernel-connector) bundle_sha="" ;;
-    unlocked-two-output-apply-keep | locked-two-output-apply-keep | explicit-revert | confirmation-expiry)
+    unlocked-two-output-apply-keep | locked-two-output-apply-keep | explicit-revert | confirmation-expiry | layout-disable | layout-mirror | layout-scale | layout-transform | root-only-kept-adoption | archive-storage-full-refusal | pending-secondary-hotplug | compositor-loss-original-restoration | control-loss-during-original-restoration | control-loss-after-ordinary-current-commit | control-loss-before-released-metadata | compositor-replacement-kept-adoption | stale-display-boot-fence | corrupt-display-journal-cold-start | torn-display-journal-cold-start | native-owner-loss-during-apply | locked-display-power-and-focus-conflict)
         : "${S21_STAGE_BUNDLE:?}"
         [[ "$S21_STAGE_BUNDLE" == "$LINURA_WORK_DIR/s21-layout-bundle.tar" &&
             -f "$S21_STAGE_BUNDLE" && ! -L "$S21_STAGE_BUNDLE" ]]
@@ -48,7 +48,7 @@ cleanup() {
     fi
     # All files in these directories were created by this invocation. In
     # particular, do not retain the guest host key or its cloud-init seed.
-    rm -f -- "$working"/{user-data,meta-data,network-config,login,login.pub,host,host.pub,known-hosts,qemu.log,bootstrap.json}
+    rm -f -- "$working"/{user-data,meta-data,network-config,login,login.pub,host,host.pub,known-hosts,qemu.log,bootstrap.json,cloud-status.json}
     rm -f -- "$disks"/{disk.qcow2,seed.img}
     rm -f -- "$scratch"/{display.sock,qmp.sock}
     rmdir -- "$working" "$disks" "$scratch"
@@ -63,7 +63,7 @@ ssh-keygen -q -t ed25519 -N '' -f "$working/login"
 ssh-keygen -q -t ed25519 -N '' -f "$working/host"
 printf '[127.0.0.1]:2223 %s\n' "$(cat "$working/host.pub")" >"$working/known-hosts"
 
-python3 -I -S - "$working" "$SOURCE_SHA" "$bundle_sha" <<'PY'
+python3 -I -S - "$working" "$SOURCE_SHA" "$bundle_sha" "$case_id" <<'PY'
 import base64
 import json
 import subprocess
@@ -73,6 +73,7 @@ from pathlib import Path
 work = Path(sys.argv[1])
 sha = sys.argv[2]
 bundle = sys.argv[3]
+case = sys.argv[4]
 root = Path('qualification/v010/session-security')
 observer = f'/opt/linura-source/{root}/s21_drm_connectors.py'
 
@@ -94,19 +95,50 @@ if bundle:
         f'/opt/linura-source/{root}/check-native-session.py',
         f'/opt/linura-source/{root}/native-auth-fixture.py set-response',
         f'/opt/linura-source/{root}/native-auth-fixture.py clear-response',
+        f'/opt/linura-source/{root}/native-auth-fixture.py display-diagnostics',
         f'/opt/linura-source/{root}/native-assistive-fixture.py locked',
+        f'/opt/linura-source/{root}/native-assistive-fixture.py display-prompt',
     )]
+    if case in ('root-only-kept-adoption', 'archive-storage-full-refusal'):
+        sudo.extend(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/{name}' for name in (
+            'replace-s21-protection.py',
+            'observe-s21-archive.py',
+        ))
+    if case == 'archive-storage-full-refusal':
+        sudo.extend(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/replace-s21-protection.py {fault}' for fault in (
+            'archive-store', 'archive-full', 'archive-clear',
+        ))
+    if case in ('compositor-loss-original-restoration', 'control-loss-during-original-restoration', 'compositor-replacement-kept-adoption'):
+        sudo.append(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/replace-s21-protection.py compositor')
+    histories = {
+        'control-loss-during-original-restoration': 'restoration-history',
+        'control-loss-after-ordinary-current-commit': 'ordinary-current-history',
+        'control-loss-before-released-metadata': 'ordinary-final-history',
+    }
+    if case in histories:
+        sudo.extend(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/{action}' for action in (
+            'replace-s21-protection.py control', f'observe-s21-archive.py {histories[case]}',
+        ))
+    if case == 'corrupt-display-journal-cold-start':
+        sudo.append(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/replace-s21-protection.py corrupt-journal')
+    if case == 'torn-display-journal-cold-start':
+        sudo.append(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/replace-s21-protection.py torn-journal')
+    if case == 'native-owner-loss-during-apply':
+        sudo.append(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/replace-s21-protection.py owner')
+    if case == 'stale-display-boot-fence':
+        sudo.append('ALL=(root) NOPASSWD: /usr/bin/systemctl start linura-authorityd.service')
 else:
     for name in ('provision-native-session.py', 's21_drm_connectors.py'):
         script = root / name
         payload = subprocess.check_output(['/usr/bin/git', 'show', f'{sha}:{script}'], timeout=5)
         files.append(root_file(f'/opt/linura-source/{script}', payload))
 
+login = dict(name='linura', shell='/bin/bash', lock_passwd=True, sudo=sudo,
+             ssh_authorized_keys=[(work / 'login.pub').read_text().strip()])
+if bundle:
+    login['groups'] = ['wheel', 'video']
 config = {
-    'users': [dict(name='linura', shell='/bin/bash', lock_passwd=True,
-                   groups=['wheel', 'video'] if bundle else [],
-                   sudo=sudo,
-                   ssh_authorized_keys=[(work / 'login.pub').read_text().strip()])],
+    'users': [login],
     'ssh_pwauth': False,
     'disable_root': True,
     'ssh_publish_hostkeys': dict(enabled=False),
@@ -159,7 +191,36 @@ until timeout --kill-after=1s 5s "${guest_ssh[@]}" true >/dev/null 2>&1; do
     fi
     sleep 1
 done
-timeout --kill-after=2s 180s "${guest_ssh[@]}" 'cloud-init status --wait' >&2
+if timeout --kill-after=2s 180s "${guest_ssh[@]}" \
+    'cloud-init status --wait --format=json' >"$working/cloud-status.json"; then
+    echo 'S21 DRM guest cloud-init completed' >&2
+else
+    status=$?
+    # Never retain raw cloud-init diagnostics. They can include seed fields.
+    python3 -I -S - "$status" "$working/cloud-status.json" >&2 <<'PY'
+import json
+import re
+import sys
+
+try:
+    with open(sys.argv[2], 'rb') as stream:
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise ValueError()
+    details = json.loads(raw)
+    state = details.get('extended_status', '')
+    if state not in ('degraded done', 'error - done', 'error - running', 'running', 'done', 'disabled'):
+        state = 'unclassified'
+    modules = sorted(set(re.findall(
+        r'\bcc_(?:write_files|ssh|users_groups|set_hostname|update_hostname|growpart|resizefs|bootcmd|runcmd|scripts_user|package_update_upgrade_install)\b',
+        raw.decode('utf-8'),
+    )))
+    print(f'S21 DRM guest cloud-init refused, exit={sys.argv[1]}, state={state}, modules={",".join(modules)}')
+except (OSError, ValueError, AttributeError):
+    print(f'S21 DRM guest cloud-init refused, exit={sys.argv[1]}, diagnostics unavailable')
+PY
+    exit "$status"
+fi
 boot_id="$(timeout --kill-after=1s 5s "${guest_ssh[@]}" 'cat /proc/sys/kernel/random/boot_id')"
 [[ "$boot_id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
 if [[ -n "$bundle_sha" ]]; then

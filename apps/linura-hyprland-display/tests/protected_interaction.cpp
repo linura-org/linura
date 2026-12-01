@@ -270,6 +270,24 @@ void focusInputAndNativeLifetimeDriftInvalidateTheProof()
     assert(value.refresh(inventory(), {11'000, 2000}));
     assert(!value.refresh(inventory(), {11'000, 1999}));
 }
+void onlyAdmittedKeyboardFocusAdvancesTheProof()
+{
+    auto value = conversation();
+    ready(value);
+    const auto original = value.epoch();
+    assert(!value.routeFocus(false, true, std::nullopt)); // Ordinary pointer target.
+    assert(!value.routeFocus(true, true, std::nullopt));  // Ordinary keyboard target.
+    assert(!value.routeFocus(true, true, OutputKey{99, 99}));
+    assert(value.routeFocus(false, true, Two));
+    assert(value.routeFocus(false, false, std::nullopt));
+    assert(value.eligible(original, inventory(), {10'000, 1000}));
+    assert(value.routeFocus(true, true, Two));
+    assert(!value.eligible(original, inventory(), {10'000, 1000}));
+    const auto replacement = value.epoch();
+    assert(value.eligible(replacement, inventory(), {10'000, 1000}));
+    assert(value.routeFocus(true, false, std::nullopt));
+    assert(!value.eligible(replacement, inventory(), {10'000, 1000}));
+}
 void malformedOrUnqualifiedStateIsNeverReady()
 {
     for (unsigned which = 0; which < 10; ++which) {
@@ -341,5 +359,6 @@ int main()
     purposeAndProofCannotBeSubstitutedOrReused();
     consumedPresentationCanRepaintWithoutRearmingProof();
     focusInputAndNativeLifetimeDriftInvalidateTheProof();
+    onlyAdmittedKeyboardFocusAdvancesTheProof();
     malformedOrUnqualifiedStateIsNeverReady();
 }

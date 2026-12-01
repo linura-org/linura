@@ -945,6 +945,31 @@ fn verify_retirement_dispatch(
     }
     assert_eq!(port.0, [handoff.dispatch_digest]);
     let mut verifier = RetirementVerifier::default();
+    #[derive(Debug, Default)]
+    struct ArchivePort(Vec<[linura_provider_sdk::ComponentDigest; 3]>);
+    impl linura_control::KeptPredecessorArchivalPort for ArchivePort {
+        fn archive_kept_predecessor(
+            &mut self,
+            archive: linura_control::VerifiedKeptPredecessorArchival<'_>,
+        ) -> Result<linura_provider_sdk::ComponentDigest, String> {
+            assert_ne!(archive.deadline().0, 0);
+            assert_ne!(archive.deadline().1, 0);
+            self.0.push(archive.scope());
+            Ok(linura_provider_sdk::ComponentDigest::from_bytes([61; 32]))
+        }
+    }
+    let mut archive = ArchivePort::default();
+    assert!(
+        restarted
+            .archive_kept_predecessor(
+                &principal(),
+                &handoff.request_id,
+                &mut verifier,
+                &mut archive,
+            )
+            .is_err()
+    );
+    assert!(archive.0.is_empty());
     for fault in 1..=3 {
         verifier.fault = fault;
         assert!(
@@ -978,7 +1003,29 @@ fn verify_retirement_dispatch(
         value(store.snapshot(&handoff.transaction_id)).state,
         TransactionState::Committed
     );
+    assert_eq!(
+        value(restarted.archive_kept_predecessor(
+            &principal(),
+            &handoff.request_id,
+            &mut verifier,
+            &mut archive,
+        )),
+        linura_provider_sdk::ComponentDigest::from_bytes([61; 32]),
+    );
+    assert_eq!(archive.0.len(), 1);
+    assert_eq!(archive.0[0][1], handoff.dispatch_digest);
     verifier.fault = 1;
+    assert!(
+        restarted
+            .archive_kept_predecessor(
+                &principal(),
+                &handoff.request_id,
+                &mut verifier,
+                &mut archive,
+            )
+            .is_err()
+    );
+    assert_eq!(archive.0.len(), 1);
     assert!(
         restarted
             .reconcile_kept_predecessor_retirement(
