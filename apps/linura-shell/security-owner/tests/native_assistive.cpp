@@ -140,6 +140,20 @@ int main(int argc, char **argv)
         g_variant_unref(words);
         g_variant_unref(state);
     }
+    for (bool blocked : {true, false}) {
+        model.projection.reviewBlocked = blocked;
+        GVariant *state = owned(model.method(1, Accessible, "GetState", empty));
+        GVariant *words = g_variant_get_child_value(state, 0);
+        gsize count = 0;
+        const auto *flags =
+            static_cast<const guint32 *>(g_variant_get_fixed_array(words, &count, sizeof(guint32)));
+        constexpr guint32 visible = (1U << 25) | (1U << 30);
+        constexpr guint32 actionable = (1U << 8) | (1U << 24);
+        assert(count == 2 && (flags[0] & visible) == visible && flags[1] == 0);
+        assert((flags[0] & actionable) == (blocked ? 0U : actionable));
+        g_variant_unref(words);
+        g_variant_unref(state);
+    }
     model.projection.heading.clear();
     assert(!model.property(0, Accessible, "Name"));
     assert(!model.method(0, Accessible, "GetChildren", empty));

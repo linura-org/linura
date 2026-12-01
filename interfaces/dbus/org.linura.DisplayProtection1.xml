@@ -51,6 +51,14 @@
       <arg name="inventory_digest" type="s" direction="out"/>
       <arg name="retirement_receipt" type="s" direction="out"/>
     </method>
+    <method name="ArchiveKeptRetirement">
+      <!-- Scoped to the exact completed retirement and current replacement. -->
+      <arg name="adoption_dispatch" type="s" direction="in"/>
+      <arg name="retirement_dispatch" type="s" direction="in"/>
+      <arg name="retirement_receipt" type="s" direction="in"/>
+      <arg name="deadline_unix_and_boot_ms" type="(tt)" direction="in"/>
+      <arg name="archive_digest" type="s" direction="out"/>
+    </method>
     <method name="ObserveKeptAdoptionLease">
       <!-- Supervised Control only. Checks the live retained kernel endpoint of
            the exact recovery startup invocation. No ownership or grant. -->

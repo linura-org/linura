@@ -327,6 +327,24 @@ def _scanout_rows(device: str, connectors: list[dict]) -> list[dict]:
         os.close(descriptor)
 
 
+def _routes_without_framebuffer(scanouts: list[dict]) -> list[tuple]:
+    return [
+        (
+            row["connector_id"],
+            row["encoder_id"],
+            row["crtc_id"],
+            None
+            if row["mode"] is None
+            else {
+                key: value
+                for key, value in row["mode"].items()
+                if key != "framebuffer_id"
+            },
+        )
+        for row in scanouts
+    ]
+
+
 def sample(source_sha: str, *, scanout: bool = False) -> dict:
     if re.fullmatch(r"[0-9a-f]{40}", source_sha) is None or int(source_sha, 16) == 0:
         raise RuntimeError("S21 DRM observation requires an exact source identity")
@@ -343,33 +361,63 @@ def sample(source_sha: str, *, scanout: bool = False) -> dict:
     ):
         raise RuntimeError("S21 DRM observation requires a native boot identity")
     # Virtio can publish a DRM event before consumers refresh the connector's
-    # cached sysfs status. Preserve the hotplug probe. The scanout path uses
-    # count-only connector queries and checks the complete route twice.
+    # cached sysfs status. Keep the kernel-only probe single-shot. For scanout
+    # inspection a framebuffer may flip while the active output inventory is
+    # unchanged. Discard that entire read and take a fresh, complete sample of
+    # the same card and connectors inside the first attempt's deadline.
     device, rows = connector_rows(detect=not scanout)
-    sequence = number(read_field(UEVENT, 24), 2**64 - 1)
-    scanouts = _scanout_rows(device, rows) if scanout else None
-    if (
-        connector_rows() != (device, rows)
-        or (scanout and _scanout_rows(device, rows) != scanouts)
-        or number(read_field(UEVENT, 24), 2**64 - 1) != sequence
-        or read_field(BOOT, 64) != boot
-    ):
-        raise RuntimeError("S21 DRM changed during connector observation")
-    ended_wall = time.time_ns()
-    ended_boot = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
-    if not (
-        0 <= ended_wall - started_wall < DEADLINE_NS
-        and 0 <= ended_boot - started_boot < DEADLINE_NS
-    ):
-        raise RuntimeError("S21 DRM connector observation expired")
+    sampled_wall, sampled_boot = started_wall, started_boot
+    previous_sequence = 0
+    anchored_routes = None
+    for _ in range(3 if scanout else 1):
+        sequence = number(read_field(UEVENT, 24), 2**64 - 1)
+        if sequence < previous_sequence:
+            raise RuntimeError("S21 DRM changed during connector observation")
+        scanouts = _scanout_rows(device, rows) if scanout else None
+        if scanouts is not None:
+            routes = _routes_without_framebuffer(scanouts)
+            if anchored_routes is not None and anchored_routes != routes:
+                raise RuntimeError("S21 DRM changed during connector observation")
+            anchored_routes = routes
+        if connector_rows() != (device, rows):
+            raise RuntimeError("S21 DRM changed during connector observation")
+        other_scanouts = _scanout_rows(device, rows) if scanout else None
+        if (
+            scanouts is not None
+            and other_scanouts is not None
+            and anchored_routes != _routes_without_framebuffer(other_scanouts)
+        ):
+            raise RuntimeError("S21 DRM changed during connector observation")
+        later_sequence = number(read_field(UEVENT, 24), 2**64 - 1)
+        if (
+            (not scanout and later_sequence != sequence)
+            or later_sequence < sequence
+            or read_field(BOOT, 64) != boot
+        ):
+            raise RuntimeError("S21 DRM changed during connector observation")
+        ended_wall = time.time_ns()
+        ended_boot = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+        if not (
+            started_wall <= sampled_wall <= ended_wall < started_wall + DEADLINE_NS
+            and started_boot <= sampled_boot <= ended_boot < started_boot + DEADLINE_NS
+        ):
+            raise RuntimeError("S21 DRM connector observation expired")
+        if later_sequence == sequence and other_scanouts == scanouts:
+            break
+        previous_sequence = later_sequence
+        sampled_wall, sampled_boot = ended_wall, ended_boot
+        if connector_rows() != (device, rows):
+            raise RuntimeError("S21 DRM changed during connector observation")
+    else:
+        raise RuntimeError("S21 DRM scanout remained unstable within its deadline")
     evidence = dict(
         schema_version=1,
         claim="kernel-connector-connection-only",
         source_sha=source_sha,
         boot_id=boot.decode("ascii").rstrip(),
         uevent_sequence=sequence,
-        sampled_unix_ns=started_wall,
-        sampled_boot_ns=started_boot,
+        sampled_unix_ns=sampled_wall,
+        sampled_boot_ns=sampled_boot,
         drm_device=device,
         connectors=rows,
     )
@@ -736,6 +784,39 @@ def _host_hotplug(args: argparse.Namespace) -> dict:
         return result
 
 
+def qualification_connector_transition(args: argparse.Namespace, action: str) -> dict:
+    """Observe one fixed connector change against the same disposable guest."""
+    state = {
+        "disconnect-secondary": "disconnected",
+        "reconnect-secondary": "connected",
+    }[action]
+    original = "connected" if state == "disconnected" else "disconnected"
+    adapter = _display_console_module()
+    ssh = _guest_ssh(args)
+    with adapter.DisplayConsole(args.display_bus_socket, args.qemu_pid) as console:
+        deadline = time.monotonic() + DEADLINE_NS / 1_000_000_000
+        console.require_disposable_launch(deadline)
+
+        def observe(until: float) -> dict:
+            console.require_current(until)
+            raw = adapter.bounded_command(ssh, until)
+            report = json.loads(raw, object_pairs_hook=_closed_pairs)
+            if not isinstance(report, dict):
+                raise RuntimeError(
+                    "S21 DRM guest response must be a single observation"
+                )
+            return report
+
+        before = observe(deadline)
+        _verify_samples([before], args.source_sha, args.boot_id, (original,))
+        console.change(action, deadline)
+        after = _after_hotplug(
+            observe, before, state, deadline, args.source_sha, args.boot_id
+        )
+        console.require_current(deadline)
+        return {"before": before, "after": after}
+
+
 def verify_scanout(report: dict, source_sha: str, boot_id: str) -> None:
     if report.get("claim") != "kernel-scanout-state-only":
         raise RuntimeError("S21 DRM scanout report has another purpose")
@@ -798,11 +879,12 @@ def verify_scanout(report: dict, source_sha: str, boot_id: str) -> None:
             raise RuntimeError("S21 DRM scanout mode evidence is invalid")
 
 
-def _host_scanout(args: argparse.Namespace) -> dict:
+def _host_scanout(args: argparse.Namespace, deadline: float | None = None) -> dict:
     adapter = _display_console_module()
     ssh = _guest_ssh(args)
     ssh[-1] += " observe-scanout"
-    deadline = time.monotonic() + DEADLINE_NS / 1_000_000_000
+    if deadline is None:
+        deadline = time.monotonic() + DEADLINE_NS / 1_000_000_000
     with adapter.DisplayConsole(args.display_bus_socket, args.qemu_pid) as console:
         console.require_disposable_launch(deadline)
         raw = adapter.bounded_command(ssh, deadline)
