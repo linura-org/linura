@@ -1141,9 +1141,6 @@ fn open_root_directory(path: &str) -> Result<OwnedFd, String> {
     }
     Ok(fd)
 }
-fn valid_name(name: &[u8]) -> bool {
-    named_kind(name).is_ok()
-}
 fn record_metadata(stat: &fs::Stat, uid: u32) -> Result<(), String> {
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
         || stat.st_uid != uid
@@ -1214,6 +1211,51 @@ fn read_named_record(
         dispatch,
         check_kind_record(record, uid, &dispatch, kind)?,
     ))
+}
+
+fn visit_checkpoint_history_at(
+    fd: &OwnedFd,
+    uid: u32,
+    visit: impl FnMut(&std::ffi::CStr, Kind, ComponentDigest, &[u8]) -> Result<(), String>,
+) -> Result<usize, String> {
+    // Callers hold the active-directory lock, so a compound archive publish
+    // and sweep cannot make a record disappear across this read.
+    visit_checkpoint_history_with_archives(fd, uid, archive::root_archived_members(fd, uid)?, visit)
+}
+
+fn visit_checkpoint_history_with_archives(
+    fd: &OwnedFd,
+    uid: u32,
+    mut archived: BTreeMap<String, Vec<u8>>,
+    mut visit: impl FnMut(&std::ffi::CStr, Kind, ComponentDigest, &[u8]) -> Result<(), String>,
+) -> Result<usize, String> {
+    let mut live_count = 0;
+    for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
+        let entry = entry.map_err(|_| unavailable())?;
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        live_count += 1;
+        if live_count > MAX_RECORDS {
+            return Err(unavailable());
+        }
+        let (kind, dispatch, bytes) = read_named_record(fd, uid, name)?;
+        let key = name.to_str().map_err(|_| unavailable())?;
+        if archived
+            .remove(key)
+            .is_some_and(|retained| retained != bytes)
+        {
+            return Err(unavailable());
+        }
+        visit(name, kind, dispatch, &bytes)?;
+    }
+    for (name, bytes) in archived {
+        let name = std::ffi::CString::new(name).map_err(|_| unavailable())?;
+        let (kind, dispatch) = named_kind(name.to_bytes())?;
+        visit(&name, kind, dispatch, &bytes)?;
+    }
+    Ok(live_count)
 }
 
 fn load_at(fd: &OwnedFd, uid: u32, dispatch: &ComponentDigest) -> Result<Vec<u8>, String> {
@@ -1312,27 +1354,12 @@ fn reserve_kind_at(
         let mut root_held_seen = false;
         let mut release_reserved_seen = false;
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            let name = entry.file_name();
-            if matches!(name.to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count >= MAX_RECORDS || !valid_name(name.to_bytes()) {
-                return Err(unavailable());
-            }
-            // Corruption, an incomplete publication, substituted path or
-            // unexpected ownership fences future writes. Never clean it up.
-            // Inspect type before opening, so a malformed device/FIFO entry
-            // cannot turn a history scan into a native device operation.
-            let (old_kind, _, previous) = read_named_record(fd, uid, name)?;
-            lineage.observe(old_kind, &previous)?;
+        let count = visit_checkpoint_history_at(fd, uid, |_, old_kind, _, previous| {
+            lineage.observe(old_kind, previous)?;
             if let Some(terminal) = &terminal {
                 let material = terminal.decoded_material()?;
                 if old_kind == Kind::Restoration {
-                    let retained = NativeDisplayRestorationReservation::decode(&previous)?;
+                    let retained = NativeDisplayRestorationReservation::decode(previous)?;
                     if retained
                         .decoded_material()?
                         .recovery_scope()
@@ -1349,7 +1376,7 @@ fn reserve_kind_at(
                     }
                 }
                 if old_kind == Kind::Finalization {
-                    let old = NativeDisplayFinalizationReservation::decode(&previous)?;
+                    let old = NativeDisplayFinalizationReservation::decode(previous)?;
                     let old = old.decoded_material()?;
                     if matches!(
                         kind,
@@ -1413,7 +1440,7 @@ fn reserve_kind_at(
                 release_reserved_seen = true;
             }
             if kind == Kind::Finalization && old_kind == Kind::Quiescence {
-                let old = NativeDisplayFinalizationReservation::decode(&previous)?;
+                let old = NativeDisplayFinalizationReservation::decode(previous)?;
                 let old = old.decoded_material()?;
                 let current = terminal
                     .as_ref()
@@ -1425,7 +1452,7 @@ fn reserve_kind_at(
             }
             if kind == Kind::Restoration && old_kind == Kind::Restoration {
                 let new = NativeDisplayRestorationReservation::decode(payload)?;
-                let old = NativeDisplayRestorationReservation::decode(&previous)?;
+                let old = NativeDisplayRestorationReservation::decode(previous)?;
                 let new = new.decoded_material()?;
                 let old = old.decoded_material()?;
                 if new.original_dispatch() == old.original_dispatch() {
@@ -1435,6 +1462,10 @@ fn reserve_kind_at(
                     return Err(unavailable());
                 }
             }
+            Ok(())
+        })?;
+        if count >= MAX_RECORDS {
+            return Err(unavailable());
         }
         // Validate the prospective complete lineage under the SAME exclusive
         // publication lock. New completion records cannot be published as
@@ -1569,20 +1600,7 @@ fn read_ordinary_release_state_at(
     fs::flock(fd, FlockOperation::NonBlockingLockShared).map_err(|_| unavailable())?;
     let result = (|| {
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            let name = entry.file_name();
-            if matches!(name.to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, bytes) = read_named_record(fd, uid, name)?;
-            lineage.observe(kind, &bytes)?;
-        }
+        visit_checkpoint_history_at(fd, uid, |_, kind, _, bytes| lineage.observe(kind, bytes))?;
         lineage.verify()?;
         let Some(record) = lineage.ordinary_releases.remove(scope.original_dispatch()) else {
             return Ok(None);
@@ -1643,20 +1661,7 @@ fn read_ordinary_completion_at(
     fs::flock(fd, FlockOperation::NonBlockingLockShared).map_err(|_| unavailable())?;
     let result = (|| {
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            let name = entry.file_name();
-            if matches!(name.to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, bytes) = read_named_record(fd, uid, name)?;
-            lineage.observe(kind, &bytes)?;
-        }
+        visit_checkpoint_history_at(fd, uid, |_, kind, _, bytes| lineage.observe(kind, bytes))?;
         lineage.verify()?;
         let Some(record) = lineage
             .ordinary_completion_prepared
@@ -1718,20 +1723,7 @@ fn read_ordinary_power_at(
     fs::flock(fd, FlockOperation::NonBlockingLockShared).map_err(|_| unavailable())?;
     let result = (|| {
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            let name = entry.file_name();
-            if matches!(name.to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, bytes) = read_named_record(fd, uid, name)?;
-            lineage.observe(kind, &bytes)?;
-        }
+        visit_checkpoint_history_at(fd, uid, |_, kind, _, bytes| lineage.observe(kind, bytes))?;
         lineage.verify()?;
         let Some(record) = lineage
             .ordinary_power_prepared
@@ -1794,20 +1786,7 @@ fn read_ordinary_final_at(
     fs::flock(fd, FlockOperation::NonBlockingLockShared).map_err(|_| unavailable())?;
     let result = (|| {
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            let name = entry.file_name();
-            if matches!(name.to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, bytes) = read_named_record(fd, uid, name)?;
-            lineage.observe(kind, &bytes)?;
-        }
+        visit_checkpoint_history_at(fd, uid, |_, kind, _, bytes| lineage.observe(kind, bytes))?;
         lineage.verify()?;
         let Some(record) = lineage
             .ordinary_final_prepared
@@ -1869,20 +1848,7 @@ fn read_ordinary_current_at(
     fs::flock(fd, FlockOperation::NonBlockingLockShared).map_err(|_| unavailable())?;
     let result = (|| {
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            let name = entry.file_name();
-            if matches!(name.to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, bytes) = read_named_record(fd, uid, name)?;
-            lineage.observe(kind, &bytes)?;
-        }
+        visit_checkpoint_history_at(fd, uid, |_, kind, _, bytes| lineage.observe(kind, bytes))?;
         lineage.verify()?;
         let Some(record) = lineage
             .ordinary_current_prepared
@@ -1933,20 +1899,7 @@ fn read_ordinary_root_at(
     fs::flock(fd, FlockOperation::NonBlockingLockShared).map_err(|_| unavailable())?;
     let result = (|| {
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            let name = entry.file_name();
-            if matches!(name.to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, bytes) = read_named_record(fd, uid, name)?;
-            lineage.observe(kind, &bytes)?;
-        }
+        visit_checkpoint_history_at(fd, uid, |_, kind, _, bytes| lineage.observe(kind, bytes))?;
         lineage.verify()?;
         let Some(record) = lineage
             .ordinary_root_prepared
@@ -2069,25 +2022,17 @@ fn read_kept_adoption_inventory_at(
     let result = (|| {
         let mut lineage = TerminalLineage::default();
         let mut members = BTreeMap::new();
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            let name = entry.file_name();
-            if matches!(name.to_bytes(), b"." | b"..") {
-                continue;
-            }
-            if members.len() >= MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, dispatch, bytes) = read_named_record(fd, uid, name)?;
-            lineage.observe(kind, &bytes)?;
-            observe_member(name, kind, dispatch, &bytes)?;
+        visit_checkpoint_history_at(fd, uid, |name, kind, dispatch, bytes| {
+            lineage.observe(kind, bytes)?;
+            observe_member(name, kind, dispatch, bytes)?;
             if members
-                .insert(name.to_bytes().to_vec(), Sha256::digest(&bytes).into())
+                .insert(name.to_bytes().to_vec(), Sha256::digest(bytes).into())
                 .is_some()
             {
                 return Err(unavailable());
             }
-        }
+            Ok(())
+        })?;
         lineage.verify()?;
         let material = record.material()?;
         let predecessor = material.release().lineage().original_dispatch;
@@ -2248,19 +2193,7 @@ fn read_completion_at(
             .as_str()
             .to_owned();
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            if matches!(entry.file_name().to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, bytes) = read_named_record(fd, uid, entry.file_name())?;
-            lineage.observe(kind, &bytes)?;
-        }
+        visit_checkpoint_history_at(fd, uid, |_, kind, _, bytes| lineage.observe(kind, bytes))?;
         lineage.verify()?;
         if lineage
             .restorations
@@ -2307,19 +2240,7 @@ fn read_retirement_phase_at(
             .as_str()
             .to_owned();
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            if matches!(entry.file_name().to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, bytes) = read_named_record(fd, uid, entry.file_name())?;
-            lineage.observe(kind, &bytes)?;
-        }
+        visit_checkpoint_history_at(fd, uid, |_, kind, _, bytes| lineage.observe(kind, bytes))?;
         lineage.verify()?;
         if lineage
             .restorations
@@ -2432,20 +2353,10 @@ fn read_finalization_state_at(
         let mut quiescence = None;
         let mut parent_seen = false;
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            if matches!(entry.file_name().to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, bytes) = read_named_record(fd, uid, entry.file_name())?;
-            lineage.observe(kind, &bytes)?;
+        visit_checkpoint_history_at(fd, uid, |_, kind, _, bytes| {
+            lineage.observe(kind, bytes)?;
             if kind == Kind::Restoration {
-                let parent = NativeDisplayRestorationReservation::decode(&bytes)?;
+                let parent = NativeDisplayRestorationReservation::decode(bytes)?;
                 if parent
                     .decoded_material()?
                     .recovery_scope()
@@ -2459,9 +2370,9 @@ fn read_finalization_state_at(
                 }
             }
             if !matches!(kind, Kind::Finalization | Kind::Quiescence) {
-                continue;
+                return Ok(());
             }
-            let terminal = NativeDisplayFinalizationReservation::decode(&bytes)?;
+            let terminal = NativeDisplayFinalizationReservation::decode(bytes)?;
             if terminal
                 .decoded_material()?
                 .recovery_scope()
@@ -2479,7 +2390,8 @@ fn read_finalization_state_at(
                 }
                 *slot = Some(terminal);
             }
-        }
+            Ok(())
+        })?;
         lineage.verify()?;
         if !parent_seen {
             return Err(unavailable());
@@ -2526,25 +2438,12 @@ fn read_restoration_at(
     let result = (|| {
         let mut found = None;
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            let name = entry.file_name();
-            if matches!(name.to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            // Validate every retained/unknown entry, including unrelated ones.
-            // This query never repairs history or makes room for another write.
-            let (kind, _, payload) = read_named_record(fd, uid, name)?;
-            lineage.observe(kind, &payload)?;
+        visit_checkpoint_history_at(fd, uid, |_, kind, _, payload| {
+            lineage.observe(kind, payload)?;
             if kind != Kind::Restoration {
-                continue;
+                return Ok(());
             }
-            let record = NativeDisplayRestorationReservation::decode(&payload)?;
+            let record = NativeDisplayRestorationReservation::decode(payload)?;
             if record
                 .decoded_material()?
                 .recovery_scope()
@@ -2556,7 +2455,8 @@ fn read_restoration_at(
                 }
                 found = Some(record);
             }
-        }
+            Ok(())
+        })?;
         lineage.verify()?;
         found.ok_or_else(unavailable)
     })();
@@ -2587,7 +2487,7 @@ fn startup_clear_at(fd: &OwnedFd, uid: u32) -> Result<bool, String> {
                 return Ok(false);
             }
         }
-        Ok(true)
+        Ok(archive::root_archived_members(fd, uid)?.is_empty())
     })();
     let unlocked = fs::flock(fd, FlockOperation::Unlock).map_err(|_| unavailable());
     match (result, unlocked) {
@@ -2621,19 +2521,7 @@ fn read_power_retirement_at(
             .as_str()
             .to_owned();
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            if matches!(entry.file_name().to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, bytes) = read_named_record(fd, uid, entry.file_name())?;
-            lineage.observe(kind, &bytes)?;
-        }
+        visit_checkpoint_history_at(fd, uid, |_, kind, _, bytes| lineage.observe(kind, bytes))?;
         lineage.verify()?;
         if lineage
             .restorations
@@ -2700,19 +2588,7 @@ fn read_root_power_retirement_at(
             .as_str()
             .to_owned();
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            if matches!(entry.file_name().to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, bytes) = read_named_record(fd, uid, entry.file_name())?;
-            lineage.observe(kind, &bytes)?;
-        }
+        visit_checkpoint_history_at(fd, uid, |_, kind, _, bytes| lineage.observe(kind, bytes))?;
         lineage.verify()?;
         if lineage
             .restorations
@@ -2771,19 +2647,7 @@ fn read_current_commit_at(
             .as_str()
             .to_owned();
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            if matches!(entry.file_name().to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, bytes) = read_named_record(fd, uid, entry.file_name())?;
-            lineage.observe(kind, &bytes)?;
-        }
+        visit_checkpoint_history_at(fd, uid, |_, kind, _, bytes| lineage.observe(kind, bytes))?;
         lineage.verify()?;
         if lineage
             .restorations
@@ -2853,19 +2717,7 @@ fn read_final_lineage_at<T>(
             .as_str()
             .to_owned();
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            if matches!(entry.file_name().to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, bytes) = read_named_record(fd, uid, entry.file_name())?;
-            lineage.observe(kind, &bytes)?;
-        }
+        visit_checkpoint_history_at(fd, uid, |_, kind, _, bytes| lineage.observe(kind, bytes))?;
         lineage.verify()?;
         if lineage
             .restorations
@@ -2922,19 +2774,9 @@ pub(super) fn reserve_released_current(
         .map_err(|_| unavailable())?;
     let result = (|| {
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(&directory_fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            if matches!(entry.file_name().to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, payload) = read_named_record(&directory_fd, 0, entry.file_name())?;
-            lineage.observe(kind, &payload)?;
-        }
+        visit_checkpoint_history_at(&directory_fd, 0, |_, kind, _, bytes| {
+            lineage.observe(kind, bytes)
+        })?;
         lineage.verify()?;
         let scope = record
             .parent()
@@ -2994,19 +2836,9 @@ pub(super) fn reserve_ordinary_released(
         .map_err(|_| unavailable())?;
     let result = (|| {
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(&directory_fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            if matches!(entry.file_name().to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, payload) = read_named_record(&directory_fd, 0, entry.file_name())?;
-            lineage.observe(kind, &payload)?;
-        }
+        visit_checkpoint_history_at(&directory_fd, 0, |_, kind, _, bytes| {
+            lineage.observe(kind, bytes)
+        })?;
         lineage.verify()?;
         let scope = record.parent().frames().scope().original_dispatch();
         if lineage
@@ -3045,19 +2877,7 @@ pub(super) fn read_ordinary_released(
     fs::flock(&fd, FlockOperation::NonBlockingLockShared).map_err(|_| unavailable())?;
     let result = (|| {
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(&fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            if matches!(entry.file_name().to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, bytes) = read_named_record(&fd, 0, entry.file_name())?;
-            lineage.observe(kind, &bytes)?;
-        }
+        visit_checkpoint_history_at(&fd, 0, |_, kind, _, bytes| lineage.observe(kind, bytes))?;
         lineage.verify()?;
         let result = lineage.ordinary_released.remove(scope.original_dispatch());
         if result
@@ -3140,19 +2960,7 @@ fn read_ordinary_successor_at(
     fs::flock(fd, FlockOperation::NonBlockingLockShared).map_err(|_| unavailable())?;
     let result = (|| {
         let mut lineage = TerminalLineage::default();
-        let mut count = 0;
-        for entry in fs::Dir::read_from(fd).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            if matches!(entry.file_name().to_bytes(), b"." | b"..") {
-                continue;
-            }
-            count += 1;
-            if count > MAX_RECORDS {
-                return Err(unavailable());
-            }
-            let (kind, _, bytes) = read_named_record(fd, uid, entry.file_name())?;
-            lineage.observe(kind, &bytes)?;
-        }
+        visit_checkpoint_history_at(fd, uid, |_, kind, _, bytes| lineage.observe(kind, bytes))?;
         lineage.verify()?;
         let record = if spent {
             lineage
@@ -3178,8 +2986,8 @@ fn read_ordinary_successor_at(
     }
 }
 
-#[cfg(test)]
 mod archive;
+pub(super) use archive::{ARCHIVE_NO_SPACE, archive_retired_predecessor};
 pub(super) mod retirement;
 #[cfg(test)]
 pub(super) mod tests;

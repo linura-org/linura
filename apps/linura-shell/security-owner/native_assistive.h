@@ -14,6 +14,7 @@ struct NativeAssistiveProjection final
     bool visible = false;
     bool accepting = false;
     bool focused = false;
+    bool reviewBlocked = false;
     [[nodiscard]] bool valid() const;
     bool operator==(const NativeAssistiveProjection &) const = default;
 };
