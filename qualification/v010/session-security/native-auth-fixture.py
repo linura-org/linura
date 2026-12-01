@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 from pathlib import Path
+import pwd
 import re
 import stat
 import subprocess
@@ -18,6 +20,27 @@ import sys
 
 ROOT = Path("/opt/linura-source/qualification/v010/session-security")
 ENVIRONMENT = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+DISPLAY_FAILURES = (
+    "owner-window",
+    "owner-wire-status",
+    "owner-wire-poll-expired",
+    "owner-wire-denied",
+    "owner-wire-invalid-status",
+    "owner-wire-roundtrip",
+    "owner-wire-incomplete",
+    "owner-ready-regressed",
+    "owner-focus-epoch",
+    "owner-armed-focus",
+    "owner-review-arm",
+    "compositor-frame-submit",
+    "compositor-frame-present",
+    "compositor-status-refresh",
+    "compositor-cursor-fence",
+    "compositor-wire-begin",
+    "compositor-wire-attach",
+    "compositor-wire-ack",
+    "compositor-wire-status",
+)
 
 
 def require_guest() -> None:
@@ -127,12 +150,45 @@ def operate(action: str, response: bytes | None = None) -> None:
         require_locked_fixture_account()
 
 
+def display_diagnostics() -> None:
+    uid = pwd.getpwnam("linura").pw_uid
+    if not 0 < uid < 2**31:
+        raise RuntimeError("native display diagnostics owner is unsupported")
+    prefix = "linura-s21-display: "
+    wire = subprocess.check_output(
+        [
+            "/usr/bin/journalctl",
+            "--boot=0",
+            "--no-pager",
+            "--quiet",
+            "--output=cat",
+            "--lines=16",
+            "--unit=linura-s17-session.service",
+            f"--unit=linura-security-owner@{uid}.service",
+            "--grep=^" + prefix + "(" + "|".join(DISPLAY_FAILURES) + ")$",
+        ],
+        stdin=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=ENVIRONMENT,
+        timeout=3,
+    )
+    labels = [row.removeprefix(prefix) for row in wire.decode("ascii").splitlines()]
+    if len(labels) > 16 or any(label not in DISPLAY_FAILURES for label in labels):
+        raise RuntimeError("native display diagnostics are malformed")
+    print(json.dumps(labels))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("set-response", "clear-response"))
+    parser.add_argument(
+        "action", choices=("set-response", "clear-response", "display-diagnostics")
+    )
     args = parser.parse_args()
     # Guard BEFORE accepting even bounded secret input in an unexpected context.
     require_guest()
+    if args.action == "display-diagnostics":
+        display_diagnostics()
+        return
     operate(
         args.action,
         sys.stdin.buffer.read(26) if args.action == "set-response" else None,
