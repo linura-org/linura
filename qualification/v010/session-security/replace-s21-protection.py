@@ -1,0 +1,574 @@
+#!/usr/bin/env python3
+"""Replace a fixed display service in the disposable S21 guest."""
+
+from __future__ import annotations
+
+import importlib.util
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import stat
+import subprocess
+import sys
+import time
+
+
+FIXTURE = Path("/opt/linura-source/qualification/v010/session-security")
+PROTECTION = (
+    "linura-display-protection.service",
+    "/usr/lib/linura/linura-executor-session",
+)
+COMPOSITOR = ("linura-s17-session.service", "/usr/bin/Hyprland")
+CONTROL = ("linura-authorityd.service", "/usr/lib/linura/linura-authorityd")
+OWNER_IMAGE = "/usr/lib/linura/linura-security-owner"
+REQUEST_DIRECTORY = Path("/var/lib/linura-authority")
+REQUEST_JOURNAL = "approved-requests.sqlite3"
+MAX_JOURNAL = 8 * 1024 * 1024
+CORRUPT_HEADER = b"LNS21-BAD-SQLITE"
+ARCHIVE_DIRECTORY = Path("/var/lib/linura/display-archives")
+ARCHIVE_VOLUME = Path("/run/linura-s21-archive-volume")
+ARCHIVE_CAPACITY = 8 * 1024 * 1024
+ARCHIVE_FAULTS = (["archive-store"], ["archive-full"], ["archive-clear"])
+
+
+def unit_identity(unit: str, image: str) -> dict:
+    raw = subprocess.check_output(
+        [
+            "/usr/bin/systemctl",
+            "show",
+            "--property=ActiveState,InvocationID,MainPID",
+            unit,
+        ],
+        stdin=subprocess.DEVNULL,
+        timeout=3,
+    )
+    if len(raw) > 256:
+        raise RuntimeError("S21 protection supervisor identity exceeds its bound")
+    rows = [row.split("=", 1) for row in raw.decode("ascii").splitlines()]
+    fields = dict(rows)
+    if (
+        len(rows) != 3
+        or set(fields) != {"ActiveState", "InvocationID", "MainPID"}
+        or fields["ActiveState"] != "active"
+        or re.fullmatch(r"[0-9a-f]{32}", fields["InvocationID"]) is None
+        or int(fields["InvocationID"], 16) == 0
+        or re.fullmatch(r"[1-9][0-9]{0,9}", fields["MainPID"]) is None
+    ):
+        raise RuntimeError("S21 protection supervisor is unavailable")
+    pid = int(fields["MainPID"])
+    expected = Path(image).stat()
+    actual = Path(f"/proc/{pid}/exe").stat()
+    if (expected.st_dev, expected.st_ino) != (actual.st_dev, actual.st_ino):
+        raise RuntimeError("S21 protection supervisor executes another image")
+    return {"invocation": fields["InvocationID"], "pid": pid}
+
+
+def graphical_login(pid: int) -> dict:
+    deadline = time.monotonic() + 10
+    fields = (
+        "Id",
+        "User",
+        "Leader",
+        "Seat",
+        "Service",
+        "Active",
+        "Remote",
+        "Type",
+        "TimestampMonotonic",
+    )
+    while time.monotonic() < deadline:
+        rows = (
+            subprocess.check_output(
+                ["/usr/bin/loginctl", "list-sessions", "--no-legend", "--no-pager"],
+                stdin=subprocess.DEVNULL,
+                timeout=min(2, deadline - time.monotonic()),
+            )
+            .decode("ascii")
+            .splitlines()
+        )
+        if len(rows) > 16:
+            raise RuntimeError("S21 compositor login inventory is ambiguous")
+        for row in rows:
+            session = row.split()[0]
+            if re.fullmatch(r"[a-zA-Z0-9]{1,64}", session) is None:
+                raise RuntimeError("S21 compositor login identity is malformed")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("S21 compositor login observation expired")
+            wire = subprocess.check_output(
+                [
+                    "/usr/bin/loginctl",
+                    "show-session",
+                    session,
+                    "--no-pager",
+                    "--property=" + ",".join(fields),
+                ],
+                stdin=subprocess.DEVNULL,
+                timeout=min(2, remaining),
+            )
+            if len(wire) > 4096:
+                raise RuntimeError("S21 compositor login evidence exceeds its bound")
+            pairs = [line.split("=", 1) for line in wire.decode("ascii").splitlines()]
+            values = dict(pairs)
+            if len(pairs) != len(fields) or set(values) != set(fields):
+                raise RuntimeError("S21 compositor login evidence is incomplete")
+            if values["Leader"] != str(pid) or values["Active"] != "yes":
+                continue
+            if (
+                values["Id"] != session
+                or values["Service"] != "linura-s17-qualification"
+                or values["Remote"] != "no"
+                or values["Type"] != "wayland"
+                or values["Seat"] != "seat0"
+                or re.fullmatch(r"[1-9][0-9]{0,9}", values["User"]) is None
+                or re.fullmatch(r"[1-9][0-9]{0,19}", values["TimestampMonotonic"])
+                is None
+            ):
+                raise RuntimeError("S21 substituted or unsupported compositor login")
+            return {
+                "id": session,
+                "uid": int(values["User"]),
+                "pid": pid,
+                "seat": values["Seat"],
+                "monotonic_usec": int(values["TimestampMonotonic"]),
+            }
+        time.sleep(0.02)
+    raise RuntimeError("S21 replacement lacks its active local Wayland login")
+
+
+def archive_capacity(action: str) -> dict:
+    for path in (*ARCHIVE_DIRECTORY.parents, ARCHIVE_VOLUME.parent):
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise RuntimeError("S21 archive fault has a substituted parent")
+    directory = ARCHIVE_DIRECTORY.lstat()
+    if (
+        not stat.S_ISDIR(directory.st_mode)
+        or directory.st_uid != 0
+        or stat.S_IMODE(directory.st_mode) != 0o700
+        or list(ARCHIVE_DIRECTORY.iterdir())
+    ):
+        raise RuntimeError("S21 archive fault requires the fresh private Root archive")
+    if action == "archive-store":
+        ARCHIVE_VOLUME.mkdir(mode=0o700)
+        subprocess.run(
+            [
+                "/usr/bin/mount",
+                "-t",
+                "tmpfs",
+                "-o",
+                "size=8m,nr_inodes=80,mode=0700,uid=0,gid=0,nodev,nosuid,noexec",
+                "linura-s21-archive",
+                str(ARCHIVE_VOLUME),
+            ],
+            stdin=subprocess.DEVNULL,
+            check=True,
+            timeout=5,
+        )
+        store = ARCHIVE_VOLUME / "store"
+        store.mkdir(mode=0o700)
+        subprocess.run(
+            ["/usr/bin/mount", "--bind", str(store), str(ARCHIVE_DIRECTORY)],
+            stdin=subprocess.DEVNULL,
+            check=True,
+            timeout=5,
+        )
+    expected = os.stat(ARCHIVE_VOLUME / "store", follow_symlinks=False)
+    observed = ARCHIVE_DIRECTORY.stat()
+    if (expected.st_dev, expected.st_ino) != (observed.st_dev, observed.st_ino):
+        raise RuntimeError(
+            "S21 archive fault mount does not bind the exact Root directory"
+        )
+    metrics = os.statvfs(ARCHIVE_DIRECTORY)
+    limit = metrics.f_blocks * metrics.f_frsize
+    if limit != ARCHIVE_CAPACITY:
+        raise RuntimeError(
+            "S21 archive fault does not have the requested finite capacity"
+        )
+    protection = None
+    capacity_file = ARCHIVE_VOLUME / "capacity"
+    if action != "archive-store":
+        protection = unit_identity(*PROTECTION)
+        process_view = (
+            Path(f"/proc/{protection['pid']}/root")
+            .joinpath(*ARCHIVE_DIRECTORY.parts[1:])
+            .stat()
+        )
+        if (process_view.st_dev, process_view.st_ino) != (
+            observed.st_dev,
+            observed.st_ino,
+        ):
+            raise RuntimeError(
+                "S21 archive capacity was not observed by the live Root service"
+            )
+    if action == "archive-full":
+        if metrics.f_bavail * metrics.f_frsize != limit:
+            raise RuntimeError("S21 archive fault volume has another consumer")
+        fd = os.open(
+            capacity_file, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_RDWR, 0o600
+        )
+        try:
+            os.posix_fallocate(fd, 0, limit)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    elif action == "archive-clear":
+        reserved = capacity_file.lstat()
+        if (
+            not stat.S_ISREG(reserved.st_mode)
+            or reserved.st_uid != 0
+            or reserved.st_nlink != 1
+            or reserved.st_size != limit
+            or reserved.st_dev != observed.st_dev
+        ):
+            raise RuntimeError("S21 archive fault capacity reserve changed identity")
+        capacity_file.unlink()
+    available = os.statvfs(ARCHIVE_DIRECTORY).f_bavail * metrics.f_frsize
+    if (
+        available != (0 if action == "archive-full" else limit)
+        or protection is not None
+        and unit_identity(*PROTECTION) != protection
+    ):
+        raise RuntimeError("S21 archive capacity postconditions changed")
+    return {
+        "device": observed.st_dev,
+        "inode": observed.st_ino,
+        "limit": limit,
+        "available": available,
+        "protection": protection,
+    }
+
+
+def kill_service(unit: str, pid: int) -> None:
+    subprocess.run(
+        ["/usr/bin/systemctl", "kill", "--signal=KILL", "--kill-whom=main", unit],
+        stdin=subprocess.DEVNULL,
+        check=True,
+        timeout=5,
+    )
+    deadline = time.monotonic() + 5
+    while Path(f"/proc/{pid}").exists():
+        if time.monotonic() >= deadline:
+            raise RuntimeError("S21 service replacement could not prove exit")
+        time.sleep(0.02)
+
+
+def journal_snapshot(
+    fd: int, owner: int, minimum: int
+) -> tuple[os.stat_result, str, bytes]:
+    meta = os.fstat(fd)
+    if (
+        not stat.S_ISREG(meta.st_mode)
+        or meta.st_uid != owner
+        or stat.S_IMODE(meta.st_mode) != 0o600
+        or meta.st_nlink != 1
+        or not minimum <= meta.st_size <= MAX_JOURNAL
+    ):
+        raise RuntimeError(
+            "S21 fault fixture requires one bounded private request journal"
+        )
+    digest = hashlib.sha256()
+    offset = 0
+    prefix = os.pread(fd, len(CORRUPT_HEADER), 0)
+    while offset < meta.st_size:
+        block = os.pread(fd, min(65536, meta.st_size - offset), offset)
+        if not block:
+            raise RuntimeError("S21 fault fixture observed a truncated request journal")
+        digest.update(block)
+        offset += len(block)
+    end = os.fstat(fd)
+    if end.st_ctime_ns != meta.st_ctime_ns or end.st_size != meta.st_size:
+        raise RuntimeError("S21 request journal changed during independent observation")
+    return meta, digest.hexdigest(), prefix
+
+
+def fault_request_journal(torn: bool) -> dict:
+    unit, image = CONTROL
+    identity = unit_identity(unit, image)
+    owner = pwd.getpwnam("linura-authority").pw_uid
+    subprocess.run(
+        ["/usr/bin/systemctl", "stop", unit],
+        stdin=subprocess.DEVNULL,
+        check=True,
+        timeout=15,
+    )
+    if Path(f"/proc/{identity['pid']}").exists():
+        raise RuntimeError(
+            "S21 request journal fault requires a stopped Control service"
+        )
+    for path in REQUEST_DIRECTORY.parents:
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise RuntimeError("S21 request journal fault has a substituted parent")
+    directory = os.open(REQUEST_DIRECTORY, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        directory_info = os.fstat(directory)
+        if (
+            directory_info.st_uid != owner
+            or stat.S_IMODE(directory_info.st_mode) != 0o700
+        ):
+            raise RuntimeError(
+                "S21 request journal directory is not the supervised store"
+            )
+        if os.listdir(directory).count(REQUEST_JOURNAL) != 1:
+            raise RuntimeError("S21 request journal was never persisted")
+        fd = os.open(
+            REQUEST_JOURNAL,
+            os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+            dir_fd=directory,
+        )
+        try:
+            initial, before, header = journal_snapshot(fd, owner, 4096)
+            sqlite_header = b"SQLite format 3\0"
+            if header != sqlite_header:
+                raise RuntimeError("S21 fault fixture expected a real SQLite journal")
+            expected_size = initial.st_size
+            expected_header = CORRUPT_HEADER
+            if torn:
+                # Retain the real page prefix but discard the remainder of
+                # even the first page. The cold service must handle a partial file.
+                expected_size = 512
+                expected_header = sqlite_header
+                os.ftruncate(fd, expected_size)
+            elif os.pwrite(fd, CORRUPT_HEADER, 0) != len(CORRUPT_HEADER):
+                raise RuntimeError("S21 request journal fault did not reach storage")
+            os.fsync(fd)
+            faulted, rejected, header = journal_snapshot(fd, owner, expected_size)
+            if (
+                rejected == before
+                or header != expected_header
+                or faulted.st_size != expected_size
+            ):
+                raise RuntimeError("S21 request journal fault readback differs")
+            attempt = subprocess.run(
+                ["/usr/bin/systemctl", "start", unit],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=25,
+            )
+            state = subprocess.check_output(
+                [
+                    "/usr/bin/systemctl",
+                    "show",
+                    "--property=MainPID,ActiveState,Result,ExecMainStatus,ExecMainPID",
+                    unit,
+                ],
+                stdin=subprocess.DEVNULL,
+                timeout=3,
+            )
+            fields = state.splitlines()
+            failed = [
+                line
+                for line in fields
+                if re.fullmatch(rb"ExecMainPID=[1-9][0-9]{0,9}", line)
+            ]
+            if (
+                len(state) > 1024
+                or attempt.returncode != 1
+                or len(failed) != 1
+                or len(fields) != 5
+                or set(fields) - set(failed)
+                != {
+                    b"MainPID=0",
+                    b"ActiveState=failed",
+                    b"Result=exit-code",
+                    b"ExecMainStatus=1",
+                }
+            ):
+                raise RuntimeError(
+                    "S21 Control did not refuse the corrupted durable journal"
+                )
+            failed_pid = failed[0].removeprefix(b"ExecMainPID=").decode("ascii")
+            failure = subprocess.run(
+                [
+                    "/usr/bin/journalctl",
+                    "--boot=0",
+                    "--quiet",
+                    "--no-pager",
+                    "--output=cat",
+                    "--lines=2",
+                    "--unit=" + unit,
+                    "--grep=^linura-authorityd failed closed: cannot open approved structured "
+                    "request journal: durable transaction storage failure: "
+                    "(file is not a database|database disk image is malformed)$",
+                    "_PID=" + failed_pid,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            if (
+                failure.returncode != 0
+                or not failure.stdout
+                or len(failure.stdout) > 1024
+            ):
+                raise RuntimeError(
+                    "S21 cold Control refusal lacks the exact SQLite failure"
+                )
+            observed = os.stat(REQUEST_JOURNAL, dir_fd=directory, follow_symlinks=False)
+            _, after, header = journal_snapshot(fd, owner, expected_size)
+            if (
+                (observed.st_dev, observed.st_ino, observed.st_size)
+                != (initial.st_dev, initial.st_ino, expected_size)
+                or rejected != after
+                or header != expected_header
+            ):
+                raise RuntimeError("S21 Control rewrote the corrupted durable journal")
+            return {
+                "before": before,
+                "faulted": rejected,
+                "after": after,
+                "initial_bytes": initial.st_size,
+                "faulted_bytes": expected_size,
+                "cold_start_exit": 1,
+                "fault_class": "sqlite-cold-refusal",
+            }
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+
+
+def main() -> None:
+    if (
+        sys.argv[1:]
+        not in (
+            [],
+            ["compositor"],
+            ["owner"],
+            ["control"],
+            ["corrupt-journal"],
+            ["torn-journal"],
+            *ARCHIVE_FAULTS,
+        )
+        or Path(__file__) != FIXTURE / "replace-s21-protection.py"
+    ):
+        raise RuntimeError("S21 protection replacement requires its fixed fixture")
+    compositor = sys.argv[1:] == ["compositor"]
+    owner = sys.argv[1:] == ["owner"]
+    control = sys.argv[1:] == ["control"]
+    journal_fault = sys.argv[1:] in (["corrupt-journal"], ["torn-journal"])
+    unit, image = (
+        CONTROL
+        if control or journal_fault
+        else COMPOSITOR
+        if compositor
+        else PROTECTION
+    )
+    if owner:
+        uid = pwd.getpwnam("linura").pw_uid
+        if not 0 < uid < 2**32:
+            raise RuntimeError(
+                "S21 owner replacement requires the disposable graphical login"
+            )
+        unit, image = f"linura-security-owner@{uid}.service", OWNER_IMAGE
+    guard = FIXTURE / "provision-native-session.py"
+    for parent in guard.parents:
+        metadata = parent.lstat()
+        if (
+            not stat.S_ISDIR(metadata.st_mode)
+            or metadata.st_uid != 0
+            or metadata.st_mode & 0o022
+        ):
+            raise RuntimeError("S21 protection guard path is untrusted")
+    metadata = guard.lstat()
+    if (
+        not stat.S_ISREG(metadata.st_mode)
+        or metadata.st_uid != 0
+        or metadata.st_nlink != 1
+        or metadata.st_mode & 0o022
+    ):
+        raise RuntimeError("S21 protection guard is untrusted")
+    spec = importlib.util.spec_from_file_location("provision_native", guard)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("S21 protection fixture guard is unavailable")
+    provision = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(provision)
+    provision.require_disposable_guest()
+    provision.require_root_file(Path(__file__))
+    provision.require_root_file(Path(image))
+    provision.require_root_file(provision.S21_AUTHORITY_MARKER)
+    provision.require_root_file(provision.SOURCE_SHA_FILE)
+    source = provision.SOURCE_SHA_FILE.read_text(encoding="ascii").strip()
+    boot = provision.BOOT_ID.read_text(encoding="ascii").strip()
+    if (
+        re.fullmatch(r"[0-9a-f]{40}", source) is None
+        or re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot) is None
+    ):
+        raise RuntimeError("S21 protection fixture lost exact source or boot identity")
+    with provision.S21_AUTHORITY_MARKER.open("rb") as marker:
+        binding = marker.read(513)
+    if (
+        re.fullmatch(
+            rb"LNS21Q:1\nsource_sha="
+            + source.encode("ascii")
+            + rb"\nboot_id="
+            + boot.encode("ascii")
+            + rb"\nauthority_sha256=[0-9a-f]{64}\n",
+            binding,
+        )
+        is None
+    ):
+        raise RuntimeError("S21 protection fixture has another source or boot binding")
+    if journal_fault:
+        evidence = fault_request_journal(sys.argv[1:] == ["torn-journal"])
+        evidence.update(source_sha=source, boot_id=boot)
+        print(json.dumps(evidence, sort_keys=True))
+        return
+    if sys.argv[1:] in ARCHIVE_FAULTS:
+        evidence = archive_capacity(sys.argv[1])
+        evidence.update(source_sha=source, boot_id=boot)
+        print(json.dumps(evidence, sort_keys=True))
+        return
+    pre = unit_identity(unit, image)
+    report: dict[str, object] = {"source_sha": source, "boot_id": boot, "before": pre}
+    if compositor:
+        provision.inspect_display_candidate(pre["pid"])
+        original_login = graphical_login(pre["pid"])
+    if compositor or owner or control:
+        kill_service(unit, pre["pid"])
+        # A fresh service start is permitted after the exact old process died.
+        # Do not signal a selected PID or start a client-selected command.
+        action = "start"
+    else:
+        action = "restart"
+    subprocess.run(
+        ["/usr/bin/systemctl", action, unit],
+        stdin=subprocess.DEVNULL,
+        check=True,
+        timeout=25,
+    )
+    post = unit_identity(unit, image)
+    if compositor:
+        provision.inspect_display_candidate(post["pid"])
+        replacement_login = graphical_login(post["pid"])
+        if unit_identity(unit, image) != post or (
+            original_login["id"] == replacement_login["id"]
+            or original_login["uid"] != replacement_login["uid"]
+            or original_login["seat"] != replacement_login["seat"]
+            or original_login["monotonic_usec"] >= replacement_login["monotonic_usec"]
+        ):
+            raise RuntimeError(
+                "S21 replaced service did not enter a new same-seat login"
+            )
+        report["login"] = {"before": original_login, "after": replacement_login}
+    if (
+        pre["invocation"] == post["invocation"]
+        or pre["pid"] == post["pid"]
+        or Path(f"/proc/{pre['pid']}").exists()
+        or provision.BOOT_ID.read_text(encoding="ascii").strip() != boot
+    ):
+        raise RuntimeError(
+            "S21 protection fixture did not replace the exact old service"
+        )
+    report["after"] = post
+    print(json.dumps(report, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

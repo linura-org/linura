@@ -27,7 +27,9 @@ mod ordinary_completion;
 mod ordinary_current;
 mod ordinary_handoff;
 mod ordinary_power;
-pub use approval::{NativeDisplayApprovalPurpose, NativeDisplayApprovalRequest};
+pub use approval::{
+    NativeDisplayApprovalBinding, NativeDisplayApprovalPurpose, NativeDisplayApprovalRequest,
+};
 mod continuation;
 mod decision;
 mod safety;

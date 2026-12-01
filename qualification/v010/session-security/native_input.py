@@ -63,6 +63,8 @@ class NativeInput:
         self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._socket.settimeout(2)
         self._sequence = 0
+        self._verified_pid = None
+        self._reset_attempted = False
         self._buffer = bytearray()
         self._events: deque[dict[str, Any]] = deque()
         try:
@@ -74,6 +76,7 @@ class NativeInput:
                 pid, uid, _ = struct.unpack("3i", peer)
                 if expected_pid <= 0 or pid != expected_pid or uid != os.getuid():
                     raise RuntimeError("native input belongs to another QEMU process")
+                self._verified_pid = pid
             greeting = self._read(time.monotonic() + 2)
             if set(greeting) != {"QMP"} or not isinstance(greeting["QMP"], dict):
                 raise RuntimeError("native input QMP greeting is malformed")
@@ -131,6 +134,9 @@ class NativeInput:
             "system_wakeup",
         }:
             raise RuntimeError("unsupported native input mechanism")
+        return self.__exchange(method, arguments)
+
+    def __exchange(self, method: str, arguments: dict[str, Any] | None = None) -> Any:
         self._sequence += 1
         request: dict[str, Any] = {"execute": method, "id": self._sequence}
         if arguments is not None:
@@ -212,7 +218,27 @@ class NativeInput:
             raise RuntimeError("native terminating observation is unsupported")
         expected = "RESET" if purpose == "reboot" else "SHUTDOWN"
         reason = "guest-reset" if purpose == "reboot" else "guest-shutdown"
-        deadline = time.monotonic() + budget
+        self._wait_transition(
+            expected, {"guest": True, "reason": reason}, time.monotonic() + budget
+        )
+
+    def reset_disposable_display(self, console, deadline: float) -> None:
+        # A host fault for the private snapshot-only KVM fixture. No guest
+        # authority, lifecycle port or general monitor command is exposed.
+        if self._verified_pid is None or self._verified_pid != console.pid:
+            raise RuntimeError("native reset has no pinned disposable QEMU")
+        if self._reset_attempted:
+            raise RuntimeError("native reset budget is unavailable")
+        console.require_disposable_launch(deadline)
+        self._reset_attempted = True
+        if self.__exchange("system_reset") != {} or time.monotonic() >= deadline:
+            raise RuntimeError("native reset acknowledgement expired or differs")
+        self._wait_transition(
+            "RESET", {"guest": False, "reason": "host-qmp-system-reset"}, deadline
+        )
+        console.require_current(deadline)
+
+    def _wait_transition(self, expected: str, data: dict, deadline: float) -> None:
         for _ in range(32):
             if time.monotonic() >= deadline:
                 break
@@ -224,9 +250,9 @@ class NativeInput:
             if (
                 set(event) != {"event", "data", "timestamp"}
                 or event["event"] != expected
-                or event["data"] != {"guest": True, "reason": reason}
+                or event["data"] != data
                 or not isinstance(event["data"], dict)
-                or event["data"].get("guest") is not True
+                or event["data"].get("guest") is not data["guest"]
             ):
                 raise RuntimeError("native transition was not the required guest event")
             # Corroboration only. Independent native verification must still

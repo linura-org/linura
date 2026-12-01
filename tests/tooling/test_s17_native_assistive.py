@@ -38,7 +38,12 @@ def report(phase="locked"):
         "release_support_promotion": False,
         **(
             {"native_prompt": {"kind": "response", "uid": 1000, "index": 0, "count": 0}}
-            if phase in codec.POWER_PROMPT_PHASES
+            if phase in codec.NATIVE_PROMPT_PHASES
+            else {}
+        ),
+        **(
+            {"native_display_page": {"index": 1, "count": 5}}
+            if phase == "display-review"
             else {}
         ),
     }
@@ -120,6 +125,43 @@ class NativeAssistiveFixtureTests(unittest.TestCase):
         with patch.object(fixture, "shared") as shared, self.assertRaises(RuntimeError):
             fixture.operate("arbitrary-action")
         shared.assert_not_called()
+
+    def test_display_retries_only_explicit_not_ready_under_the_same_owner(self):
+        class Refused(RuntimeError):
+            def __init__(self, returncode):
+                self.returncode = returncode
+
+        before = (123, "a" * 32, "42")
+        for code, observed, succeeds in (
+            (20, before, True),
+            (20, (124, before[1], "43"), False),
+            (16, before, False),
+        ):
+            port = Mock(CommandRefused=Refused)
+            port.command.side_effect = [
+                Refused(code),
+                json.dumps(report("display-prompt")).encode(),
+            ]
+            with (
+                self.subTest(code=code, observed=observed),
+                patch.object(fixture, "shared", return_value=(port, codec)),
+                patch.object(
+                    fixture, "identity", side_effect=[before, observed, before]
+                ),
+                patch.object(fixture.time, "sleep"),
+            ):
+                if succeeds:
+                    self.assertEqual(
+                        fixture.operate("display-prompt")["phase"], "display-prompt"
+                    )
+                    first, second = port.command.call_args_list
+                    self.assertLessEqual(
+                        second.kwargs["budget"], first.kwargs["budget"]
+                    )
+                else:
+                    with self.assertRaises(RuntimeError):
+                        fixture.operate("display-prompt")
+                    port.command.assert_called_once()
 
     def test_no_type_aliases_extra_fields_or_complete_support_claims_are_evidence(self):
         valid = report()

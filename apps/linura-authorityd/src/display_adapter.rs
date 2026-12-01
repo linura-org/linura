@@ -690,6 +690,19 @@ impl linura_control::KeptPredecessorRetirementPort for SessionExecutorClient {
     }
 }
 
+impl linura_control::KeptPredecessorArchivalPort for SessionExecutorClient {
+    fn archive_kept_predecessor(
+        &mut self,
+        archive: linura_control::VerifiedKeptPredecessorArchival<'_>,
+    ) -> Result<linura_provider_sdk::ComponentDigest, String> {
+        self.channel.archive_kept_retirement(
+            archive.protection(),
+            archive.scope(),
+            archive.deadline(),
+        )
+    }
+}
+
 impl linura_control::KeptAdoptionCompletionPort for SessionExecutorClient {
     fn finish_kept_adoption(
         &mut self,
