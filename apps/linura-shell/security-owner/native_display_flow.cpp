@@ -11,9 +11,15 @@
 #include <QThread>
 #include <QtEndian>
 #include <algorithm>
+#include <cstdio>
 
 namespace Linura::SecurityOwner {
 namespace {
+void displayReadinessFailed(const char *stage)
+{
+    std::fprintf(stderr, "linura-s21-display: %s\n", stage);
+}
+
 QString transaction(const NativeApprovalScope &scope)
 {
     QCryptographicHash hash(QCryptographicHash::Sha256);
@@ -219,11 +225,13 @@ bool NativeDisplayFlow::refreshPresentation()
 void NativeDisplayFlow::pulse()
 {
     if (!window()) {
+        displayReadinessFailed("owner-window");
         cancel();
         return;
     }
     const auto status = backend_.protectedDisplayStatus();
     if (!status) {
+        displayReadinessFailed("owner-wire-status");
         cancel();
         return;
     }
@@ -232,16 +240,36 @@ void NativeDisplayFlow::pulse()
             cancel();
         return;
     }
-    if (status->phase != NativeDisplayPromptStatus::Phase::Ready)
-        return;
-    if (awaitingRevision_) {
-        epoch_ = status->epoch;
-        awaitingRevision_ = false;
-    } else if (epoch_ != status->epoch) {
-        cancel();
+    if (status->phase != NativeDisplayPromptStatus::Phase::Ready) {
+        if (firstReadyEpoch_ != 0) {
+            displayReadinessFailed("owner-ready-regressed");
+            cancel();
+        }
         return;
     }
-    if (!backend_.protectedInputFocused()) {
+    const bool focused = backend_.protectedInputFocused();
+    if (awaitingRevision_) {
+        // The compositor's frame status and the physical keyboard enter can
+        // be delivered in different batches. Hold the exact first ready epoch
+        // briefly while waiting for focus. No review callback is armed until
+        // both are current. Losing already-established focus still cancels.
+        if (firstReadyEpoch_ == 0) {
+            firstReadyEpoch_ = status->epoch;
+            firstReadyBootMs_ = last_.bootMs;
+        }
+        if (status->epoch != firstReadyEpoch_ || last_.bootMs < firstReadyBootMs_ ||
+            last_.bootMs - firstReadyBootMs_ >= 250) {
+            displayReadinessFailed("owner-focus-epoch");
+            cancel();
+            return;
+        }
+        if (!focused)
+            return;
+        epoch_ = status->epoch;
+        awaitingRevision_ = false;
+        firstReadyEpoch_ = firstReadyBootMs_ = 0;
+    } else if (epoch_ != status->epoch || !focused) {
+        displayReadinessFailed("owner-armed-focus");
         cancel();
         return;
     }
@@ -267,8 +295,12 @@ void NativeDisplayFlow::pulse()
         if (!backend_.armProtectedDisplayReview(prompt_, epoch, [live, page, epoch](bool accepted) {
                 if (live)
                     live->reviewed(page, epoch, accepted);
-            }))
+            })) {
+            displayReadinessFailed("owner-review-arm");
             cancel();
+        } else {
+            Q_EMIT reviewInputArmed();
+        }
     } else if (authenticateSelected_ && !authenticationArmed_) {
         if (!revalidate_() || !window()) {
             cancel();
@@ -282,10 +314,12 @@ void NativeDisplayFlow::pulse()
         }
         const auto remaining =
             std::min(scope_.display->deadlineUnixMs - last_.unixMs, deadlineBoot_ - last_.bootMs);
-        if (!authentication_.armDisplay(scope_, *current, remaining, control_))
+        if (!authentication_.armDisplay(scope_, *current, remaining, control_)) {
+            displayReadinessFailed("owner-authentication-arm");
             cancel();
-        else if (!failed_)
+        } else if (!failed_) {
             authenticationArmed_ = true;
+        }
     }
 }
 

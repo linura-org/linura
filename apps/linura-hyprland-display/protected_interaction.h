@@ -68,6 +68,8 @@ class ProtectedInteraction final
     // an old Ready proof alive or stand in for a newly presented owner frame.
     [[nodiscard]] bool safetyFrame(OutputKey);
     void presented(OutputKey, std::uint64_t nativeCommitId, bool hardwareCompleted);
+    [[nodiscard]] bool routeFocus(bool keyboard, bool hasSurface,
+                                  std::optional<OutputKey> protectedOutput);
     void focus(std::optional<OutputKey>);
     void inputReplaced();
     [[nodiscard]] bool refresh(const Snapshot &, ClockSample);

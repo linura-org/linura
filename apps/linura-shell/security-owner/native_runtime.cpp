@@ -822,6 +822,8 @@ bool NativeRuntime::armDisplayApproval(const QDBusMessage &received,
             impl_->publishAssistiveMetadata();
         },
         Qt::QueuedConnection);
+    connect(display.get(), &NativeDisplayFlow::reviewInputArmed, this,
+            [this] { impl_->publishAssistiveMetadata(); });
     impl_->display = std::move(display);
     return true;
 }

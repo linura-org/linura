@@ -149,7 +149,11 @@ class S17DeploymentTests(unittest.TestCase):
         executor = unit("linura-executor-session.service")
         self.assertEqual(
             service["StateDirectory"].split(),
-            [executor["Service"]["StateDirectory"], "linura/display-retirement"],
+            [
+                executor["Service"]["StateDirectory"],
+                "linura/display-retirement",
+                "linura/display-archives",
+            ],
         )
         for key in (
             "StateDirectoryMode",
@@ -222,6 +226,11 @@ class S17DeploymentTests(unittest.TestCase):
                     "send_destination": "org.linura.DisplayProtection1",
                     "send_interface": "org.linura.DisplayProtection1",
                     "send_member": method,
+                    **(
+                        {"send_path": "/org/linura/DisplayProtection1"}
+                        if method == "ArchiveKeptRetirement"
+                        else {}
+                    ),
                 }
                 for method in (
                     "ReadKeptAdoptionSpend",
@@ -229,6 +238,7 @@ class S17DeploymentTests(unittest.TestCase):
                     "ArmKeptAdoptionCompletion",
                     "ArmKeptRetirement",
                     "ReadKeptRetirement",
+                    "ArchiveKeptRetirement",
                     "ObserveKeptAdoptionLease",
                     "ReadSuccessor",
                     "ReadOrdinarySuccessor",

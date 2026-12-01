@@ -10,9 +10,10 @@ use linura_transaction::{
 mod retirement;
 pub use retirement::{
     AuthorizedKeptPredecessorRetirement, IndependentKeptPredecessorRetirementVerifier,
-    KeptPredecessorRetirementApproval, KeptPredecessorRetirementAuthorizer,
-    KeptPredecessorRetirementEvidence, KeptPredecessorRetirementHandoff,
-    KeptPredecessorRetirementPort, KeptPredecessorRetirementRequest,
+    KeptPredecessorArchivalPort, KeptPredecessorRetirementApproval,
+    KeptPredecessorRetirementAuthorizer, KeptPredecessorRetirementEvidence,
+    KeptPredecessorRetirementHandoff, KeptPredecessorRetirementPort,
+    KeptPredecessorRetirementRequest, VerifiedKeptPredecessorArchival,
 };
 
 /// The exact signed predecessor and independently checked inventories that

@@ -1407,6 +1407,19 @@ confirmed detachment separately. Both records retain exact scope and cannot
 reconstitute the live grant after loss. Signed commitment requires matching
 fresh Root, compositor, DRM and session evidence.
 
+Archival requires a signed committed retirement and another independent live
+comparison. After that observation, Control reopens the authenticated inventory
+and refuses other references to the predecessor. It excludes only the exact
+signed retirement request and its owner claim. Root accepts only the completed
+replacement's exact retirement and receipt. Root syncs the unnamed archive and
+revalidates the original live
+window before publishing it under its content address. It syncs the directory
+before removing active copies. Each removal rechecks the original live window
+and exact file identity. Readers verify archive names, bytes and Root's exact
+retirement markers before reconstructing history. A matching copy still in the
+active directory counts once. Archived originals cannot back a live kernel
+lease or establish an empty startup history.
+
 ## Private S21 disposable-guest continuation transport
 
 The explicitly enabled `s21-display-qualification` build may register the private
