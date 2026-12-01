@@ -12,6 +12,7 @@ import secrets
 import tempfile
 import threading
 import subprocess
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -78,6 +79,67 @@ class QmpServer:
 
 
 class NativeInputTests(unittest.TestCase):
+    def test_s21_reset_requires_pinned_vm_and_exact_host_event(self):
+        for kind in (False, 0, True):
+
+            def reply(request):
+                method = request["execute"]
+                result = (
+                    {"running": True, "status": "running"}
+                    if method == "query-status"
+                    else {}
+                )
+                ack = {"id": request["id"], "return": result}
+                if method != "system_reset":
+                    return json.dumps(ack).encode() + b"\n"
+                event = {
+                    "event": "RESET",
+                    "data": {"guest": kind, "reason": "host-qmp-system-reset"},
+                    "timestamp": {"seconds": 1, "microseconds": 1},
+                }
+                return (
+                    b"\n".join(json.dumps(row).encode() for row in (event, ack)) + b"\n"
+                )
+
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as root:
+                running = QmpServer(Path(root), reply=reply)
+                console = Mock(pid=os.getpid())
+                try:
+                    with native_input.NativeInput(
+                        running.path, expected_pid=os.getpid()
+                    ) as client:
+                        with self.assertRaisesRegex(
+                            RuntimeError, "no pinned disposable"
+                        ):
+                            client.reset_disposable_display(
+                                Mock(pid=os.getpid() + 1), time.monotonic() + 2
+                            )
+                        if kind is False:
+                            client.reset_disposable_display(
+                                console, time.monotonic() + 2
+                            )
+                            console.require_current.assert_called_once()
+                        else:
+                            with self.assertRaisesRegex(
+                                RuntimeError, "required guest event"
+                            ):
+                                client.reset_disposable_display(
+                                    console, time.monotonic() + 2
+                                )
+                            console.require_current.assert_not_called()
+                        with self.assertRaisesRegex(RuntimeError, "budget"):
+                            client.reset_disposable_display(
+                                console, time.monotonic() + 2
+                            )
+                    self.assertEqual(
+                        [row["execute"] for row in running.requests].count(
+                            "system_reset"
+                        ),
+                        1,
+                    )
+                finally:
+                    running.close()
+
     def test_pinned_qmp_peer_rejects_other_process_before_input(self):
         with tempfile.TemporaryDirectory() as root:
             server = QmpServer(Path(root))

@@ -294,7 +294,8 @@ SecretEntry &NativePresentation::protectedEntry()
     return impl_->entry;
 }
 
-NativeAssistiveProjection NativePresentation::assistiveProjection(bool nativelyVisible) const
+NativeAssistiveProjection NativePresentation::assistiveProjection(bool nativelyVisible,
+                                                                  bool reviewInputArmed) const
 {
     if (!impl_->correctThread() || !ready() || !impl_->root)
         return {};
@@ -305,7 +306,8 @@ NativeAssistiveProjection NativePresentation::assistiveProjection(bool nativelyV
             impl_->entry.nativeAccessibleName(),
             nativelyVisible,
             accepting,
-            accepting && impl_->entry.nativeAccessibilityFocused()};
+            accepting && impl_->entry.nativeAccessibilityFocused(),
+            impl_->state == State::ReviewingDisplay && !reviewInputArmed};
 }
 
 bool NativePresentation::initialize()

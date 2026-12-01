@@ -165,6 +165,8 @@ SPECIALIZED = {
             "qualification/v010/session-security/qualify-s21-layout.py",
             "qualification/v010/session-security/stage-s21-layout.py",
             "qualification/v010/session-security/verify-s21-layout-observations.py",
+            "qualification/v010/session-security/replace-s21-protection.py",
+            "qualification/v010/session-security/observe-s21-archive.py",
             "tests/tooling/test_s21_display_console.py",
             "tests/tooling/test_s21_drm_connectors.py",
             ".github/workflows/v010-shell-runtime-qualification.yml",
@@ -1293,7 +1295,7 @@ REVIEWED_SHELL_EXECUTION = {
     # recorder paths and callback helpers. Here-doc data is conservatively
     # included in the scan; the digest also binds those opaque bodies.
     "scripts/prepare_qualification_storage.sh": "4967e7217aeb4644fb645f47e1f47c4983785e4a134c146ab1dbea770bd55546",
-    "qualification/v010/session-security/qualify-s21-drm.sh": "243b15068bd8df9241f8b7a5f9f2c3a1aaf4292f67e7050411eada4bd06fd373",
+    "qualification/v010/session-security/qualify-s21-drm.sh": "b4c3005c297dd4c5ac01d467c1acd048cda5dc104fc383614eb8d3df18c03e33",
     "qualification/v010/shell-runtime/prepare-substrate.sh": "34d2eb1f7bca02a19bbc3683a94989d2385fd3f426feda4e01ca926693bb183f",
     "qualification/v010/shell-runtime/run-shell-runtime.sh": "69c489d06175c89840e38adbc80ecdbea7486d8ff6a955f3a68e1073c05d8755",
     "qualification/v010/shell-runtime/start-vm.sh": "09171a2fb4fdd53e289aa907a496493c2ec25f5630c2f995f2895f2c3799c3fe",
@@ -2072,6 +2074,11 @@ TOOLCHAIN_DATA_ENV_KEYS = frozenset(
         "SHARD_ID",
         "SHARD_ROOT",
         "SOURCE_SHA",
+        "S21_DIAGNOSTIC_UNLOCKED",
+        "S21_EXPLICIT_SOURCE",
+        "S21_KERNEL_HOTPLUG",
+        "S21_NATIVE_LAYOUT",
+        "S21_REQUIRE_LEVEL_A",
         "SSH_PORT",
         "SUBSTRATE_CONTRACT",
         "TREE_SHA",
@@ -3625,8 +3632,16 @@ def check(root: Path = ROOT) -> list[str]:
         )
         require(
             body is not None
-            and re.search(r"(?m)^    (?:if|continue-on-error|defaults):", body or "")
+            and re.search(r"(?m)^    (?:continue-on-error|defaults):", body or "")
             is None
+            and re.findall(r"(?m)^    if: (.+)$", body or "")
+            == (
+                [
+                    "${{ github.event_name != 'workflow_dispatch' || !inputs.s21_diagnostic_unlocked }}"
+                ]
+                if job_name == "runtime"
+                else []
+            )
             and specialized_exact_source_checkout(
                 body or "", 4, "ref: ${{ inputs.source_sha || github.sha }}"
             )
@@ -3650,7 +3665,7 @@ def check(root: Path = ROOT) -> list[str]:
     require(
         re.findall(r"(?m)^    if: (.+)$", kernel_hotplug)
         == [
-            "${{ github.event_name == 'workflow_dispatch' && inputs.s21_kernel_hotplug }}"
+            "${{ github.event_name == 'workflow_dispatch' && (inputs.s21_kernel_hotplug || inputs.s21_require_level_a) }}"
         ]
         and re.findall(r"(?m)^    needs: (.+)$", kernel_hotplug) == ["substrate"]
         and "-attempt-${{ github.run_attempt }}-unqualified" in kernel_hotplug,
@@ -3676,10 +3691,19 @@ def check(root: Path = ROOT) -> list[str]:
     layout_bundle = workflow_step(
         layout_cases, 4, "name", "Stage the exact-source S21 disposable display bundle"
     )
+    layout_run = workflow_step(
+        layout_cases, 4, "name", "Run real S21 two-output cases in fresh KVM guests"
+    )
+    layout_verification = workflow_step(
+        layout_cases,
+        4,
+        "name",
+        "Independently bind the retained S21 layout cases to their exact source and KMS observations",
+    )
     require(
         re.findall(r"(?m)^    if: (.+)$", layout_cases)
         == [
-            "${{ github.event_name == 'workflow_dispatch' && inputs.s21_native_layout }}"
+            "${{ github.event_name == 'workflow_dispatch' && (inputs.s21_native_layout || inputs.s21_require_level_a || inputs.s21_diagnostic_unlocked) }}"
         ]
         and re.findall(r"(?m)^    needs: (.+)$", layout_cases)
         == ["[substrate, display-build]"]
@@ -3696,6 +3720,24 @@ def check(root: Path = ROOT) -> list[str]:
         and '"$LINURA_WORK_DIR/s21-candidate" --source-sha "$SOURCE_SHA"'
         in layout_cases
         and step_is_unconditional(layout_bundle, 4)
+        and step_is_unconditional(layout_run, 4)
+        and all(
+            command in (line.strip() for line in executable_run_block(layout_source, 4))
+            for command in (
+                'test "$S21_EXPLICIT_SOURCE" = "$SOURCE_SHA"',
+                'test "$S21_NATIVE_LAYOUT/$S21_REQUIRE_LEVEL_A/$S21_KERNEL_HOTPLUG" = false/false/false',
+            )
+        )
+        and all(
+            flag in (layout_run or "")
+            for flag in (
+                "S21_DIAGNOSTIC_UNLOCKED: ${{ inputs.s21_diagnostic_unlocked }}",
+                'evidence="$LINURA_WORK_DIR/s21-unlocked-diagnostic"',
+                "case_id=unlocked-two-output-apply-keep",
+                "for attempt in 1 2 3; do",
+                'qualify-s21-drm.sh "$case_id" --diagnostic-unlocked',
+            )
+        )
         and re.search(
             r'^ +LINURA_S21_QUALIFICATION_SOURCE_SHA="\$SOURCE_SHA" \\\n'
             r" +cargo build --locked --release -p linura-authorityd --features s21-display-qualification \\\n",
@@ -3703,12 +3745,29 @@ def check(root: Path = ROOT) -> list[str]:
             re.MULTILINE,
         )
         is not None
+        and step_is_unconditional(layout_verification, 4)
+        and all(
+            flag in (layout_verification or "")
+            for flag in (
+                "S21_REQUIRE_LEVEL_A: ${{ inputs.s21_require_level_a }}",
+                "S21_DIAGNOSTIC_UNLOCKED: ${{ inputs.s21_diagnostic_unlocked }}",
+                "acceptance+=(--require-level-a)",
+                "acceptance+=(--diagnostic-unlocked)",
+                '"${acceptance[@]}"',
+                "--authority-sha256",
+                "--executor-sha256",
+            )
+        )
         and "-attempt-${{ github.run_attempt }}-unqualified" in layout_cases,
         "v0.10 shell-runtime layout-cases: missing exact-source executable binding or unqualified case isolation",
     )
     require(
         re.findall(r"(?m)^    needs: (.+)$", native_runtime)
-        == ["[substrate, display-build]"],
+        == ["[substrate, display-build]"]
+        and re.findall(r"(?m)^    if: (.+)$", native_runtime)
+        == [
+            "${{ github.event_name != 'workflow_dispatch' || !inputs.s21_diagnostic_unlocked }}"
+        ],
         "v0.10 native runtime: exact-source compositor build must be a required dependency",
     )
     candidate_name = (

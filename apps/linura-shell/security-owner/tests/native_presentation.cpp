@@ -26,7 +26,7 @@ int main(int argc, char **argv)
     assert(presentation.metaObject()->indexOfMethod("presentAuthentication(ApprovalPurpose)") ==
            -1);
     assert(presentation.metaObject()->indexOfMethod("pointerTarget(QSize,QPointF)") == -1);
-    assert(presentation.metaObject()->indexOfMethod("assistiveProjection(bool)") == -1);
+    assert(presentation.metaObject()->indexOfMethod("assistiveProjection(bool,bool)") == -1);
     auto &entry = presentation.protectedEntry();
     assert(entry.storageAvailable() && !entry.acceptsInput());
     assert(presentation.metaObject()->indexOfMethod("primaryRequestAvailable()") == -1);
@@ -236,7 +236,10 @@ int main(int argc, char **argv)
         const auto metadata = presentation.assistiveProjection(true);
         assert(metadata.heading.contains(displayPages->at(page).heading));
         assert(metadata.description == displayPages->at(page).explanation);
-        assert(!metadata.accepting && !entry.acceptsInput());
+        assert(metadata.visible && metadata.reviewBlocked);
+        const auto armed = presentation.assistiveProjection(true, true);
+        assert(armed.visible && !armed.reviewBlocked && armed.heading == metadata.heading);
+        assert(!armed.accepting && !entry.acceptsInput());
     }
     assert(!presentation.presentDisplayReview(displayReview, displaySnapshot, 0, true));
     assert(

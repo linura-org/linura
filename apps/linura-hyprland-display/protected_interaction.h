@@ -35,6 +35,7 @@ class ProtectedInteraction final
         KeptPredecessorRetirement
     };
     enum class Phase { Arming, Ready, Consumed, Cancelled };
+    enum class RefreshFailure { Cancelled, InventoryChanged, ClockRegressed, DeadlineReached };
     static constexpr std::uint64_t MaximumWindowMs = 60'000;
     static constexpr std::uint64_t DecisionWindowMs = 15'000;
 
@@ -68,9 +69,11 @@ class ProtectedInteraction final
     // an old Ready proof alive or stand in for a newly presented owner frame.
     [[nodiscard]] bool safetyFrame(OutputKey);
     void presented(OutputKey, std::uint64_t nativeCommitId, bool hardwareCompleted);
+    [[nodiscard]] bool routeFocus(bool keyboard, bool hasSurface,
+                                  std::optional<OutputKey> protectedOutput);
     void focus(std::optional<OutputKey>);
     void inputReplaced();
-    [[nodiscard]] bool refresh(const Snapshot &, ClockSample);
+    [[nodiscard]] bool refresh(const Snapshot &, ClockSample, RefreshFailure *failure = nullptr);
     // Both the owner and compositor use the current epoch as comparison data.
     // A saved epoch cannot survive focus, input, topology, configure or expiry.
     [[nodiscard]] bool eligible(std::uint64_t expectedEpoch, const Snapshot &, ClockSample);

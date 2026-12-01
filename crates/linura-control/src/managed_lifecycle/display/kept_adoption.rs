@@ -19,10 +19,11 @@ mod reference_claims;
 pub(crate) use reference_claims::CheckedKeptPredecessorPlan;
 pub use reference_claims::{
     AuthorizedKeptPredecessorRetirement, IndependentKeptPredecessorRetirementVerifier,
-    KeptPredecessorComparison, KeptPredecessorRetirementApproval,
+    KeptPredecessorArchivalPort, KeptPredecessorComparison, KeptPredecessorRetirementApproval,
     KeptPredecessorRetirementAuthorizer, KeptPredecessorRetirementEvidence,
     KeptPredecessorRetirementHandoff, KeptPredecessorRetirementPort,
     KeptPredecessorRetirementRequest, KeptPredecessorRetirementReview,
+    VerifiedKeptPredecessorArchival,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
