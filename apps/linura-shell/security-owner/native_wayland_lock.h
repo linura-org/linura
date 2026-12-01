@@ -58,7 +58,8 @@ class NativeWaylandLock final : public NativeManagedLockBackend
     [[nodiscard]] quint64 protectedInteractionGeneration() const noexcept;
     // Bounded observation of already available native events; no effect dispatch.
     void refreshNativeState();
-    // Progress already queued native replies between bounded metadata reads.
+    // Progress native replies and the normal protected-status poll between
+    // bounded metadata reads.
     // Skip nested native callbacks/rendering; never process Qt/D-Bus/timer events.
     void progressNativeState();
     // Read-only sync-fenced native inventory and per-output lock-surface facts.

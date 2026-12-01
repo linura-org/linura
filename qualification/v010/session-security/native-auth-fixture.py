@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fixed ephemeral password setup/cleanup ONLY in the disposable S17 guest.
+"""Fixed ephemeral authentication and progress in the disposable native guest.
 
 No response is accepted in arguments, environment, logs or retained fixtures.
 Distribution PAM/Polkit and production authority checks are never changed.
@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 from pathlib import Path
+import pwd
 import re
 import stat
 import subprocess
@@ -18,6 +20,72 @@ import sys
 
 ROOT = Path("/opt/linura-source/qualification/v010/session-security")
 ENVIRONMENT = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+DISPLAY_PREFIX = "linura-s21-display: "
+DISPLAY_STAGES = (
+    "owner-window",
+    "owner-wire-status",
+    "owner-wire-poll-expired",
+    "owner-wire-denied",
+    "owner-wire-invalid-status",
+    "owner-wire-roundtrip",
+    "owner-wire-incomplete",
+    "owner-ready-regressed",
+    "owner-focus-epoch",
+    "owner-armed-focus",
+    "owner-review-arm",
+    "owner-review-armed",
+    "owner-review-complete",
+    "owner-review-revision-refused",
+    "owner-authentication-arm",
+    "owner-authentication-ready",
+    "owner-auth-origin-refused",
+    "owner-auth-frame-refused",
+    "owner-prompt-scope-refused",
+    "owner-polkit-origin-refused",
+    "owner-polkit-users-refused",
+    "owner-polkit-request",
+    "owner-identity-input-ready",
+    "owner-identity-input-retired",
+    "owner-pam-challenge",
+    "owner-pam-prepare-refused",
+    "owner-pam-frame-refused",
+    "owner-pam-input-ready",
+    "owner-pam-revision-refused",
+    "control-polkit-request",
+    "control-polkit-refused",
+    "control-polkit-approved",
+    "compositor-frame-submit",
+    "compositor-frame-present",
+    "compositor-status-refresh",
+    "compositor-cursor-fence",
+    "compositor-cursor-commit",
+    "compositor-cursor-applied",
+    "compositor-startup-reject",
+    "compositor-startup-opaque",
+    "compositor-scene-admitted",
+    "compositor-surface-attached",
+    "compositor-surface-acked",
+    "compositor-review-ready",
+    "compositor-begin-protection",
+    "compositor-begin-input",
+    "compositor-begin-held-input",
+    "compositor-begin-inventory",
+    "compositor-begin-scope",
+    "compositor-begin-replay",
+    "compositor-begin-retirement",
+    "compositor-state-inventory",
+    "compositor-state-cancelled",
+    "compositor-state-inventory-change",
+    "compositor-state-clock-regressed",
+    "compositor-state-deadline",
+    "compositor-content-commit",
+    "compositor-content-bound",
+    "compositor-frame-queue",
+    "compositor-wire-begin",
+    "compositor-wire-attach",
+    "compositor-wire-ack",
+    "compositor-wire-status",
+)
 
 
 def require_guest() -> None:
@@ -127,12 +195,103 @@ def operate(action: str, response: bytes | None = None) -> None:
         require_locked_fixture_account()
 
 
+def display_journal(*, follow: bool = False) -> list[str]:
+    uid = pwd.getpwnam("linura").pw_uid
+    if not 0 < uid < 2**31:
+        raise RuntimeError("native display diagnostics owner is unsupported")
+    return [
+        "/usr/bin/journalctl",
+        "--boot=0",
+        "--no-pager",
+        "--quiet",
+        "--output=cat",
+        "--lines=16",
+        *(["--follow"] if follow else []),
+        "--grep=^" + DISPLAY_PREFIX + "(" + "|".join(DISPLAY_STAGES) + ")$",
+        f"_SYSTEMD_UNIT=linura-security-owner@{uid}.service",
+        "+",
+        "_SYSTEMD_UNIT=linura-s17-session.service",
+        "+",
+        "_SYSTEMD_UNIT=linura-authorityd.service",
+        "+",
+        # PAM may move the compositor process into a session scope.
+        "_EXE=/usr/bin/Hyprland",
+        f"_UID={uid}",
+    ]
+
+
+def display_diagnostics() -> None:
+    result = subprocess.run(
+        display_journal(),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=ENVIRONMENT,
+        timeout=3,
+        check=False,
+    )
+    if result.returncode == 1 and not result.stdout:
+        print("[]")
+        return
+    result.check_returncode()
+    labels = [
+        row.removeprefix(DISPLAY_PREFIX)
+        for row in result.stdout.decode("ascii").splitlines()
+    ]
+    if len(labels) > 16 or any(label not in DISPLAY_STAGES for label in labels):
+        raise RuntimeError("native display diagnostics are malformed")
+    print(json.dumps(labels))
+
+
+def display_progress() -> None:
+    # One read-only journal subscription for the case. Its own limit also
+    # applies if SSH or the host runner disappears during a quiet interval.
+    stages = {
+        (DISPLAY_PREFIX + label + "\n").encode("ascii"): label
+        for label in DISPLAY_STAGES
+    }
+    with subprocess.Popen(
+        ["/usr/bin/timeout", "--kill-after=1s", "245s", *display_journal(follow=True)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=ENVIRONMENT,
+    ) as journal:
+        assert journal.stdout is not None
+        try:
+            continuing = False
+            for _ in range(256):
+                line = journal.stdout.readline(128)
+                if not line:
+                    break
+                if not continuing and (label := stages.get(line)):
+                    print("S21 native stage " + label, flush=True)
+                continuing = not line.endswith(b"\n")
+        finally:
+            if journal.poll() is None:
+                journal.terminate()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("set-response", "clear-response"))
+    parser.add_argument(
+        "action",
+        choices=(
+            "set-response",
+            "clear-response",
+            "display-diagnostics",
+            "display-progress",
+        ),
+    )
     args = parser.parse_args()
     # Guard BEFORE accepting even bounded secret input in an unexpected context.
     require_guest()
+    if args.action == "display-diagnostics":
+        display_diagnostics()
+        return
+    if args.action == "display-progress":
+        display_progress()
+        return
     operate(
         args.action,
         sys.stdin.buffer.read(26) if args.action == "set-response" else None,

@@ -64,7 +64,8 @@ void startupAdmissionChanged();
 // Engaged only inside a protected scene. A failed queued submission cannot fall
 // back to an uncorrelated synchronous commit.
 void protectedFrameRendered(Monitor::CMonitor *, Aquamarine::IBuffer *);
-[[nodiscard]] std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *);
+[[nodiscard]] std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *,
+                                                         bool initialConnect = false);
 [[nodiscard]] bool protectedKeyboardFocusAllowed(const SP<CWLSurfaceResource> &);
 [[nodiscard]] bool protectedPointerFocusAllowed(const SP<CWLSurfaceResource> &);
 [[nodiscard]] bool protectedKeyboardKey(const IKeyboard::SKeyEvent &, const SP<IKeyboard> &);

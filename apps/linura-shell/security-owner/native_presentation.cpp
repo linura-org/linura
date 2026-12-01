@@ -294,18 +294,27 @@ SecretEntry &NativePresentation::protectedEntry()
     return impl_->entry;
 }
 
-NativeAssistiveProjection NativePresentation::assistiveProjection(bool nativelyVisible) const
+NativeAssistiveProjection NativePresentation::assistiveProjection(bool nativelyVisible,
+                                                                  bool reviewInputArmed) const
 {
     if (!impl_->correctThread() || !ready() || !impl_->root)
         return {};
     const bool accepting =
         nativelyVisible && impl_->state == State::Authenticating && impl_->entry.acceptsInput();
+    auto description = impl_->root->property("explanation").toString();
+    // Display review uses line breaks between its fixed sections. The
+    // read-only bridge accepts single-line descriptions, so keep all section
+    // text and remove only the visual separator from its metadata projection.
+    if (impl_->displayPage &&
+        (impl_->state == State::ReviewingDisplay || impl_->state == State::Authenticating))
+        description.replace(QLatin1Char('\n'), QLatin1Char(' '));
     return {impl_->root->property("heading").toString(),
-            impl_->root->property("explanation").toString(),
+            std::move(description),
             impl_->entry.nativeAccessibleName(),
             nativelyVisible,
             accepting,
-            accepting && impl_->entry.nativeAccessibilityFocused()};
+            accepting && impl_->entry.nativeAccessibilityFocused(),
+            impl_->state == State::ReviewingDisplay && !reviewInputArmed};
 }
 
 bool NativePresentation::initialize()

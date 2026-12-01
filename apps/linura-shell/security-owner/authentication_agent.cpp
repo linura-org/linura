@@ -10,6 +10,7 @@
 
 #include <unistd.h>
 
+#include <cstdio>
 #include <cstring>
 #include <chrono>
 #include <condition_variable>
@@ -201,8 +202,11 @@ AuthenticationAgent::AuthenticationAgent(NativeLockIdentity identity,
         connect(entry_, &SecretEntry::identityPresentationRequested, this,
                 &AuthenticationAgent::prepareIdentityPresentation);
         connect(entry_, &SecretEntry::cancellationRequested, this, [this] {
-            if (identitySelection_)
+            if (identitySelection_) {
+                if (scope_ && scope_->isDisplay())
+                    std::fputs("linura-s21-display: owner-identity-input-retired\n", stderr);
                 cancelInteraction();
+            }
         });
     }
     eventTimer_.setInterval(10);
@@ -550,16 +554,22 @@ void AuthenticationAgent::initiateNative(PolkitAgentListener *, const char *acti
         !cancellable || g_cancellable_is_cancelled(cancellable) || !cookie ||
         strnlen(cookie, 1025) == 0 || strnlen(cookie, 1025) > 1024 ||
         approval_.state() != NativeApproval::State::Authenticating) {
+        if (scope_ && scope_->isDisplay())
+            std::fputs("linura-s21-display: owner-polkit-origin-refused\n", stderr);
         g_task_return_new_error(task, POLKIT_ERROR, POLKIT_ERROR_CANCELLED,
                                 "Native authentication scope unavailable or mismatched");
         return;
     }
     const auto choices = nativeAuthenticationChoices(*scope_, identities);
     if (!choices) {
+        if (scope_->isDisplay())
+            std::fputs("linura-s21-display: owner-polkit-users-refused\n", stderr);
         g_task_return_new_error(task, POLKIT_ERROR, POLKIT_ERROR_CANCELLED,
                                 "Native authentication identities unavailable");
         return;
     }
+    if (scope_->isDisplay())
+        std::fputs("linura-s21-display: owner-polkit-request\n", stderr);
     task_ = G_TASK(g_object_ref(task));
     if (choices->size() == 1) {
         for (auto *item = identities; item; item = item->next) {
@@ -677,6 +687,7 @@ void AuthenticationAgent::identityPresented(const NativeApprovalScope &expected,
         finishNative(false);
         return;
     }
+    std::fputs("linura-s21-display: owner-identity-input-ready\n", stderr);
     Q_EMIT presentationChanged();
 }
 

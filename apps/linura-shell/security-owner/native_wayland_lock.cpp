@@ -30,6 +30,7 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <limits>
@@ -220,6 +221,7 @@ class NativeWaylandLock::Impl final
     quint64 protectedReviewEpochUsed = 0;
     bool protectedPollPending = false, protectedConsumed = false;
     bool protectedRevisionPending = false;
+    static constexpr int ProtectedPollIntervalMs = 50;
     std::optional<NativeDisplayCorrelation> heldRestoration;
     std::optional<NativeDisplayCorrelation> keptAdoption;
     bool keptProtectionRetained = false;
@@ -308,18 +310,20 @@ class NativeWaylandLock::Impl final
             protectedRevisionEpoch = protectedReviewEpochUsed = 0;
         protectedLast = {};
     }
-    void pollProtected()
+    void pollProtected(bool onlyWhenDue = false)
     {
         if (!protectedInteraction)
             return;
         if (!protectedWindow() ||
             (protectedPollPending && (protectedLast.bootMs < protectedPollBootMs ||
                                       protectedLast.bootMs - protectedPollBootMs >= 250))) {
+            std::fputs("linura-s21-display: owner-wire-poll-expired\n", stderr);
             cancelProtected();
             flush();
             return;
         }
-        if (!protectedPollPending) {
+        if (!protectedPollPending && (!onlyWhenDue || protectedLast.bootMs - protectedPollBootMs >=
+                                                          ProtectedPollIntervalMs)) {
             protectedPollPending = true;
             protectedPollBootMs = protectedLast.bootMs;
             linura_protected_display_interaction_v1_get_status(protectedInteraction);
@@ -332,6 +336,7 @@ class NativeWaylandLock::Impl final
             auto &self = *static_cast<Impl *>(data);
             if (native != self.protectedInteraction)
                 failClosed();
+            std::fputs("linura-s21-display: owner-wire-denied\n", stderr);
             self.cancelProtected();
         });
     }
@@ -351,6 +356,7 @@ class NativeWaylandLock::Impl final
                 (self.protectedRevisionEpoch != 0 && epoch != self.protectedRevisionEpoch) ||
                 !self.protectedWindow() || (self.protectedConsumed && phase != 2) ||
                 (!self.protectedConsumed && phase == 2)) {
+                std::fputs("linura-s21-display: owner-wire-invalid-status\n", stderr);
                 self.cancelProtected();
                 return;
             }
@@ -434,7 +440,7 @@ class NativeWaylandLock::Impl final
         : owner(instance), display(connection), painter(std::move(paint)),
           displayConnection(std::make_unique<NativeDisplayConnection>(connection))
     {
-        protectedTimer.setInterval(50);
+        protectedTimer.setInterval(ProtectedPollIntervalMs);
         QObject::connect(&protectedTimer, &QTimer::timeout, &owner,
                          [this] { nativeCallback([&] { pollProtected(); }); });
         confirmationTimer.setInterval(100);
@@ -1117,13 +1123,30 @@ std::optional<NativeDisplayPromptStatus> NativeWaylandLock::protectedDisplayStat
     if (thread() != QThread::currentThread() || !impl_->initialized || impl_->painting ||
         impl_->pumping || !impl_->protectedInteraction || !impl_->protectedWindow())
         return std::nullopt;
-    impl_->pollProtected();
-    if (!waitForNativeWaylandReady(impl_->display, std::chrono::milliseconds(250)) ||
-        !impl_->protectedInteraction || !impl_->protectedWindow() || !impl_->protectedStatus)
-        return std::nullopt;
-    if (impl_->keyboard)
-        impl_->keyboard->refreshProtectedFocus(impl_->protectedRevisionPending);
-    return impl_->protectedStatus;
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(250);
+    // A configure may invalidate the status earlier in the same Wayland
+    // batch. Poll the same live interaction once more inside the original
+    // round-trip window. A denial, timeout or lost interaction is still final.
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        impl_->pollProtected();
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+        if (remaining <= std::chrono::milliseconds::zero() ||
+            !waitForNativeWaylandReady(impl_->display, remaining) || Clock::now() >= deadline) {
+            std::fputs("linura-s21-display: owner-wire-roundtrip\n", stderr);
+            return std::nullopt;
+        }
+        if (!impl_->protectedInteraction || !impl_->protectedWindow())
+            return std::nullopt;
+        if (impl_->protectedStatus && !impl_->protectedPollPending) {
+            if (impl_->keyboard)
+                impl_->keyboard->refreshProtectedFocus(impl_->protectedRevisionPending);
+            return impl_->protectedStatus;
+        }
+    }
+    std::fputs("linura-s21-display: owner-wire-incomplete\n", stderr);
+    return std::nullopt;
 }
 std::optional<quint64>
 NativeWaylandLock::displayDecisionBootDeadline(const NativeDisplayCorrelation &bound)
@@ -2466,8 +2489,12 @@ void NativeWaylandLock::progressNativeState()
 {
     if (thread() != QThread::currentThread() || !impl_->initialized)
         failClosed();
-    if (!impl_->pumping && !impl_->painting)
+    if (!impl_->pumping && !impl_->painting) {
         impl_->pump();
+        // A synchronous peer probe delays the Qt timer. Use its normal native
+        // poll cadence on this connection while progressing the same events.
+        impl_->pollProtected(true);
+    }
 }
 bool NativeWaylandLock::protectedInputAvailable() const noexcept
 {

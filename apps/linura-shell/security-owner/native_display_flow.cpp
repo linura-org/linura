@@ -11,9 +11,15 @@
 #include <QThread>
 #include <QtEndian>
 #include <algorithm>
+#include <cstdio>
 
 namespace Linura::SecurityOwner {
 namespace {
+void displayReadinessFailed(const char *stage)
+{
+    std::fprintf(stderr, "linura-s21-display: %s\n", stage);
+}
+
 QString transaction(const NativeApprovalScope &scope)
 {
     QCryptographicHash hash(QCryptographicHash::Sha256);
@@ -129,6 +135,10 @@ bool NativeDisplayFlow::fenced() const noexcept
 {
     return !failed_;
 }
+bool NativeDisplayFlow::reviewAcceptsInput() const noexcept
+{
+    return reviewArmed_ && !failed_ && !consumed_ && !awaitingRevision_;
+}
 void NativeDisplayFlow::revalidateOrigin()
 {
     if (!failed_ && (!window() || !revalidate_()))
@@ -219,11 +229,13 @@ bool NativeDisplayFlow::refreshPresentation()
 void NativeDisplayFlow::pulse()
 {
     if (!window()) {
+        displayReadinessFailed("owner-window");
         cancel();
         return;
     }
     const auto status = backend_.protectedDisplayStatus();
     if (!status) {
+        displayReadinessFailed("owner-wire-status");
         cancel();
         return;
     }
@@ -232,16 +244,36 @@ void NativeDisplayFlow::pulse()
             cancel();
         return;
     }
-    if (status->phase != NativeDisplayPromptStatus::Phase::Ready)
-        return;
-    if (awaitingRevision_) {
-        epoch_ = status->epoch;
-        awaitingRevision_ = false;
-    } else if (epoch_ != status->epoch) {
-        cancel();
+    if (status->phase != NativeDisplayPromptStatus::Phase::Ready) {
+        if (firstReadyEpoch_ != 0) {
+            displayReadinessFailed("owner-ready-regressed");
+            cancel();
+        }
         return;
     }
-    if (!backend_.protectedInputFocused()) {
+    const bool focused = backend_.protectedInputFocused();
+    if (awaitingRevision_) {
+        // The compositor's frame status and the physical keyboard enter can
+        // be delivered in different batches. Hold the exact first ready epoch
+        // briefly while waiting for focus. No review callback is armed until
+        // both are current. Losing already-established focus still cancels.
+        if (firstReadyEpoch_ == 0) {
+            firstReadyEpoch_ = status->epoch;
+            firstReadyBootMs_ = last_.bootMs;
+        }
+        if (status->epoch != firstReadyEpoch_ || last_.bootMs < firstReadyBootMs_ ||
+            last_.bootMs - firstReadyBootMs_ >= 250) {
+            displayReadinessFailed("owner-focus-epoch");
+            cancel();
+            return;
+        }
+        if (!focused)
+            return;
+        epoch_ = status->epoch;
+        awaitingRevision_ = false;
+        firstReadyEpoch_ = firstReadyBootMs_ = 0;
+    } else if (epoch_ != status->epoch || !focused) {
+        displayReadinessFailed("owner-armed-focus");
         cancel();
         return;
     }
@@ -260,32 +292,42 @@ void NativeDisplayFlow::pulse()
         return;
     }
     if (!authenticateSelected_ && !reviewArmed_ && !decisionReviewed_) {
-        reviewArmed_ = true;
         const auto page = page_;
         const auto epoch = epoch_;
         QPointer<NativeDisplayFlow> live(this);
         if (!backend_.armProtectedDisplayReview(prompt_, epoch, [live, page, epoch](bool accepted) {
                 if (live)
                     live->reviewed(page, epoch, accepted);
-            }))
+            })) {
+            displayReadinessFailed("owner-review-arm");
             cancel();
+        } else {
+            reviewArmed_ = true;
+            std::fputs("linura-s21-display: owner-review-armed\n", stderr);
+            Q_EMIT reviewInputAvailabilityChanged();
+        }
     } else if (authenticateSelected_ && !authenticationArmed_) {
         if (!revalidate_() || !window()) {
+            displayReadinessFailed("owner-auth-origin-refused");
             cancel();
             return;
         }
         const auto current = backend_.protectedDisplayStatus();
         if (!current || current->phase != NativeDisplayPromptStatus::Phase::Ready ||
             current->epoch != status->epoch || !backend_.protectedInputFocused() || !window()) {
+            displayReadinessFailed("owner-auth-frame-refused");
             cancel();
             return;
         }
         const auto remaining =
             std::min(scope_.display->deadlineUnixMs - last_.unixMs, deadlineBoot_ - last_.bootMs);
-        if (!authentication_.armDisplay(scope_, *current, remaining, control_))
+        if (!authentication_.armDisplay(scope_, *current, remaining, control_)) {
+            displayReadinessFailed("owner-authentication-arm");
             cancel();
-        else if (!failed_)
+        } else if (!failed_) {
             authenticationArmed_ = true;
+            std::fputs("linura-s21-display: owner-authentication-ready\n", stderr);
+        }
     }
 }
 
@@ -294,6 +336,7 @@ void NativeDisplayFlow::reviewed(std::size_t page, quint64 epoch, bool accepted)
     if (failed_ || consumed_ || !reviewArmed_ || page != page_ || epoch != epoch_)
         return;
     reviewArmed_ = false;
+    Q_EMIT reviewInputAvailabilityChanged();
     if (!accepted || !revalidate_() || !window()) {
         cancel();
         return;
@@ -310,13 +353,16 @@ void NativeDisplayFlow::reviewed(std::size_t page, quint64 epoch, bool accepted)
         inputGeneration_ = backend_.protectedInputGeneration();
         return;
     }
-    if (page_ + 1 == pageCount_)
+    if (page_ + 1 == pageCount_) {
         authenticateSelected_ = true;
-    else
+        std::fputs("linura-s21-display: owner-review-complete\n", stderr);
+    } else
         ++page_;
     awaitingRevision_ = true;
-    if (!refreshPresentation() || !backend_.refreshProtectedDisplay(prompt_, epoch))
+    if (!refreshPresentation() || !backend_.refreshProtectedDisplay(prompt_, epoch)) {
+        displayReadinessFailed("owner-review-revision-refused");
         cancel();
+    }
 }
 
 bool NativeDisplayFlow::readyForPolkit(const NativeApprovalScope &scope)
@@ -338,14 +384,17 @@ void NativeDisplayFlow::presentPrompt(const NativeApprovalScope &scope, quint64 
         if (!matches(scope) || !authenticationArmed_ || consumed_ || pending_ || !window() ||
             !revalidate_() || !status || status->phase != NativeDisplayPromptStatus::Phase::Ready ||
             !presentation_.protectedEntry().preparedNativePromptMatches(token)) {
+            displayReadinessFailed("owner-prompt-scope-refused");
             completed(false);
             cancel();
             return;
         }
         pending_ = Pending{token, completed};
         awaitingRevision_ = true;
-        if (!refreshPresentation() || !backend_.refreshProtectedDisplay(prompt_, status->epoch))
+        if (!refreshPresentation() || !backend_.refreshProtectedDisplay(prompt_, status->epoch)) {
+            displayReadinessFailed("owner-pam-revision-refused");
             cancel();
+        }
     });
 }
 bool NativeDisplayFlow::consume(const NativeApprovalScope &scope)

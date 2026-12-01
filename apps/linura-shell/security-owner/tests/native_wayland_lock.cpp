@@ -46,6 +46,8 @@ using namespace Linura::SecurityOwner;
 using namespace std::chrono_literals;
 
 namespace {
+constexpr unsigned char PauseProtectedStatus = 105;
+constexpr unsigned char ResumeProtectedStatus = 106;
 enum class Case {
     Repaint,
     ResizePressure,
@@ -577,6 +579,14 @@ struct WireServer final
     }
     void command(unsigned char value)
     {
+        if (scenario == Case::DisplayPromptStale && value == PauseProtectedStatus) {
+            assert(send(commands, &value, 1, MSG_NOSIGNAL) == 1);
+            pollfd resume{commands, POLLIN, 0};
+            assert(poll(&resume, 1, 1500) == 1 && resume.revents == POLLIN);
+            assert(recv(commands, &value, 1, 0) == 1 && value == ResumeProtectedStatus);
+            assert(send(commands, &value, 1, MSG_NOSIGNAL) == 1);
+            return;
+        }
         if (scenario == Case::DisplayPrompt && value >= 99 && value <= 104) {
             if (value == 103) {
                 sendKey(28);
@@ -1379,6 +1389,19 @@ void client(Case scenario, int descriptor, int commands)
                         return status && status->phase == NativeDisplayPromptStatus::Phase::Ready &&
                                status->epoch > before->epoch && backend.protectedInputFocused();
                     });
+                    // The real Polkit peer checks progress only the private
+                    // socket while the Qt status timer cannot run. Keep this
+                    // exact prepared token through a span longer than one
+                    // status freshness window by receiving current replies.
+                    if (token == *selection) {
+                        const auto end = std::chrono::steady_clock::now() + 400ms;
+                        while (std::chrono::steady_clock::now() < end) {
+                            backend.progressNativeState();
+                            assert(entry->preparedNativePromptMatches(token));
+                            std::this_thread::sleep_for(10ms);
+                        }
+                        assert(backend.protectedInputFocused());
+                    }
                     assert(entry->preparedNativePromptMatches(token));
                     assert(entry->activatePreparedNativePrompt(token));
                 };
@@ -1458,9 +1481,30 @@ void client(Case scenario, int descriptor, int commands)
                 waitUntil([&] { return reviews == 3; });
                 assert(accepted && unlockRequests == 0);
             }
-            if (scenario == Case::DisplayPromptStale)
+            if (scenario == Case::DisplayPromptStale) {
                 assert(!backend.consumeProtectedDisplay(prompt, status->epoch - 1));
-            else {
+                const auto selection = entry->prepareNativeIdentitySelection({0, 1001, 1002});
+                assert(selection);
+                const auto barrier = [&](unsigned char command) {
+                    assert(write(commands, &command, 1) == 1);
+                    pollfd ready{commands, POLLIN, 0};
+                    assert(poll(&ready, 1, 1000) == 1 && ready.revents == POLLIN);
+                    unsigned char acknowledged = 0;
+                    assert(recv(commands, &acknowledged, 1, 0) == 1 && acknowledged == command);
+                };
+                barrier(PauseProtectedStatus);
+                // Progress without replies cannot prolong the last observed
+                // focus or keep a prepared selector available for activation.
+                const auto end = std::chrono::steady_clock::now() + 400ms;
+                while (std::chrono::steady_clock::now() < end) {
+                    backend.progressNativeState();
+                    std::this_thread::sleep_for(10ms);
+                }
+                assert(!backend.protectedInputFocused());
+                assert(!entry->preparedNativePromptMatches(*selection));
+                assert(!entry->activatePreparedNativePrompt(*selection));
+                barrier(ResumeProtectedStatus);
+            } else {
                 assert(backend.consumeProtectedDisplay(prompt, status->epoch));
                 assert(!backend.refreshProtectedDisplay(prompt, status->epoch));
                 assert(!backend.consumeProtectedDisplay(prompt, status->epoch));

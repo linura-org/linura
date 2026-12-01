@@ -1,7 +1,9 @@
 // Exercise actual pinned Aquamarine metadata, including in-place updates of
 // one unchanged output object. No native output, service or effect is created.
 #include "native_output_identity.h"
+#include "pinned_startup_output.h"
 
+#include <aquamarine/buffer/Buffer.hpp>
 #include <gtest/gtest.h>
 #include <limits>
 
@@ -40,6 +42,28 @@ class Output final : public Aquamarine::IOutput
     }
 };
 
+class Buffer final : public Aquamarine::IBuffer
+{
+  public:
+    Aquamarine::eBufferCapability caps() override
+    {
+        return Aquamarine::BUFFER_CAPABILITY_NONE;
+    }
+    Aquamarine::eBufferType type() override
+    {
+        return Aquamarine::BUFFER_TYPE_MISC;
+    }
+    void update(const Hyprutils::Math::CRegion &) override {}
+    bool isSynchronous() override
+    {
+        return true;
+    }
+    bool good() override
+    {
+        return true;
+    }
+};
+
 void initialize(Output &output)
 {
     output.name = "DP-1";
@@ -51,6 +75,30 @@ void initialize(Output &output)
     output.parsedEDID.make = "EDID fixture";
     output.parsedEDID.model = "EDID panel";
     output.parsedEDID.serial = "EDID serial-one";
+}
+
+TEST(LinuraStartupOutput, OnlyTheSelectedNativeBaselineCanBootstrapOpaqueScanout)
+{
+    Output output;
+    const auto selected = Hyprutils::Memory::makeShared<Aquamarine::SOutputMode>();
+    const auto other = Hyprutils::Memory::makeShared<Aquamarine::SOutputMode>();
+    output.modes = {selected};
+    output.state->setEnabled(true);
+    output.state->setMode(selected);
+    output.state->setFormat(DRM_FORMAT_XRGB8888);
+    EXPECT_FALSE(initialOpaqueModeset(output, selected.get(), DRM_FORMAT_XRGB8888));
+    output.state->setBuffer(Hyprutils::Memory::makeShared<Buffer>());
+    EXPECT_TRUE(initialOpaqueModeset(output, selected.get(), DRM_FORMAT_XRGB8888));
+    EXPECT_FALSE(initialOpaqueModeset(output, other.get(), DRM_FORMAT_XRGB8888));
+    EXPECT_FALSE(initialOpaqueModeset(output, selected.get(), DRM_FORMAT_XBGR8888));
+    output.modes = {other};
+    EXPECT_FALSE(initialOpaqueModeset(output, selected.get(), DRM_FORMAT_XRGB8888));
+    output.modes = {selected};
+    output.state->setEnabled(false);
+    EXPECT_FALSE(initialOpaqueModeset(output, selected.get(), DRM_FORMAT_XRGB8888));
+    output.state->setEnabled(true);
+    output.state->setGammaLut({100, 100, 100});
+    EXPECT_FALSE(initialOpaqueModeset(output, selected.get(), DRM_FORMAT_XRGB8888));
 }
 
 TEST(LinuraDisplayPinnedIdentity, InPlaceConnectorAndEdidChangesInvalidateIdentity)

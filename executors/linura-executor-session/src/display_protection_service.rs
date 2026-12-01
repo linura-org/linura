@@ -390,6 +390,14 @@ type OrdinaryRootPowerRead = (Vec<u8>, Vec<u8>, Vec<u8>, bool);
 type OriginalRootPowerRead = (Vec<u8>, Vec<u8>, Vec<u8>, bool);
 
 trait ProtectionPort: Clone + Send + Sync + 'static {
+    fn archive_kept_retirement(
+        &self,
+        _sender: &str,
+        _scope: [ComponentDigest; 3],
+        _deadline: (u64, u64),
+    ) -> zbus::fdo::Result<String> {
+        Err(unavailable())
+    }
     fn arm_kept_retirement(
         &self,
         _sender: &str,
@@ -1031,6 +1039,14 @@ impl NativeProtection {
 }
 
 impl ProtectionPort for NativeProtection {
+    fn archive_kept_retirement(
+        &self,
+        sender: &str,
+        scope: [ComponentDigest; 3],
+        deadline: (u64, u64),
+    ) -> zbus::fdo::Result<String> {
+        Self::archive_kept_retirement(self, sender, scope, deadline)
+    }
     fn arm_kept_retirement(
         &self,
         sender: &str,
@@ -2457,6 +2473,31 @@ impl<P: ProtectionPort> ProtectionService<P> {
         })
         .await
     }
+    #[zbus(out_args("archive_digest"))]
+    async fn archive_kept_retirement(
+        &self,
+        adoption_dispatch: &str,
+        retirement_dispatch: &str,
+        retirement_receipt: &str,
+        deadline_unix_and_boot_ms: (u64, u64),
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<String> {
+        let sender = sender(&header)?;
+        let scope = [
+            dispatch(adoption_dispatch)?,
+            dispatch(retirement_dispatch)?,
+            dispatch(retirement_receipt)?,
+        ];
+        let slot = StartupSlot::enter(&self.original_pending)?;
+        let service = self.clone();
+        blocking::unblock(move || {
+            let _slot = slot;
+            service
+                .port
+                .archive_kept_retirement(&sender, scope, deadline_unix_and_boot_ms)
+        })
+        .await
+    }
     #[zbus(out_args("grant"))]
     async fn reserve_kept_adoption(
         &self,
@@ -3681,7 +3722,7 @@ mod tests {
         assert!(xml.contains("org.linura.DisplayProtection1"));
         let canonical = include_str!("../../../interfaces/dbus/org.linura.DisplayProtection1.xml");
         for text in [&xml, canonical] {
-            assert_eq!(text.matches("<method ").count(), 47);
+            assert_eq!(text.matches("<method ").count(), 48);
             for marker in [
                 "name=\"request\" type=\"(sussss)\" direction=\"in\"",
                 "name=\"lease\" type=\"h\" direction=\"out\"",
@@ -3715,6 +3756,7 @@ mod tests {
             "ArmKeptAdoptionCompletion",
             "ArmKeptRetirement",
             "ReadKeptRetirement",
+            "ArchiveKeptRetirement",
             "ReserveKeptAdoption",
             "ObserveKeptAdoptionLease",
             "ReserveSuccessor",

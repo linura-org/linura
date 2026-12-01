@@ -1238,6 +1238,10 @@ class S17NativeSessionFixtureTests(unittest.TestCase):
                 guest = SimpleNamespace(
                     require_disposable_guest=guard,
                     inspect_display_candidate=candidate_probe,
+                    S21_AUTHORITY_MARKER=Mock(
+                        exists=Mock(return_value=False),
+                        is_symlink=Mock(return_value=False),
+                    ),
                 )
                 spec = SimpleNamespace(loader=SimpleNamespace(exec_module=Mock()))
                 commands = []
