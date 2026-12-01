@@ -2,10 +2,11 @@
 //! Neither these identities nor successful calls mint policy/dispatch authority.
 mod display;
 pub use display::{
-    KeptAdoptionPresentation, NativeDisplayApprovalPurpose, NativeDisplayApprovalRequest,
-    NativeDisplayContinuation, NativeDisplayDecisionRequest, NativeDisplayPowerFence,
-    NativeDisplayRecoveryCheckpoint, NativeDisplayRetiredPowerFence, NativeDisplaySafetyRequest,
-    NativeDisplayStartupPeer, NativeDisplayStartupRequest, NativeKeptAdoptionCheckpoint,
+    KeptAdoptionPresentation, NativeDisplayApprovalBinding, NativeDisplayApprovalPurpose,
+    NativeDisplayApprovalRequest, NativeDisplayContinuation, NativeDisplayDecisionRequest,
+    NativeDisplayPowerFence, NativeDisplayRecoveryCheckpoint, NativeDisplayRetiredPowerFence,
+    NativeDisplaySafetyRequest, NativeDisplayStartupPeer, NativeDisplayStartupRequest,
+    NativeKeptAdoptionCheckpoint,
 };
 mod polkit;
 mod sleep_fence;
@@ -39,6 +40,8 @@ const INTERFACE: &str = "org.linura.SecurityOwner1";
 const VALID_FOR_MS: u64 = 1_999;
 const MAX_DISCOVERY_NAMES: usize = 256;
 const MAX_DISCOVERY_SNAPSHOTS: usize = 2;
+const DISCOVERY_CREDENTIAL_BATCH: usize = 8;
+type BusCredentials = Result<(u32, u32), NativeCallError>;
 
 fn owner_endpoint_reply(reply: &zbus::Message) -> Result<bool, NativeCallError> {
     if reply.body().len() > crate::bus::MAX_REPLY_BYTES {
@@ -401,6 +404,10 @@ impl NativeSessionChannel {
                     .body()
                     .deserialize()
                     .map_err(|_| "native bus names are malformed".to_owned())?;
+                if names.len() > *remaining_names {
+                    return Err("native bus enumeration exceeds its aggregate bound".into());
+                }
+                let mut credentials = self.owner_credentials_snapshot(&names, started)?;
                 // A disappearing connection invalidates the WHOLE snapshot, never one
                 // row. One fresh snapshot may complete within the same two-second and
                 // aggregate 256-name budgets, pinned to the original supervisor epoch.
@@ -408,7 +415,13 @@ impl NativeSessionChannel {
                     &names,
                     (uid, pid),
                     remaining_names,
-                    |name| self.connection_credentials_classified(name, started),
+                    |name| {
+                        credentials.remove(name).ok_or_else(|| {
+                            NativeCallError::Failure(
+                                "native bus credential snapshot is incomplete".into(),
+                            )
+                        })?
+                    },
                     |name| {
                         // Official GLib authentication uses its own connection. Select
                         // the private runtime endpoint, not an arbitrary connection
@@ -437,6 +450,47 @@ impl NativeSessionChannel {
                 Ok(Some(identity))
             },
         )
+    }
+
+    fn owner_credentials_snapshot<'a>(
+        &self,
+        names: &'a [String],
+        started: Instant,
+    ) -> Result<HashMap<&'a str, BusCredentials>, String> {
+        let unique: Vec<_> = names
+            .iter()
+            .filter(|name| unique_name(name))
+            .map(String::as_str)
+            .collect();
+        let mut credentials = HashMap::with_capacity(unique.len());
+        for batch in unique.chunks(DISCOVERY_CREDENTIAL_BATCH) {
+            if started.elapsed() >= crate::bus::PROBE_BUDGET {
+                return Err("native owner discovery exceeded its original deadline".into());
+            }
+            std::thread::scope(|workers| {
+                let pending: Vec<_> = batch
+                    .iter()
+                    .map(|&name| {
+                        (
+                            name,
+                            workers.spawn(move || {
+                                self.connection_credentials_classified(name, started)
+                            }),
+                        )
+                    })
+                    .collect();
+                for (name, response) in pending {
+                    let result = response
+                        .join()
+                        .map_err(|_| "native owner credential reader failed")?;
+                    if credentials.insert(name, result).is_some() {
+                        return Err("native bus credential snapshot repeats a unique name");
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Ok(credentials)
     }
 
     fn revalidate(&self, identity: &NativeOwnerIdentity, started: Instant) -> Result<(), String> {
@@ -572,7 +626,17 @@ impl NativeSessionChannel {
         self.require_role(NativeSessionRole::Control)?;
         let started = Instant::now();
         let identity = self.discover(lock.epoch().uid(), started)?;
-        if identity.invocation != *lock.security_owner_invocation()
+        self.authentication_subject_for(lock, &identity, started)
+    }
+
+    fn authentication_subject_for(
+        &self,
+        lock: &SessionLockId,
+        identity: &NativeOwnerIdentity,
+        started: Instant,
+    ) -> Result<NativeAuthenticationSubject, String> {
+        if identity.uid != lock.epoch().uid()
+            || identity.invocation != *lock.security_owner_invocation()
             || current_boot()? != *lock.epoch().boot()
         {
             return Err("authentication subject refers to a replaced native owner/boot".into());
@@ -627,7 +691,7 @@ impl NativeSessionChannel {
         {
             return Err("native authentication process/session changed during attestation".into());
         }
-        self.revalidate(&identity, started)?;
+        self.revalidate(identity, started)?;
         let fresh_owner: String = self
             .bus_call("GetNameOwner", &("org.freedesktop.login1",), started)?
             .body()
@@ -661,6 +725,7 @@ impl NativeSessionChannel {
             action,
             "linura-s17",
             budget,
+            None,
         )
     }
 
@@ -673,13 +738,18 @@ impl NativeSessionChannel {
         action: &'static str,
         domain: &'static str,
         budget: Duration,
+        pinned: Option<&NativeOwnerIdentity>,
     ) -> Result<(), String> {
         self.require_role(NativeSessionRole::Control)?;
         if budget.is_zero() || budget > crate::bus::INTERACTION_BUDGET {
             return Err("owner authentication purpose or budget is unsupported".into());
         }
         let started = Instant::now();
-        let subject = self.authentication_subject(lock)?;
+        let subject_for = || match pinned {
+            Some(owner) => self.authentication_subject_for(lock, owner, Instant::now()),
+            None => self.authentication_subject(lock),
+        };
+        let subject = subject_for()?;
         let daemon = self.authentication_daemon()?;
         let cancellation = format!("{domain}:{}", request.as_str());
         let details = HashMap::<String, String>::new();
@@ -744,7 +814,7 @@ impl NativeSessionChannel {
         if self.authentication_daemon()? != daemon {
             return Err("native authentication daemon changed after owner authentication".into());
         }
-        if self.authentication_subject(lock)? != subject {
+        if subject_for()? != subject {
             return Err("native authentication subject changed after owner authentication".into());
         }
         if started.elapsed() >= budget {
