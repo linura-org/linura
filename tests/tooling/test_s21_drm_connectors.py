@@ -33,6 +33,68 @@ ROWS = [
 
 
 class LayoutCaseTests(unittest.TestCase):
+    def test_layout_submits_only_for_the_focused_fixture_identity(self):
+        layout_spec = importlib.util.spec_from_file_location(
+            "qualify_s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert layout_spec and layout_spec.loader
+        layout = importlib.util.module_from_spec(layout_spec)
+        layout_spec.loader.exec_module(layout)
+        codec = layout.sibling("qualify-native-auth")
+        resource = f"session:lock:{BOOT.decode().strip()}:1000:session1:10:{'a' * 8}-{'a' * 4}-{'a' * 4}-{'a' * 4}-{'a' * 12}:42"
+        checks = dict.fromkeys(
+            (
+                "registry-discovers-actual-native-owner",
+                "typed-protected-presentation-tree",
+                "no-text-value-editable-action-or-geometry-interface",
+                "remote-input-and-relabel-methods-rejected",
+            ),
+            True,
+        )
+
+        def wire(kind, uid, index=0, count=0):
+            return json.dumps(
+                {
+                    "schema_version": 1,
+                    "claim": "native-assistive-metadata-cases-only",
+                    "phase": "display-prompt",
+                    "native_owner_pid": 123,
+                    "native_owner_invocation": "a" * 32,
+                    "native_owner_start_ticks": "42",
+                    "checks": checks,
+                    "s17_complete": False,
+                    "release_support_promotion": False,
+                    "native_prompt": {
+                        "kind": kind,
+                        "uid": uid,
+                        "index": index,
+                        "count": count,
+                    },
+                }
+            ).encode()
+
+        port = Mock()
+        other = wire("identity-selection", 0, 1, 2)
+        owner = wire("identity-selection", 1000, 2, 2)
+        guest = Mock()
+        guest.run.side_effect = [other, other, owner, owner, wire("response", 1000)]
+        with patch.object(layout.time, "sleep"):
+            layout.approve_two_output_review(
+                guest, codec, resource, port, "fixture", pages=0
+            )
+        self.assertEqual(
+            port.method_calls,
+            [call.key("down"), call.key("ret"), call.response("fixture")],
+        )
+        port.reset_mock()
+        guest.run.side_effect = [wire("response", 0)]
+        with self.assertRaisesRegex(RuntimeError, "different identity"):
+            layout.approve_two_output_review(
+                guest, codec, resource, port, "fixture", pages=0
+            )
+        self.assertEqual(port.method_calls, [])
+
     def test_journal_fault_rejects_reinitialized_or_unrelated_evidence(self):
         spec = importlib.util.spec_from_file_location(
             "qualify_s21_layout",
@@ -81,6 +143,36 @@ class LayoutCaseTests(unittest.TestCase):
         run = workflow.split("Run real S21 two-output cases in fresh KVM guests", 1)[1]
         cases = run.split("cases=(\n", 1)[1].split("\n          )", 1)[0].split()
         self.assertCountEqual(cases, layout.CASES)
+        launcher = (
+            ROOT / "qualification/v010/session-security/qualify-s21-drm.sh"
+        ).read_text(encoding="utf-8")
+        variants = launcher.split('case "$case_id" in\n', 1)[1].splitlines()[1].strip()
+        self.assertTrue(variants.endswith(")"))
+        self.assertCountEqual(variants[:-1].split(" | "), cases)
+
+    def test_partial_runtime_cases_cannot_satisfy_complete_level_a(self):
+        root = ROOT / "qualification/v010/session-security"
+        script = importlib.util.spec_from_file_location(
+            "s21_layout", root / "qualify-s21-layout.py"
+        )
+        verify = importlib.util.spec_from_file_location(
+            "s21_verify", root / "verify-s21-layout-observations.py"
+        )
+        assert script and script.loader and verify and verify.loader
+        layout = importlib.util.module_from_spec(script)
+        script.loader.exec_module(layout)
+        verifier = importlib.util.module_from_spec(verify)
+        verify.loader.exec_module(verifier)
+        passed, missing = verifier.level_a_coverage(layout, set(layout.CASES))
+        self.assertIn("disable-mirror-scale-transform", passed)
+        self.assertIn("kill-during-each-native-write-phase", missing)
+        self.assertIn("seat-boot-and-build-replacement-denial", missing)
+        self.assertEqual(len(passed) + len(missing), 16)
+        allowed = set(layout.CASES) - {"layout-mirror"}
+        self.assertIn(
+            "disable-mirror-scale-transform",
+            verifier.level_a_coverage(layout, allowed)[1],
+        )
 
     def test_archive_reader_rejects_malformed_predecessor_bytes(self):
         spec = importlib.util.spec_from_file_location(
@@ -429,6 +521,45 @@ class DrmSampleTests(unittest.TestCase):
         ):
             drm.sample(SOURCE_SHA, scanout=True)
         connectors.assert_has_calls([call(detect=False), call()])
+
+    def test_framebuffer_flip_requires_a_complete_fresh_sample_in_the_original_window(
+        self,
+    ):
+        first = {
+            "connector_id": 40,
+            "encoder_id": 55,
+            "crtc_id": 70,
+            "mode": {"framebuffer_id": 1},
+        }
+        fresh = {**first, "mode": {"framebuffer_id": 2}}
+        for elapsed, matches in (
+            (100, True),
+            (drm.DEADLINE_NS + 1, False),
+        ):
+            with (
+                self.subTest(elapsed=elapsed),
+                patch.object(
+                    drm,
+                    "read_field",
+                    side_effect=lambda path, _: BOOT if path == drm.BOOT else b"100\n",
+                ),
+                patch.object(drm, "connector_rows", return_value=("226:0", ROWS)),
+                patch.object(
+                    drm,
+                    "_scanout_rows",
+                    side_effect=[[first], [fresh], [fresh], [fresh]],
+                ),
+                patch.object(
+                    drm.time, "clock_gettime_ns", side_effect=[1, 25, elapsed]
+                ),
+            ):
+                if matches:
+                    value = drm.sample(SOURCE_SHA, scanout=True)
+                    self.assertEqual(value["scanouts"], [fresh])
+                    self.assertEqual(value["sampled_boot_ns"], 25)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "expired"):
+                        drm.sample(SOURCE_SHA, scanout=True)
 
     def test_host_scanout_binds_the_disposable_guest_without_console_mutation(self):
         boot_id = BOOT.decode("ascii").strip()

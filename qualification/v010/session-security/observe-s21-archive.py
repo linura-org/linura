@@ -111,25 +111,15 @@ def archive_members(raw: bytes) -> tuple[tuple[str, ...], dict[str, str]]:
     return scope, members
 
 
-def observe() -> dict:
-    with (
-        locked_store("display-recovery") as active,
-        locked_store("display-archives") as archives,
-        locked_store("display-retirement") as markers,
-    ):
-        active_names = os.listdir(active)
-        archive_names = os.listdir(archives)
-        marker_names = os.listdir(markers)
-        if (
-            not 1 <= len(active_names) <= 256
-            or len(archive_names) > 1
-            or len(marker_names) != 2
-        ):
-            raise RuntimeError("S21 archive case has an unexpected Root inventory")
-        current = {}
-        for name in active_names:
-            if CHECKPOINT.fullmatch(name) is None:
-                raise RuntimeError("S21 active recovery checkpoint name is invalid")
+def active_members(active: int) -> dict[str, str]:
+    members = {}
+    with os.scandir(active) as entries:
+        for index, entry in enumerate(entries):
+            name = entry.name
+            if index >= 256 or CHECKPOINT.fullmatch(name) is None:
+                raise RuntimeError(
+                    "S21 active recovery checkpoint inventory is invalid"
+                )
             raw = stored_bytes(active, name, 47 + PAYLOAD_LIMIT)
             payload = raw[47:]
             digest = hashlib.sha256(payload)
@@ -139,7 +129,45 @@ def observe() -> dict:
                 or raw[7:39] != digest.digest()
             ):
                 raise RuntimeError("S21 active recovery checkpoint digest differs")
-            current[name] = digest.hexdigest()
+            members[name] = digest.hexdigest()
+    if not members:
+        raise RuntimeError("S21 Root recovery has no durable active records")
+    return members
+
+
+def restoration_history() -> dict:
+    with locked_store("display-recovery") as active:
+        members = active_members(active)
+        restoration = [
+            digest
+            for name, digest in members.items()
+            if name.startswith("restoration-")
+        ]
+        if (
+            len(restoration) != 1
+            or sum(name.startswith("attempt-") for name in members) != 1
+        ):
+            raise RuntimeError(
+                "S21 recovery requires one actual original and restoration write"
+            )
+        return {
+            "inventory_sha256": inventory_digest(members),
+            "restoration_sha256": restoration[0],
+            "record_count": len(members),
+        }
+
+
+def observe() -> dict:
+    with (
+        locked_store("display-recovery") as active,
+        locked_store("display-archives") as archives,
+        locked_store("display-retirement") as markers,
+    ):
+        current = active_members(active)
+        archive_names = os.listdir(archives)
+        marker_names = os.listdir(markers)
+        if len(archive_names) > 1 or len(marker_names) != 2:
+            raise RuntimeError("S21 archive case has an unexpected Root inventory")
         archived = {}
         archive_digest = None
         if archive_names:
@@ -207,7 +235,10 @@ def observe() -> dict:
 
 
 def main() -> None:
-    if len(sys.argv) != 1 or Path(__file__) != FIXTURE / "observe-s21-archive.py":
+    if (
+        sys.argv[1:] not in ([], ["restoration-history"])
+        or Path(__file__) != FIXTURE / "observe-s21-archive.py"
+    ):
         raise RuntimeError("S21 archive reader requires its fixed fixture")
     for path in (
         Path(__file__),
@@ -256,7 +287,7 @@ def main() -> None:
         raise RuntimeError(
             "S21 archive fixture differs from the live qualification binding"
         )
-    report = observe()
+    report = restoration_history() if sys.argv[1:] else observe()
     report.update(
         source_sha=source,
         boot_id=boot,

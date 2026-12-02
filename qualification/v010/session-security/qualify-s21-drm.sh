@@ -9,7 +9,7 @@ case_id="${1:-kernel-connector}"
 [[ $# -le 1 ]]
 case "$case_id" in
     kernel-connector) bundle_sha="" ;;
-    unlocked-two-output-apply-keep | locked-two-output-apply-keep | explicit-revert | confirmation-expiry | layout-disable | layout-mirror | layout-scale | layout-transform | root-only-kept-adoption | archive-storage-full-refusal | pending-secondary-hotplug | compositor-loss-original-restoration | compositor-replacement-kept-adoption | corrupt-display-journal-cold-start | torn-display-journal-cold-start | native-owner-loss-during-apply | locked-display-power-and-focus-conflict)
+    unlocked-two-output-apply-keep | locked-two-output-apply-keep | explicit-revert | confirmation-expiry | layout-disable | layout-mirror | layout-scale | layout-transform | root-only-kept-adoption | archive-storage-full-refusal | pending-secondary-hotplug | compositor-loss-original-restoration | control-loss-during-original-restoration | compositor-replacement-kept-adoption | corrupt-display-journal-cold-start | torn-display-journal-cold-start | native-owner-loss-during-apply | locked-display-power-and-focus-conflict)
         : "${S21_STAGE_BUNDLE:?}"
         [[ "$S21_STAGE_BUNDLE" == "$LINURA_WORK_DIR/s21-layout-bundle.tar" &&
             -f "$S21_STAGE_BUNDLE" && ! -L "$S21_STAGE_BUNDLE" ]]
@@ -96,6 +96,7 @@ if bundle:
         f'/opt/linura-source/{root}/native-auth-fixture.py set-response',
         f'/opt/linura-source/{root}/native-auth-fixture.py clear-response',
         f'/opt/linura-source/{root}/native-assistive-fixture.py locked',
+        f'/opt/linura-source/{root}/native-assistive-fixture.py display-prompt',
     )]
     if case in ('root-only-kept-adoption', 'archive-storage-full-refusal'):
         sudo.extend(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/{name}' for name in (
@@ -106,8 +107,12 @@ if bundle:
         sudo.extend(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/replace-s21-protection.py {fault}' for fault in (
             'archive-store', 'archive-full', 'archive-clear',
         ))
-    if case in ('compositor-loss-original-restoration', 'compositor-replacement-kept-adoption'):
+    if case in ('compositor-loss-original-restoration', 'control-loss-during-original-restoration', 'compositor-replacement-kept-adoption'):
         sudo.append(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/replace-s21-protection.py compositor')
+    if case == 'control-loss-during-original-restoration':
+        sudo.extend(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/{action}' for action in (
+            'replace-s21-protection.py control', 'observe-s21-archive.py restoration-history',
+        ))
     if case == 'corrupt-display-journal-cold-start':
         sudo.append(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/replace-s21-protection.py corrupt-journal')
     if case == 'torn-display-journal-cold-start':

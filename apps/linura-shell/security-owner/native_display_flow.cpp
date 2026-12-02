@@ -232,16 +232,32 @@ void NativeDisplayFlow::pulse()
             cancel();
         return;
     }
-    if (status->phase != NativeDisplayPromptStatus::Phase::Ready)
-        return;
-    if (awaitingRevision_) {
-        epoch_ = status->epoch;
-        awaitingRevision_ = false;
-    } else if (epoch_ != status->epoch) {
-        cancel();
+    if (status->phase != NativeDisplayPromptStatus::Phase::Ready) {
+        if (firstReadyEpoch_ != 0)
+            cancel();
         return;
     }
-    if (!backend_.protectedInputFocused()) {
+    const bool focused = backend_.protectedInputFocused();
+    if (awaitingRevision_) {
+        // The compositor's frame status and the physical keyboard enter can
+        // be delivered in different batches. Hold the exact first ready epoch
+        // briefly while waiting for focus. No review callback is armed until
+        // both are current. Losing already-established focus still cancels.
+        if (firstReadyEpoch_ == 0) {
+            firstReadyEpoch_ = status->epoch;
+            firstReadyBootMs_ = last_.bootMs;
+        }
+        if (status->epoch != firstReadyEpoch_ || last_.bootMs < firstReadyBootMs_ ||
+            last_.bootMs - firstReadyBootMs_ >= 250) {
+            cancel();
+            return;
+        }
+        if (!focused)
+            return;
+        epoch_ = status->epoch;
+        awaitingRevision_ = false;
+        firstReadyEpoch_ = firstReadyBootMs_ = 0;
+    } else if (epoch_ != status->epoch || !focused) {
         cancel();
         return;
     }

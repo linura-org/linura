@@ -16,6 +16,52 @@ LIMIT = 64 * 1024
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
+def level_a_coverage(layout, observed: set[str]) -> tuple[list[str], list[str]]:
+    root = HERE.parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "s21_acceptance_contract", root / "tools/workstation_acceptance.py"
+    )
+    if spec is None or spec.loader is None:
+        raise ValueError("S21 Level A acceptance contract validator is unavailable")
+    acceptance = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(acceptance)
+    required = acceptance.load_contract()["s21_display_level_a"]["required_cases"]
+    # A mapped family owns all of the named independent observations. Fault
+    # phase, seat/boot/build, and other incomplete families intentionally have
+    # no mapping until their full independent oracles can be verified here.
+    cases = {
+        **{name: {name} for name in layout.MUTATION_CASES},
+        "disable-mirror-scale-transform": set(layout.VARIANT_CASES),
+        "last-visible-dpms-and-generation-denial": {"unlocked-two-output-apply-keep"},
+        "kernel-hotplug-and-unsafe-remap-denial": {
+            layout.HOTPLUG_CASE,
+            layout.COMPOSITOR_KEPT_CASE,
+        },
+        "native-owner-and-compositor-death": {
+            layout.OWNER_LOSS_CASE,
+            layout.ORIGINAL_RESTORATION_CASE,
+        },
+        "separate-original-restoration-after-compositor-loss": set(
+            layout.RESTORATION_CASES
+        ),
+        "root-only-and-compositor-replacement-kept-adoption": {
+            layout.ROOT_REPLACEMENT_CASE,
+            layout.COMPOSITOR_KEPT_CASE,
+        },
+        "storage-full-torn-write-and-corrupt-journal": {
+            layout.ARCHIVE_CAPACITY_CASE,
+            *layout.JOURNAL_FAULTS,
+        },
+    }
+    if set(cases) - set(required) or observed - set(layout.CASES):
+        raise ValueError(
+            "S21 Level A case identities differ from the canonical contract"
+        )
+    complete = [name for name in required if name in cases and cases[name] <= observed]
+    missing = [name for name in required if name not in complete]
+    return complete, missing
+
+
 def read_observation(path: Path, unique) -> dict:
     flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(path, flags), "rb") as file:
@@ -100,6 +146,13 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
         )
     boot = item["boot_id"]
     bootstrap = native.validate_bootstrap(item["native_bootstrap"])
+    services = layout.validate_runtime_binding(
+        bootstrap.get("s21_runtime_binding"), args.source_sha, boot
+    )
+    if services["authority"]["sha256"] != args.authority_sha256 or (
+        services["executor"]["sha256"] != args.executor_sha256
+    ):
+        raise ValueError("S21 case executed another authority or executor build")
     native_compositor = bootstrap.get("native_display_compositor_build")
     lock = bootstrap["lock_resource"]
     if (
@@ -149,7 +202,7 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
     )
     variant = item["native_variant"]
     hotplug_case = case == layout.HOTPLUG_CASE
-    restoration_case = case == layout.ORIGINAL_RESTORATION_CASE
+    restoration_case = case in layout.RESTORATION_CASES
     storage_case = case in layout.JOURNAL_FAULTS
     if variant_case:
         if not isinstance(variant, dict) or set(variant) != {"applied", "terminal"}:
@@ -266,7 +319,12 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
     if restoration_case:
         layout.require_ordered_samples(applied, terminal)
         layout.verify_original_restoration(
-            drm, item["original_restoration"], bootstrap, before, terminal
+            drm,
+            item["original_restoration"],
+            bootstrap,
+            before,
+            terminal,
+            case == layout.RESTORATION_RESTART_CASE,
         )
     elif item["original_restoration"] != {}:
         raise ValueError(
@@ -394,6 +452,9 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
                 raise ValueError(
                     "S21 Root replacement lacks kept layout or archival evidence"
                 )
+            layout.verify_original_service(
+                replacement["service"], services["protection"]
+            )
             layout.require_same_routed_modes(retained, prior_scanout)
             previous = prior_scanout
         request = (
@@ -482,7 +543,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--observations", type=Path, required=True)
     parser.add_argument("--source-sha", required=True)
-    for name in ("substrate", "bundle", "compositor", "integration"):
+    parser.add_argument("--require-level-a", action="store_true")
+    bindings = (
+        "substrate",
+        "bundle",
+        "compositor",
+        "integration",
+        "authority",
+        "executor",
+    )
+    for name in bindings:
         parser.add_argument(f"--{name}-sha256", required=True)
     args = parser.parse_args()
     spec = importlib.util.spec_from_file_location(
@@ -497,11 +567,11 @@ def main() -> None:
     try:
         if re.fullmatch(layout.SOURCE, args.source_sha) is None or any(
             DIGEST.fullmatch(getattr(args, f"{name}_sha256")) is None
-            for name in ("substrate", "bundle", "compositor", "integration")
+            for name in bindings
         ):
             raise ValueError("S21 verification requires canonical digest bindings")
-        boots = {
-            validate_case(
+        results = {
+            case: validate_case(
                 layout,
                 drm,
                 native,
@@ -513,8 +583,14 @@ def main() -> None:
             )
             for case in layout.CASES
         }
-        if len(boots) != len(layout.CASES):
+        if len(set(results.values())) != len(layout.CASES):
             raise ValueError("S21 cases must run in independent guest boots")
+        complete, missing = level_a_coverage(layout, set(results))
+        if args.require_level_a and missing:
+            raise ValueError(
+                "S21 Level A independent evidence is incomplete for "
+                + ", ".join(missing)
+            )
     except (
         OSError,
         ValueError,
@@ -530,7 +606,11 @@ def main() -> None:
             {
                 "source_sha": args.source_sha,
                 "corroborated_cases": layout.CASES,
-                "claim": "partial-s21-two-output-case-evidence",
+                "corroborated_level_a_families": complete,
+                "missing_level_a_families": missing,
+                "claim": "partial-s21-two-output-case-evidence"
+                if missing
+                else "s21-display-level-a",
             },
             sort_keys=True,
         )

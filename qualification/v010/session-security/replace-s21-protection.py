@@ -441,6 +441,7 @@ def main() -> None:
             [],
             ["compositor"],
             ["owner"],
+            ["control"],
             ["corrupt-journal"],
             ["torn-journal"],
             *ARCHIVE_FAULTS,
@@ -450,8 +451,15 @@ def main() -> None:
         raise RuntimeError("S21 protection replacement requires its fixed fixture")
     compositor = sys.argv[1:] == ["compositor"]
     owner = sys.argv[1:] == ["owner"]
+    control = sys.argv[1:] == ["control"]
     journal_fault = sys.argv[1:] in (["corrupt-journal"], ["torn-journal"])
-    unit, image = CONTROL if journal_fault else COMPOSITOR if compositor else PROTECTION
+    unit, image = (
+        CONTROL
+        if control or journal_fault
+        else COMPOSITOR
+        if compositor
+        else PROTECTION
+    )
     if owner:
         uid = pwd.getpwnam("linura").pw_uid
         if not 0 < uid < 2**32:
@@ -522,7 +530,7 @@ def main() -> None:
     if compositor:
         provision.inspect_display_candidate(pre["pid"])
         original_login = graphical_login(pre["pid"])
-    if compositor or owner:
+    if compositor or owner or control:
         kill_service(unit, pre["pid"])
         # A fresh service start is permitted after the exact old process died.
         # Do not signal a selected PID or start a client-selected command.
