@@ -11,9 +11,15 @@
 #include <QThread>
 #include <QtEndian>
 #include <algorithm>
+#include <cstdio>
 
 namespace Linura::SecurityOwner {
 namespace {
+void displayReadinessFailed(const char *stage)
+{
+    std::fprintf(stderr, "linura-s21-display: %s\n", stage);
+}
+
 QString transaction(const NativeApprovalScope &scope)
 {
     QCryptographicHash hash(QCryptographicHash::Sha256);
@@ -219,11 +225,13 @@ bool NativeDisplayFlow::refreshPresentation()
 void NativeDisplayFlow::pulse()
 {
     if (!window()) {
+        displayReadinessFailed("owner-window");
         cancel();
         return;
     }
     const auto status = backend_.protectedDisplayStatus();
     if (!status) {
+        displayReadinessFailed("owner-wire-status");
         cancel();
         return;
     }
@@ -233,8 +241,10 @@ void NativeDisplayFlow::pulse()
         return;
     }
     if (status->phase != NativeDisplayPromptStatus::Phase::Ready) {
-        if (firstReadyEpoch_ != 0)
+        if (firstReadyEpoch_ != 0) {
+            displayReadinessFailed("owner-ready-regressed");
             cancel();
+        }
         return;
     }
     const bool focused = backend_.protectedInputFocused();
@@ -249,6 +259,7 @@ void NativeDisplayFlow::pulse()
         }
         if (status->epoch != firstReadyEpoch_ || last_.bootMs < firstReadyBootMs_ ||
             last_.bootMs - firstReadyBootMs_ >= 250) {
+            displayReadinessFailed("owner-focus-epoch");
             cancel();
             return;
         }
@@ -258,6 +269,7 @@ void NativeDisplayFlow::pulse()
         awaitingRevision_ = false;
         firstReadyEpoch_ = firstReadyBootMs_ = 0;
     } else if (epoch_ != status->epoch || !focused) {
+        displayReadinessFailed("owner-armed-focus");
         cancel();
         return;
     }
@@ -283,8 +295,10 @@ void NativeDisplayFlow::pulse()
         if (!backend_.armProtectedDisplayReview(prompt_, epoch, [live, page, epoch](bool accepted) {
                 if (live)
                     live->reviewed(page, epoch, accepted);
-            }))
+            })) {
+            displayReadinessFailed("owner-review-arm");
             cancel();
+        }
     } else if (authenticateSelected_ && !authenticationArmed_) {
         if (!revalidate_() || !window()) {
             cancel();

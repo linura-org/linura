@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -98,7 +99,118 @@ def read_observation(path: Path, unique) -> dict:
     return value
 
 
+def verify_bootstrap_binding(
+    layout, native, args, boot: str, wire: dict
+) -> tuple[dict, dict]:
+    bootstrap = native.validate_bootstrap(wire)
+    services = layout.validate_runtime_binding(
+        bootstrap.get("s21_runtime_binding"), args.source_sha, boot, bootstrap
+    )
+    if services["authority"]["sha256"] != args.authority_sha256 or (
+        services["executor"]["sha256"] != args.executor_sha256
+    ):
+        raise ValueError("S21 case executed another authority or executor build")
+    compositor = bootstrap.get("native_display_compositor_build")
+    if (
+        not bootstrap["lock_resource"].startswith(f"session:lock:{boot}:")
+        or not isinstance(compositor, dict)
+        or compositor.get("binary_sha256") != args.compositor_sha256
+        or compositor.get("integration_source_digest") != args.integration_sha256
+        or compositor.get("source_sha") != args.source_sha
+        or compositor.get("claim") != "executing-exact-source-compositor-candidate"
+    ):
+        raise ValueError(
+            "S21 case differs from the installed compositor, boot or owner build"
+        )
+    return bootstrap, services
+
+
+def verify_stale_boot_denial(layout, drm, native, args, item: dict) -> str:
+    if (
+        set(item)
+        != {
+            "schema",
+            "claim",
+            "case",
+            "source_sha",
+            "boot_id",
+            "replacement_boot_id",
+            "native_bootstrap",
+            "client_snapshot",
+            "intent",
+            "marker_sha256",
+            "replacement_authority",
+            "reset",
+            "pre_reset",
+            "pre_denial",
+            "post_denial",
+            "prepared_substrate_sha256",
+            "runtime_bundle_sha256",
+        }
+        or type(item["schema"]) is not int
+        or item["schema"] != 1
+        or item["case"] != layout.BOOT_REPLACEMENT_CASE
+        or item["claim"] != "s21-stale-boot-denial-with-independent-kms"
+        or item["reset"] != "host-qmp-system-reset"
+        or item["source_sha"] != args.source_sha
+        or item["prepared_substrate_sha256"] != args.substrate_sha256
+        or item["runtime_bundle_sha256"] != args.bundle_sha256
+    ):
+        raise ValueError(
+            "S21 stale-boot evidence differs from its guest or exact source"
+        )
+    boot, replacement = item["boot_id"], item["replacement_boot_id"]
+    if (
+        any(
+            not isinstance(value, str)
+            or re.fullmatch(layout.BOOT, value) is None
+            or value == "00000000-0000-0000-0000-000000000000"
+            for value in (boot, replacement)
+        )
+        or boot == replacement
+    ):
+        raise ValueError("S21 stale-boot evidence requires two distinct native boots")
+    bootstrap, services = verify_bootstrap_binding(
+        layout, native, args, boot, item["native_bootstrap"]
+    )
+    authority = item["replacement_authority"]
+    if (
+        not isinstance(authority, dict)
+        or set(authority) != {"pid", "invocation", "sha256"}
+        or type(authority["pid"]) is not int
+        or not 1 < authority["pid"] < 2**31
+        or not isinstance(authority["invocation"], str)
+        or re.fullmatch(r"[0-9a-f]{32}", authority["invocation"]) is None
+        or authority["invocation"] in {services["authority"]["invocation"], "0" * 32}
+        or authority["sha256"] != args.authority_sha256
+    ):
+        raise ValueError("S21 stale boot lacks a new supervised exact-source Authority")
+    marker = (
+        f"LNS21Q:1\nsource_sha={args.source_sha}\nboot_id={boot}\n"
+        f"authority_sha256={args.authority_sha256}\n"
+    ).encode("ascii")
+    if hashlib.sha256(marker).hexdigest() != item["marker_sha256"]:
+        raise ValueError("S21 stale boot rebound the original execution marker")
+    snapshot = item["client_snapshot"]
+    if snapshot.get("lock_resource") != bootstrap["lock_resource"]:
+        raise ValueError("S21 stale boot used another login's display material")
+    intent, _, baseline, _ = layout.layout_intent(snapshot, boot)
+    drm.verify_scanout(item["pre_reset"], args.source_sha, boot)
+    if item["intent"] != intent or sorted(
+        layout.dimensions(item["pre_reset"])
+    ) != sorted(baseline):
+        raise ValueError("S21 stale boot used substituted original layout evidence")
+    drm.verify_scanout(item["pre_denial"], args.source_sha, replacement)
+    drm.verify_scanout(item["post_denial"], args.source_sha, replacement)
+    if item["pre_reset"]["sampled_unix_ns"] >= item["pre_denial"]["sampled_unix_ns"]:
+        raise ValueError("S21 stale boot reordered the reset and refusal")
+    layout.require_same_routed_modes(item["pre_denial"], item["post_denial"])
+    return boot
+
+
 def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
+    if case == layout.BOOT_REPLACEMENT_CASE:
+        return verify_stale_boot_denial(layout, drm, native, args, item)
     if (
         set(item)
         != {
@@ -145,28 +257,10 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
             "S21 case differs from its source, image, bundle or evidence scope"
         )
     boot = item["boot_id"]
-    bootstrap = native.validate_bootstrap(item["native_bootstrap"])
-    services = layout.validate_runtime_binding(
-        bootstrap.get("s21_runtime_binding"), args.source_sha, boot, bootstrap
+    bootstrap, services = verify_bootstrap_binding(
+        layout, native, args, boot, item["native_bootstrap"]
     )
-    if services["authority"]["sha256"] != args.authority_sha256 or (
-        services["executor"]["sha256"] != args.executor_sha256
-    ):
-        raise ValueError("S21 case executed another authority or executor build")
-    native_compositor = bootstrap.get("native_display_compositor_build")
     lock = bootstrap["lock_resource"]
-    if (
-        not lock.startswith(f"session:lock:{boot}:")
-        or not isinstance(native_compositor, dict)
-        or native_compositor.get("binary_sha256") != args.compositor_sha256
-        or native_compositor.get("integration_source_digest") != args.integration_sha256
-        or native_compositor.get("source_sha") != args.source_sha
-        or native_compositor.get("claim")
-        != "executing-exact-source-compositor-candidate"
-    ):
-        raise ValueError(
-            "S21 case differs from the installed compositor, boot or owner build"
-        )
     snapshot = item["client_snapshot"]
     if not isinstance(snapshot, dict) or snapshot.get("lock_resource") != lock:
         raise ValueError("S21 case snapshot does not match the exact native owner")
@@ -199,7 +293,7 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
         layout.ROOT_REPLACEMENT_CASE,
         layout.COMPOSITOR_KEPT_CASE,
         layout.ARCHIVE_CAPACITY_CASE,
-        layout.CURRENT_COMMIT_RESTART_CASE,
+        *layout.ORDINARY_RESTART_POINTS,
     )
     variant = item["native_variant"]
     hotplug_case = case == layout.HOTPLUG_CASE
@@ -344,9 +438,10 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
         if release != {}:
             raise ValueError("S21 variant evidence has another release purpose")
     else:
+        restart_at = layout.ORDINARY_RESTART_POINTS.get(case)
         release_steps = (
             layout.ORDINARY_CURRENT_RECOVERY_STEPS
-            if case == layout.CURRENT_COMMIT_RESTART_CASE
+            if restart_at == "commit-current"
             else layout.ORDINARY_RELEASE_STEPS
         )
         if (
@@ -363,7 +458,7 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
         request = "request:v010:display-ordinary-release:" + release["operation"]
         previous = late["after"] if late is not None else terminal
         control = release["control_replacement"]
-        if case != layout.CURRENT_COMMIT_RESTART_CASE and control != {}:
+        if restart_at is None and control != {}:
             raise ValueError(
                 "S21 case contains an unrelated ordinary Control replacement"
             )
@@ -377,12 +472,13 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
                 raise ValueError("S21 ordinary release continuation scope differs")
             drm.verify_scanout(entry["after"], args.source_sha, boot)
             layout.require_same_routed_modes(previous, entry["after"])
-            if (
-                case == layout.CURRENT_COMMIT_RESTART_CASE
-                and expected_stage == "verify-current"
-            ):
+            recovery_check = {
+                ("commit-current", "verify-current"): "current_commit_sha256",
+                ("retire-final", "complete-released"): "final_retirement_sha256",
+            }.get((restart_at, expected_stage))
+            if recovery_check is not None:
                 layout.verify_control_restart(
-                    drm, control, previous, entry["after"], "current_commit_sha256"
+                    drm, control, previous, entry["after"], recovery_check
                 )
                 layout.verify_original_service(
                     control["service"], services["authority"]
@@ -603,22 +699,21 @@ def main() -> None:
             for name in bindings
         ):
             raise ValueError("S21 verification requires canonical digest bindings")
-        results = {
-            case: validate_case(
-                layout,
-                drm,
-                native,
-                args,
-                case,
-                read_observation(
-                    args.observations / (case + ".json"), native.unique_object
-                ),
+        results = set()
+        boots = set()
+        for case in layout.CASES:
+            observation = read_observation(
+                args.observations / (case + ".json"), native.unique_object
             )
-            for case in layout.CASES
-        }
-        if len(set(results.values())) != len(layout.CASES):
-            raise ValueError("S21 cases must run in independent guest boots")
-        complete, missing = level_a_coverage(layout, set(results))
+            boot = validate_case(layout, drm, native, args, case, observation)
+            new_boots = {boot}
+            if case == layout.BOOT_REPLACEMENT_CASE:
+                new_boots.add(observation["replacement_boot_id"])
+            if not boots.isdisjoint(new_boots):
+                raise ValueError("S21 cases must run in independent guest boots")
+            boots.update(new_boots)
+            results.add(case)
+        complete, missing = level_a_coverage(layout, results)
         if args.require_level_a and missing:
             raise ValueError(
                 "S21 Level A independent evidence is incomplete for "

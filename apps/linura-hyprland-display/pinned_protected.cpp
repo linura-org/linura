@@ -40,6 +40,7 @@
 #include <libinput.h>
 #include <libudev.h>
 #include <cstring>
+#include <cstdio>
 #include <string_view>
 #include <algorithm>
 #include <cmath>
@@ -290,6 +291,7 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
     std::uint64_t mutationEpoch = 0, mutationDeadlineBootMs = 0;
     ClockSample mutationClock;
     bool escapeDown = false;
+    bool failureReported = false;
     std::uint64_t exitBootMs = 0, exitEpoch = 0;
     wl_event_source *timer = nullptr;
     NativeData(ProtectedInteraction value) : interaction(std::move(value))
@@ -303,6 +305,13 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
         }
         for (const auto &pointer : g_pInputManager->m_pointers)
             pointers.emplace_back(pointer);
+    }
+    void reportFailure(const char *stage)
+    {
+        if (!failureReported) {
+            std::fprintf(stderr, "linura-s21-display: %s\n", stage);
+            failureReported = true;
+        }
     }
     bool devicesCurrent() const
     {
@@ -613,20 +622,18 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
         }
         return nullptr;
     }
-    SP<CWLSurfaceResource> focused()
+    SP<CWLSurfaceResource> preferredKeyboardSurface()
     {
         if (!refresh())
             return nullptr;
         for (auto &[key, surface] : surfaces) {
             const auto resource = surface.resource.lock();
             const auto monitor = surface.monitor.lock();
-            if (resource && monitor && monitor->m_dpmsStatus && !monitor->isMirror() &&
-                surface.acknowledged) {
-                interaction.focus(key);
+            (void)key;
+            if (resource && monitor && monitor->m_enabled && monitor->m_dpmsStatus &&
+                !monitor->isMirror() && surface.acknowledged)
                 return resource;
-            }
         }
-        interaction.focus(std::nullopt);
         return nullptr;
     }
     bool interactiveContent() const noexcept
@@ -640,7 +647,7 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
             return false;
         if (!refresh())
             return false;
-        const auto resource = focused();
+        const auto resource = preferredKeyboardSurface();
         if (!resource || !g_pSeatManager || g_pSeatManager->m_state.keyboardFocus != resource) {
             interaction.focus(std::nullopt);
             return false;
@@ -1727,6 +1734,7 @@ class PinnedScene final : public ProtectedScene
                 if (!surface.frame.submitted(
                         event.id, event.status == Aquamarine::IOutput::AQ_OUTPUT_COMMIT_SUBMITTED &&
                                       event.error == 0)) {
+                    live->reportFailure("compositor-frame-submit");
                     live->cancelInput();
                     live->damage();
                     return;
@@ -1743,6 +1751,7 @@ class PinnedScene final : public ProtectedScene
                     event.presented &&
                         (event.flags & Aquamarine::IOutput::AQ_OUTPUT_PRESENT_HW_COMPLETION));
                 if (presentation == ProtectedFrame::Presentation::Failed) {
+                    live->reportFailure("compositor-frame-present");
                     live->cancelInput();
                     live->damage();
                     return;
@@ -1752,7 +1761,7 @@ class PinnedScene final : public ProtectedScene
                 if (!live->interactiveContent())
                     return;
                 live->interaction.presented(key, event.commitID, true);
-                const auto focus = live->focused();
+                const auto focus = live->preferredKeyboardSurface();
                 if (focus && g_pSeatManager)
                     g_pSeatManager->setKeyboardFocus(focus);
             });
@@ -1807,8 +1816,10 @@ class PinnedScene final : public ProtectedScene
     }
     std::optional<ProtectedSceneStatus> status() override
     {
-        if (!data->refresh())
+        if (!data->refresh()) {
+            data->reportFailure("compositor-status-refresh");
             return std::nullopt;
+        }
         if (data->terminalActive && (data->ownerLost || data->mutationFault))
             return std::nullopt;
         const auto facts = nativeBackend()->snapshot();
@@ -2761,23 +2772,16 @@ bool focusAllowed(const SP<CWLSurfaceResource> &resource, bool keyboard)
     if (startupBlocksProtectedScene())
         return !resource;
     const auto data = active.lock();
-    if (!resource) {
-        if (data && keyboard)
-            data->interaction.focus(std::nullopt);
-        return true;
-    }
+    if (!resource)
+        return !data || data->interaction.routeFocus(keyboard, false, std::nullopt);
     if (!data)
         return !draining();
     for (const auto &[key, surface] : data->surfaces) {
         (void)key;
-        if (surface.resource.lock() == resource) {
-            if (keyboard)
-                data->interaction.focus(key);
-            return true;
-        }
+        if (surface.resource.lock() == resource)
+            return data->interaction.routeFocus(keyboard, true, key);
     }
-    data->interaction.focus(std::nullopt);
-    return false;
+    return data->interaction.routeFocus(keyboard, true, std::nullopt);
 }
 bool protectedKeyboardFocusAllowed(const SP<CWLSurfaceResource> &surface)
 {
@@ -2884,8 +2888,7 @@ bool protectedPointerRefocus(std::uint32_t time)
     const auto data = active.lock();
     if (!data)
         return draining();
-    const auto focus = data->focused();
-    if (!focus || !data->inputReady()) {
+    if (!data->inputReady()) {
         g_pSeatManager->setPointerFocus(nullptr, {});
         return true;
     }

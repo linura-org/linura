@@ -188,6 +188,18 @@ void ProtectedInteraction::presented(OutputKey output, std::uint64_t nativeCommi
         frame->second.presented = true;
     updateReady();
 }
+bool ProtectedInteraction::routeFocus(bool keyboard, bool hasSurface,
+                                      std::optional<OutputKey> protectedOutput)
+{
+    if (hasSurface != protectedOutput.has_value() ||
+        (protectedOutput && !frames_.contains(*protectedOutput)))
+        return false;
+    // Pointer focus and rejected targets never change the actual keyboard
+    // focus. Only a permitted keyboard transition changes its proof epoch.
+    if (keyboard)
+        focus(protectedOutput);
+    return true;
+}
 void ProtectedInteraction::focus(std::optional<OutputKey> output)
 {
     if (phase_ == Phase::Cancelled || output == focused_)

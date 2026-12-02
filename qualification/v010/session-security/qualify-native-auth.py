@@ -199,6 +199,14 @@ SLEEP_GATE_FAILURE_MARKERS = (
 
 FAILURE_MARKERS = (
     *SLEEP_GATE_FAILURE_MARKERS,
+    (
+        "display-prompt-unobserved",
+        b"native display prompt was not independently observed",
+    ),
+    (
+        "display-prompt-owner-changed",
+        b"native assistive owner changed across the probe",
+    ),
     *((label, label.encode("ascii")) for label in sorted(SLEEP_UNIT_DIAGNOSTIC_LABELS)),
     *(
         (

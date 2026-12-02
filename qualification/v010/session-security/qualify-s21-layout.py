@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -34,6 +35,12 @@ HOTPLUG_CASE = "pending-secondary-hotplug"
 ORIGINAL_RESTORATION_CASE = "compositor-loss-original-restoration"
 RESTORATION_RESTART_CASE = "control-loss-during-original-restoration"
 CURRENT_COMMIT_RESTART_CASE = "control-loss-after-ordinary-current-commit"
+FINAL_RETIREMENT_RESTART_CASE = "control-loss-before-released-metadata"
+BOOT_REPLACEMENT_CASE = "stale-display-boot-fence"
+ORDINARY_RESTART_POINTS = {
+    CURRENT_COMMIT_RESTART_CASE: "commit-current",
+    FINAL_RETIREMENT_RESTART_CASE: "retire-final",
+}
 RESTORATION_CASES = (ORIGINAL_RESTORATION_CASE, RESTORATION_RESTART_CASE)
 JOURNAL_FAULTS = {
     "corrupt-display-journal-cold-start": "corrupt-journal",
@@ -53,7 +60,8 @@ CASES = (
     COMPOSITOR_KEPT_CASE,
     HOTPLUG_CASE,
     *RESTORATION_CASES,
-    CURRENT_COMMIT_RESTART_CASE,
+    *ORDINARY_RESTART_POINTS,
+    BOOT_REPLACEMENT_CASE,
     *JOURNAL_FAULTS,
     OWNER_LOSS_CASE,
     POWER_CONFLICT_CASE,
@@ -63,6 +71,7 @@ DENIALS = {
     "foreign-generation": b"native display topology generation was replaced",
     "disable-last-visible-output": b"display layout removes every visible root",
     "dpms-loss": b"no powered independent output establishes a last-known-good candidate",
+    "stale-boot": b"S21 display qualification is unavailable outside its exact-source disposable guest",
 }
 ORDINARY_RELEASE_STEPS = (
     "begin-ordinary-release",
@@ -75,6 +84,9 @@ ORDINARY_RELEASE_STEPS = (
     "complete-released",
 )
 ORDINARY_CURRENT_RECOVERY_STEPS = ORDINARY_RELEASE_STEPS[:6]
+ORDINARY_REPLAY_REFUSAL = (
+    b"ordinary original-witness/history comparison unavailable; no release authority"
+)
 ROOT_REPLACEMENT_STEPS = (
     "verify-pending-kept-adoption",
     "complete-kept-adoption",
@@ -682,7 +694,7 @@ def ordinary_release(
     lock_resource: str,
     protected_input,
     response: str,
-    restart: bool,
+    restart_at: str | None,
 ) -> dict:
     operation = secrets.token_hex(32)
     receipts = []
@@ -691,12 +703,22 @@ def ordinary_release(
     control = {}
 
     def history() -> dict:
+        scope = (
+            "ordinary-final-history"
+            if restart_at == "retire-final"
+            else "ordinary-current-history"
+        )
         return json.loads(
-            guest.run(ARCHIVE_OBSERVER + " ordinary-current-history"),
+            guest.run(f"{ARCHIVE_OBSERVER} {scope}"),
             object_pairs_hook=native.unique_object,
         )
 
-    for step in ORDINARY_CURRENT_RECOVERY_STEPS if restart else ORDINARY_RELEASE_STEPS:
+    steps = (
+        ORDINARY_CURRENT_RECOVERY_STEPS
+        if restart_at == "commit-current"
+        else ORDINARY_RELEASE_STEPS
+    )
+    for step in steps:
         first = step == ORDINARY_RELEASE_STEPS[0]
         request = qualification_step(
             guest,
@@ -721,14 +743,18 @@ def ordinary_release(
         require_same_routed_modes(previous, after)
         receipts.append({"stage": step, "request": request, "after": after})
         previous = after
-        if restart and step == "commit-current":
+        if step == restart_at:
             control["original"] = history()
             control["service"] = json.loads(
                 guest.run(REPLACE_SERVICE + " control"),
                 object_pairs_hook=native.unique_object,
             )
             control["scanout"] = observe()
-        if restart and step == "verify-current":
+            if restart_at == "retire-final":
+                qualification_step(
+                    guest, native, step, request, refusal=ORDINARY_REPLAY_REFUSAL
+                )
+        if restart_at == "commit-current" and step == "verify-current":
             # The replacement can verify the exact spent state. It has no
             # live review for redelivery or for an additional native effect.
             for denied in ("commit-current", "retire-final"):
@@ -737,8 +763,10 @@ def ordinary_release(
                     native,
                     denied,
                     request,
-                    refusal=b"ordinary original-witness/history comparison unavailable; no release authority",
+                    refusal=ORDINARY_REPLAY_REFUSAL,
                 )
+            control["reconciled"] = history()
+        if restart_at == "retire-final" and step == "complete-released":
             control["reconciled"] = history()
     return {"operation": operation, "steps": receipts, "control_replacement": control}
 
@@ -966,6 +994,7 @@ def verify_control_restart(
     require_same_routed_modes(sample, after)
     semantic = {}
     clocks = ("sampled_unix_ns", "sampled_boot_ns")
+    released_metadata = record_hash == "final_retirement_sha256"
     for phase in ("original", "reconciled"):
         row = control[phase]
         previous = before if phase == "original" else after
@@ -980,6 +1009,7 @@ def verify_control_restart(
                 "inventory_sha256",
                 record_hash,
             }
+            | ({"released_sha256"} if released_metadata else set())
             or row["source_sha"] != source
             or row["boot_id"] != boot
             or any(
@@ -997,7 +1027,24 @@ def verify_control_restart(
             raise RuntimeError(
                 "S21 Control restart lacks the exact durable Root records"
             )
-        core = {key: value for key, value in row.items() if key not in clocks}
+        if released_metadata:
+            released = row["released_sha256"]
+            if (phase == "original" and released is not None) or (
+                phase == "reconciled"
+                and (
+                    not isinstance(released, str)
+                    or re.fullmatch(r"[0-9a-f]{64}", released) is None
+                    or released == row[record_hash]
+                )
+            ):
+                raise RuntimeError(
+                    "S21 replacement Control did not finish exact release metadata"
+                )
+        core = {
+            key: value
+            for key, value in row.items()
+            if key not in (*clocks, "released_sha256")
+        }
         if phase == "reconciled" and core != semantic:
             raise RuntimeError(
                 "S21 reconciliation changed durable native state after Control loss"
@@ -1252,6 +1299,7 @@ def original_restoration(
     restart: bool,
 ) -> dict:
     operation = secrets.token_hex(32)
+    original_request = request
     records = []
     control = {}
 
@@ -1289,6 +1337,13 @@ def original_restoration(
             )
             control["scanout"] = observe()
             require_same_routed_modes(after, control["scanout"])
+            replay = qualification_step(
+                guest, native, step, original_request, operation
+            )
+            if replay != request:
+                raise RuntimeError(
+                    "S21 restarted restoration returned a different request"
+                )
     if restart:
         control["reconciled"] = history()
     return {"operation": operation, "steps": records, "control_replacement": control}
@@ -1721,6 +1776,119 @@ def kept_replacement(
     }
 
 
+def stale_boot_denial(
+    args, guest, native, qmp, console, drm, bootstrap, before
+) -> dict:
+    identity = console._process_identity(args.qemu_pid)
+    snapshot = native.fields(guest.run(CLIENT + "own-display-snapshot"))
+    intent, _, baseline, _ = layout_intent(snapshot, args.boot_id)
+    if sorted(dimensions(before)) != sorted(baseline):
+        raise RuntimeError("S21 pre-reset intent differs from the native scanout")
+    old_authority = bootstrap["s21_runtime_binding"]["services"]["authority"]
+    marker = (
+        f"LNS21Q:1\nsource_sha={args.source_sha}\nboot_id={args.boot_id}\n"
+        f"authority_sha256={old_authority['sha256']}\n"
+    ).encode("ascii")
+    marker_command = "/usr/bin/cat /etc/linura-qualification/s21-display-qualification"
+    if guest.run(marker_command) != marker:
+        raise RuntimeError("S21 reset case has another original authority binding")
+    with (
+        console.DisplayConsole(args.display_bus_socket, args.qemu_pid) as display,
+        qmp.NativeInput(args.qmp_socket, expected_pid=args.qemu_pid) as protected_input,
+    ):
+        protected_input.reset_disposable_display(display, time.monotonic() + 2)
+
+    deadline = time.monotonic() + 80
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            wire = guest.run(
+                "/usr/bin/cat /proc/sys/kernel/random/boot_id", budget=min(4, remaining)
+            )
+        except RuntimeError:
+            time.sleep(0.25)
+            continue
+        fresh_boot = wire.decode("ascii").removesuffix("\n")
+        if re.fullmatch(BOOT, fresh_boot) is None:
+            raise RuntimeError("S21 reset produced an invalid kernel boot identity")
+        if fresh_boot != args.boot_id:
+            break
+        time.sleep(0.25)
+    else:
+        raise RuntimeError(
+            "S21 reset did not reach a different boot before its deadline"
+        )
+    if guest.run(marker_command) != marker:
+        raise RuntimeError("S21 cold boot changed its old qualification marker")
+    guest.run("sudo -n /usr/bin/systemctl start linura-authorityd.service", budget=30)
+
+    def authority() -> dict:
+        service = native.fields(
+            guest.run(
+                "/usr/bin/systemctl show linura-authorityd.service --no-pager "
+                "--property=MainPID,InvocationID,ActiveState,User"
+            )
+        )
+        if (
+            set(service) != {"MainPID", "InvocationID", "ActiveState", "User"}
+            or service["ActiveState"] != "active"
+            or service["User"] != "linura-authority"
+            or re.fullmatch(r"[1-9][0-9]{0,9}", service["MainPID"]) is None
+        ):
+            raise RuntimeError("S21 reset did not start a supervised Authority")
+        prefix = (
+            "/usr/bin/busctl --system --auto-start=no --timeout=2s --json=short call "
+            "org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus "
+        )
+        pid = int(service["MainPID"])
+        peer = json.loads(
+            guest.run(prefix + "GetConnectionUnixProcessID s org.linura.Authority1"),
+            object_pairs_hook=native.unique_object,
+        )
+        expected = (
+            old_authority["sha256"] + "  /usr/lib/linura/linura-authorityd\n"
+        ).encode("ascii")
+        if (
+            peer != {"type": "u", "data": [pid]}
+            or guest.run("/usr/bin/sha256sum /usr/lib/linura/linura-authorityd")
+            != expected
+        ):
+            raise RuntimeError("S21 reset Authority peer differs from the pinned image")
+        return {
+            "pid": pid,
+            "invocation": service["InvocationID"],
+            "sha256": old_authority["sha256"],
+        }
+
+    new_authority = authority()
+    replacement = argparse.Namespace(**(vars(args) | {"boot_id": fresh_boot}))
+    fresh_before = drm._host_scanout(replacement)
+    request_layout_denial(guest, intent, "stale-boot")
+    fresh_after = drm._host_scanout(replacement)
+    if (
+        authority() != new_authority
+        or guest.run(marker_command) != marker
+        or console._process_identity(args.qemu_pid) != identity
+    ):
+        raise RuntimeError("S21 reset scope changed during the denial")
+    return {
+        "schema": 1,
+        "claim": "s21-stale-boot-denial-with-independent-kms",
+        "case": args.case,
+        "source_sha": args.source_sha,
+        "boot_id": args.boot_id,
+        "replacement_boot_id": fresh_boot,
+        "native_bootstrap": bootstrap,
+        "client_snapshot": snapshot,
+        "intent": intent,
+        "marker_sha256": hashlib.sha256(marker).hexdigest(),
+        "replacement_authority": new_authority,
+        "reset": "host-qmp-system-reset",
+        "pre_reset": before,
+        "pre_denial": fresh_before,
+        "post_denial": fresh_after,
+    }
+
+
 def run(args: argparse.Namespace) -> dict:
     if (
         re.fullmatch(SOURCE, args.source_sha) is None
@@ -1765,6 +1933,10 @@ def run(args: argparse.Namespace) -> dict:
         return value
 
     initial = observe()
+    if args.case == BOOT_REPLACEMENT_CASE:
+        return stale_boot_denial(
+            args, guest, native, qmp, console, drm, bootstrap, initial
+        )
     owner_loss = args.case == OWNER_LOSS_CASE
     power_conflict = args.case == POWER_CONFLICT_CASE
     locked = args.case == "locked-two-output-apply-keep" or owner_loss or power_conflict
@@ -1774,7 +1946,7 @@ def run(args: argparse.Namespace) -> dict:
         ROOT_REPLACEMENT_CASE,
         COMPOSITOR_KEPT_CASE,
         ARCHIVE_CAPACITY_CASE,
-        CURRENT_COMMIT_RESTART_CASE,
+        *ORDINARY_RESTART_POINTS,
     )
     operation = secrets.token_hex(32)
     response = secrets.token_hex(12)
@@ -2142,7 +2314,7 @@ def run(args: argparse.Namespace) -> dict:
                     lock_resource,
                     protected_input,
                     response,
-                    args.case == CURRENT_COMMIT_RESTART_CASE,
+                    ORDINARY_RESTART_POINTS.get(args.case),
                 )
             if args.case in (
                 ROOT_REPLACEMENT_CASE,
@@ -2184,6 +2356,26 @@ def run(args: argparse.Namespace) -> dict:
                     raise RuntimeError(
                         "S21 locked apply changed the protected owner lifetime"
                     )
+        except RuntimeError:
+            try:
+                report = json.loads(
+                    guest.run(native.FIXTURE_COMMAND + "display-diagnostics", budget=5)
+                )
+                if (
+                    not isinstance(report, list)
+                    or len(report) > 16
+                    or any(
+                        not isinstance(label, str)
+                        or re.fullmatch(r"(?:owner|compositor)-[a-z-]{1,24}", label)
+                        is None
+                        for label in report
+                    )
+                ):
+                    raise ValueError("S21 failure categories are malformed")
+                print("S21 display failure stages " + ",".join(report), file=sys.stderr)
+            except (RuntimeError, ValueError):
+                print("S21 display failure stages unavailable", file=sys.stderr)
+            raise
         finally:
             guest.run(native.FIXTURE_COMMAND + "clear-response")
     return dict(

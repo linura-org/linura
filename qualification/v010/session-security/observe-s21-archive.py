@@ -162,6 +162,24 @@ def protected_history(phase: str) -> dict:
                 "current_commit_sha256": spent,
                 "record_count": len(members),
             }
+        if phase == "ordinary-final-history":
+            prepared = members.get("ordinary-final-prepared-" + attempts[0])
+            spent = members.get("ordinary-final-spent-" + attempts[0])
+            released = members.pop("ordinary-released-" + attempts[0], None)
+            if (
+                prepared is None
+                or spent != prepared
+                or any(name.startswith("ordinary-released-") for name in members)
+            ):
+                raise RuntimeError(
+                    "S21 Root has no exact spent final-retirement checkpoint"
+                )
+            return {
+                "inventory_sha256": inventory_digest(members),
+                "final_retirement_sha256": spent,
+                "released_sha256": released,
+                "record_count": len(members),
+            }
         restoration = [
             digest
             for name, digest in members.items()
@@ -257,7 +275,13 @@ def observe() -> dict:
 
 def main() -> None:
     if (
-        sys.argv[1:] not in ([], ["restoration-history"], ["ordinary-current-history"])
+        sys.argv[1:]
+        not in (
+            [],
+            ["restoration-history"],
+            ["ordinary-current-history"],
+            ["ordinary-final-history"],
+        )
         or Path(__file__) != FIXTURE / "observe-s21-archive.py"
     ):
         raise RuntimeError("S21 archive reader requires its fixed fixture")

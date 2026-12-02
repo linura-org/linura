@@ -178,6 +178,19 @@ class LayoutCaseTests(unittest.TestCase):
                     scanout(4),
                     "current_commit_sha256",
                 )
+        finished = deepcopy(evidence)
+        for phase in ("original", "reconciled"):
+            record = finished[phase]
+            record["final_retirement_sha256"] = record.pop("current_commit_sha256")
+            record["released_sha256"] = None if phase == "original" else "3" * 64
+        layout.verify_control_restart(
+            verifier, finished, scanout(1), scanout(4), "final_retirement_sha256"
+        )
+        finished["reconciled"]["released_sha256"] = None
+        with self.assertRaisesRegex(RuntimeError, "exact release metadata"):
+            layout.verify_control_restart(
+                verifier, finished, scanout(1), scanout(4), "final_retirement_sha256"
+            )
 
     def test_layout_submits_only_for_the_focused_fixture_identity(self):
         layout_spec = importlib.util.spec_from_file_location(
