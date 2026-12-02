@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import struct
 import tarfile
@@ -533,6 +534,121 @@ class LayoutCaseTests(unittest.TestCase):
                 invalid[area][field] = changed
                 with self.assertRaises(RuntimeError):
                     validate(invalid)
+
+    def test_exact_private_case_inventory(self):
+        spec = importlib.util.spec_from_file_location(
+            "verify_s21_layout",
+            ROOT / "qualification/v010/session-security/verify-s21-layout-observations.py",
+        )
+        assert spec and spec.loader
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            case = directory / "first.json"
+            case.write_bytes(b"{}")
+            (directory / "second.json").write_bytes(b"{}")
+            (directory / "first.stderr").write_bytes(b"")
+            (directory / "verification.json").write_bytes(b"")
+            fd = os.open(
+                directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
+            )
+            try:
+                cases = ("first", "second")
+                inventory = verifier.case_inventory(fd, cases)
+                self.assertEqual(set(inventory), set(cases))
+                self.assertEqual(verifier.case_inventory(fd, cases), inventory)
+                self.assertEqual(
+                    verifier.read_observation(
+                        Path("first.json"),
+                        drm._closed_pairs,
+                        directory_fd=fd,
+                        expected_identity=inventory["first"],
+                    ),
+                    ({}, hashlib.sha256(b"{}").hexdigest()),
+                )
+                for bad in (
+                    ("first", "first"),
+                    ("first",),
+                    (),
+                    ("../first", "second"),
+                    ("verification", "first", "second"),
+                ):
+                    with self.subTest(cases=bad), self.assertRaises(ValueError):
+                        verifier.case_inventory(fd, bad)
+                for name in ("third.json", "other.stderr", "unknown"):
+                    extra = directory / name
+                    extra.write_bytes(b"{}")
+                    with self.subTest(name=name), self.assertRaises(ValueError):
+                        verifier.case_inventory(fd, cases)
+                    extra.unlink()
+                case.chmod(0o666)
+                with self.assertRaises(ValueError):
+                    verifier.case_inventory(fd, cases)
+                case.chmod(0o600)
+                case.unlink()
+                with self.assertRaises(ValueError):
+                    verifier.case_inventory(fd, cases)
+                case.symlink_to(directory / "second.json")
+                with self.assertRaises(ValueError):
+                    verifier.case_inventory(fd, cases)
+                case.unlink()
+                os.link(directory / "second.json", case)
+                with self.assertRaises(ValueError):
+                    verifier.case_inventory(fd, cases)
+                case.unlink()
+                case.write_bytes(b"")
+                with self.assertRaises(ValueError):
+                    verifier.case_inventory(fd, cases)
+                case.write_bytes(b"{}")
+                directory.chmod(0o777)
+                with self.assertRaises(ValueError):
+                    verifier.case_inventory(fd, cases)
+                directory.chmod(0o700)
+            finally:
+                os.close(fd)
+
+    def test_inventory_detects_report_substitution_and_mutation(self):
+        spec = importlib.util.spec_from_file_location(
+            "verify_s21_layout",
+            ROOT / "qualification/v010/session-security/verify-s21-layout-observations.py",
+        )
+        assert spec and spec.loader
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            case = directory / "first.json"
+            case.write_bytes(b'{"x":1}')
+            fd = os.open(
+                directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
+            )
+            try:
+                cases = ("first",)
+                original = verifier.case_inventory(fd, cases)
+                replacement = directory / "replacement"
+                replacement.write_bytes(b'{"x":1}')
+                replacement.replace(case)
+                with self.assertRaisesRegex(ValueError, "identity differs"):
+                    verifier.read_observation(
+                        Path("first.json"),
+                        drm._closed_pairs,
+                        directory_fd=fd,
+                        expected_identity=original["first"],
+                    )
+                self.assertNotEqual(verifier.case_inventory(fd, cases), original)
+                current = verifier.case_inventory(fd, cases)
+                case.write_bytes(b'{"x":2}')
+                with self.assertRaisesRegex(ValueError, "identity differs"):
+                    verifier.read_observation(
+                        Path("first.json"),
+                        drm._closed_pairs,
+                        directory_fd=fd,
+                        expected_identity=current["first"],
+                    )
+                self.assertNotEqual(verifier.case_inventory(fd, cases), current)
+            finally:
+                os.close(fd)
 
     def test_retained_observations_require_private_bounded_unambiguous_json(self):
         spec = importlib.util.spec_from_file_location(
