@@ -460,7 +460,13 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
             }
             return true;
         }
-        if (!devices || !facts || !clock || !interaction.refresh(*facts, *clock)) {
+        if (!devices || !facts || !clock) {
+            reportFailure("compositor-state-inventory");
+            interaction.cancel();
+            return false;
+        }
+        if (!interaction.refresh(*facts, *clock)) {
+            reportFailure("compositor-state-scope");
             interaction.cancel();
             return false;
         }
@@ -1884,37 +1890,44 @@ void initializeProtectedDisplay(wl_display &display)
     endpoint = std::make_unique<ProtectedWireEndpoint>(
         display, attestDisplayOwner,
         [](const ProtectedInteraction::Scope &scope) -> std::unique_ptr<ProtectedScene> {
-            if (!protectionAllowsScene(scope, false) || !supportedPresentation() ||
-                !active.expired() || draining() || !nativeBackend() || !g_pInputManager ||
-                !g_pSeatManager || !Pointer::mgr() || keysHeld() ||
-                !g_pInputManager->getKeysFromAllKBs().empty() ||
-                g_pInputManager->hasHeldButtons() || g_pInputManager->m_keyboards.empty() ||
-                g_pInputManager->m_keyboards.size() > 16 ||
-                g_pInputManager->m_pointers.size() > 16 ||
-                !std::ranges::any_of(g_pInputManager->m_keyboards,
-                                     [](const auto &keyboard) {
-                                         return nativeKeyboardDevice(keyboard) &&
-                                                keyboard->m_xkbKeymap && keyboard->m_enabled &&
-                                                keyboard->m_allowed;
-                                     }) ||
-                nextEpoch >= std::numeric_limits<std::uint64_t>::max() - 1)
+            const auto refuse = [](const char *stage) -> std::unique_ptr<ProtectedScene> {
+                std::fprintf(stderr, "linura-s21-display: %s\n", stage);
                 return nullptr;
+            };
+            if (!protectionAllowsScene(scope, false) || !supportedPresentation() ||
+                !active.expired() || draining() || !nativeBackend())
+                return refuse("compositor-begin-protection");
+            if (!g_pInputManager || !g_pSeatManager || !Pointer::mgr() ||
+                g_pInputManager->m_keyboards.empty() || g_pInputManager->m_keyboards.size() > 16 ||
+                g_pInputManager->m_pointers.size() > 16 ||
+                !std::ranges::any_of(g_pInputManager->m_keyboards, [](const auto &keyboard) {
+                    return nativeKeyboardDevice(keyboard) && keyboard->m_xkbKeymap &&
+                           keyboard->m_enabled && keyboard->m_allowed;
+                }))
+                return refuse("compositor-begin-input");
+            if (keysHeld() || !g_pInputManager->getKeysFromAllKBs().empty() ||
+                g_pInputManager->hasHeldButtons())
+                return refuse("compositor-begin-held-input");
+            if (nextEpoch >= std::numeric_limits<std::uint64_t>::max() - 1)
+                return refuse("compositor-begin-scope");
             if (scope.purpose == ProtectedInteraction::Purpose::Apply && mutationFence &&
                 (!mutationFence->currentMode || !mutationFence->retiredCurrent ||
                  !mutationFence->retiredCurrent->live() || !mutationFence->refreshCurrent()))
-                return nullptr;
+                return refuse("compositor-begin-protection");
             const auto facts = nativeBackend()->snapshot();
             const auto clock = compositorClock();
             if (!facts || !clock)
-                return nullptr;
+                return refuse("compositor-begin-inventory");
             auto interaction = ProtectedInteraction::start(scope, *facts, *clock, nextEpoch++);
-            if (!interaction || !scopes.reserve(scope, *clock))
-                return nullptr;
+            if (!interaction)
+                return refuse("compositor-begin-scope");
+            if (!scopes.reserve(scope, *clock))
+                return refuse("compositor-begin-replay");
             auto data = std::make_shared<NativeData>(std::move(*interaction));
             for (auto &keyboard : data->keyboards) {
                 const auto device = keyboard.device.lock();
                 if (!device)
-                    return nullptr;
+                    return refuse("compositor-begin-input");
                 keyboard.changed = device->m_keyboardEvents.keymap.listen(
                     [weak = std::weak_ptr<NativeData>(data)](const IKeyboard::SKeymapEvent &) {
                         if (const auto live = weak.lock())
@@ -1923,7 +1936,7 @@ void initializeProtectedDisplay(wl_display &display)
             }
             auto scene = std::make_unique<PinnedScene>(data);
             if (!inputRetirement.begin(heldInput()))
-                return nullptr;
+                return refuse("compositor-begin-retirement");
             activeNative = data.get();
             active = data;
             Pointer::mgr()->refreshProtectedCursorFence();

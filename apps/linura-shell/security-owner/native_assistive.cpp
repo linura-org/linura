@@ -202,6 +202,7 @@ class NativeAssistiveBridge::Impl final
     std::atomic_bool available = false;
     std::atomic_bool stopping = false;
     GCancellable *stop = g_cancellable_new();
+    GMainContext *const context = g_main_context_new();
     std::thread worker;
     GDBusConnection *bus = nullptr;
     QString parentName;
@@ -214,11 +215,16 @@ class NativeAssistiveBridge::Impl final
     }
     ~Impl()
     {
-        stopping = true;
+        {
+            std::lock_guard lock(mutex);
+            stopping = true;
+        }
         g_cancellable_cancel(stop);
+        g_main_context_wakeup(context);
         condition.notify_all();
         if (worker.joinable())
             worker.join();
+        g_main_context_unref(context);
         g_object_unref(stop);
     }
     NativeAssistiveProjection snapshot()
@@ -297,7 +303,7 @@ class NativeAssistiveBridge::Impl final
                                       &error);
         discard(error);
     }
-    void serve(GMainContext *context, Attempt &attempt)
+    void serve(Attempt &attempt)
     {
         GError *error = nullptr;
         GDBusNodeInfo *schema = g_dbus_node_info_new_for_xml(Schema, &error);
@@ -400,6 +406,11 @@ class NativeAssistiveBridge::Impl final
         }
         if (owner)
             g_variant_unref(owner);
+        const auto closed = g_signal_connect(
+            bus, "closed", G_CALLBACK(+[](GDBusConnection *, gboolean, GError *, gpointer data) {
+                static_cast<Impl *>(data)->available = false;
+            }),
+            this);
         NativeAssistiveProjection previous;
         while (available && !stopping && !g_dbus_connection_is_closed(bus)) {
             for (unsigned budget = 0; budget < 8 && g_main_context_pending(context); ++budget)
@@ -429,17 +440,14 @@ class NativeAssistiveBridge::Impl final
                           value.focused && value.accepting ? 1 : 0, g_variant_new_string(""));
                 previous = value;
             }
-            // A genuine output hotplug can produce more AT-SPI work than one
-            // bounded dispatch batch. Never idle while an authenticated
-            // caller's read-only application-tree RPC is already queued:
-            // the caller's original 500 ms timeout is not renewed or waived.
-            if (g_main_context_pending(context))
-                continue;
-            std::unique_lock lock(mutex);
-            condition.wait_for(lock, std::chrono::milliseconds(20),
-                               [this] { return stopping.load(); });
+            // Block in the bus dispatcher so an RPC arriving after the last
+            // check wakes the worker immediately. Publishing and shutdown
+            // also wake this context from the owner thread.
+            if (available && !stopping && !g_dbus_connection_is_closed(bus))
+                g_main_context_iteration(context, TRUE);
         }
         available = false;
+        g_signal_handler_disconnect(bus, closed);
         if (registryWatch)
             g_dbus_connection_signal_unsubscribe(bus, registryWatch);
         for (guint registration : registrations)
@@ -451,7 +459,6 @@ class NativeAssistiveBridge::Impl final
     }
     void run()
     {
-        GMainContext *context = g_main_context_new();
         g_main_context_push_thread_default(context);
         while (!stopping) {
             {
@@ -477,7 +484,7 @@ class NativeAssistiveBridge::Impl final
                     g_dbus_connection_close(session, nullptr, nullptr, nullptr);
                     g_object_unref(session);
                     if (bus) {
-                        serve(context, attempt);
+                        serve(attempt);
                         g_dbus_connection_close(bus, nullptr, nullptr, nullptr);
                         g_object_unref(bus);
                         bus = nullptr;
@@ -488,7 +495,6 @@ class NativeAssistiveBridge::Impl final
             condition.wait_for(lock, std::chrono::seconds(5), [this] { return stopping.load(); });
         }
         g_main_context_pop_thread_default(context);
-        g_main_context_unref(context);
     }
 };
 
@@ -500,8 +506,13 @@ void NativeAssistiveBridge::publish(const NativeAssistiveProjection &projection)
 {
     if (!projection.valid())
         return;
-    std::lock_guard lock(impl_->mutex);
-    impl_->projection = projection;
+    {
+        std::lock_guard lock(impl_->mutex);
+        if (impl_->projection == projection)
+            return;
+        impl_->projection = projection;
+    }
+    g_main_context_wakeup(impl_->context);
 }
 bool NativeAssistiveBridge::registered() const noexcept
 {

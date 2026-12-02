@@ -37,6 +37,15 @@ DISPLAY_FAILURES = (
     "compositor-frame-present",
     "compositor-status-refresh",
     "compositor-cursor-fence",
+    "compositor-begin-protection",
+    "compositor-begin-input",
+    "compositor-begin-held-input",
+    "compositor-begin-inventory",
+    "compositor-begin-scope",
+    "compositor-begin-replay",
+    "compositor-begin-retirement",
+    "compositor-state-inventory",
+    "compositor-state-scope",
     "compositor-wire-begin",
     "compositor-wire-attach",
     "compositor-wire-ack",
@@ -156,7 +165,7 @@ def display_diagnostics() -> None:
     if not 0 < uid < 2**31:
         raise RuntimeError("native display diagnostics owner is unsupported")
     prefix = "linura-s21-display: "
-    wire = subprocess.check_output(
+    result = subprocess.run(
         [
             "/usr/bin/journalctl",
             "--boot=0",
@@ -164,16 +173,29 @@ def display_diagnostics() -> None:
             "--quiet",
             "--output=cat",
             "--lines=16",
-            "--unit=linura-s17-session.service",
-            f"--unit=linura-security-owner@{uid}.service",
             "--grep=^" + prefix + "(" + "|".join(DISPLAY_FAILURES) + ")$",
+            f"_SYSTEMD_UNIT=linura-security-owner@{uid}.service",
+            "+",
+            "_SYSTEMD_UNIT=linura-s17-session.service",
+            "+",
+            # PAM may move the compositor process into a session scope.
+            "_EXE=/usr/bin/Hyprland",
+            f"_UID={uid}",
         ],
         stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         env=ENVIRONMENT,
         timeout=3,
+        check=False,
     )
-    labels = [row.removeprefix(prefix) for row in wire.decode("ascii").splitlines()]
+    if result.returncode == 1 and not result.stdout:
+        print("[]")
+        return
+    result.check_returncode()
+    labels = [
+        row.removeprefix(prefix) for row in result.stdout.decode("ascii").splitlines()
+    ]
     if len(labels) > 16 or any(label not in DISPLAY_FAILURES for label in labels):
         raise RuntimeError("native display diagnostics are malformed")
     print(json.dumps(labels))
