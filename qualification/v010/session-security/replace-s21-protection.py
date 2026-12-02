@@ -442,6 +442,7 @@ def main() -> None:
             ["compositor"],
             ["owner"],
             ["control"],
+            ["root-crash"],
             ["corrupt-journal"],
             ["torn-journal"],
             *ARCHIVE_FAULTS,
@@ -452,6 +453,7 @@ def main() -> None:
     compositor = sys.argv[1:] == ["compositor"]
     owner = sys.argv[1:] == ["owner"]
     control = sys.argv[1:] == ["control"]
+    root_crash = sys.argv[1:] == ["root-crash"]
     journal_fault = sys.argv[1:] in (["corrupt-journal"], ["torn-journal"])
     unit, image = (
         CONTROL
@@ -530,7 +532,7 @@ def main() -> None:
     if compositor:
         provision.inspect_display_candidate(pre["pid"])
         original_login = graphical_login(pre["pid"])
-    if compositor or owner or control:
+    if compositor or owner or control or root_crash:
         kill_service(unit, pre["pid"])
         # A fresh service start is permitted after the exact old process died.
         # Do not signal a selected PID or start a client-selected command.

@@ -78,6 +78,7 @@ class NativeDisplayFlow final : public QObject
 
   Q_SIGNALS:
     void closed();
+    void reviewInputArmed();
 
   private:
     NativeDisplayFlow(NativeApprovalScope, NativeDisplayIntent, NativeDisplaySnapshot,

@@ -617,6 +617,7 @@ def approve_two_output_review(
         if index == expected - 1:
             time.sleep(0.05)
             continue
+        print(f"S21 protected review page {index}/{count}", file=sys.stderr, flush=True)
         protected_input.key("ret")
         expected += 1
     owner_uid = int(lock_resource.split(":")[3])
@@ -631,6 +632,7 @@ def approve_two_output_review(
         if prompt["kind"] == "response":
             if prompt["uid"] != owner_uid or (choices and not selected):
                 raise RuntimeError("S21 protected response is for a different identity")
+            print("S21 protected response prompt present", file=sys.stderr, flush=True)
             protected_input.response(response)
             return
         if prompt == previous:
@@ -1538,6 +1540,7 @@ def verify_archive_order(
 
 PRECOMMIT_ARCHIVE_REFUSAL = b"archival requires signed committed predecessor retirement"
 COMPETING_RETIREMENT_REFUSAL = b"kept predecessor already has a retirement owner claim"
+ARCHIVE_ROOT_LOSS_REFUSAL = b"live Root kept predecessor retirement unavailable"
 
 
 def verify_uncommitted_archive(
@@ -1579,6 +1582,7 @@ def verify_archive_capacity(
         "cleared",
         "blocked_sweep",
         "read_lock",
+        "after_root_loss",
     }:
         raise RuntimeError("S21 archive evidence lacks a bounded storage-full refusal")
     setup = evidence["setup"]
@@ -1682,6 +1686,37 @@ def verify_archive_capacity(
         raise RuntimeError(
             "S21 bounded sweep interruption did not preserve exact duplicate recovery bytes"
         )
+
+
+def verify_archival_after_root_loss(
+    evidence: dict, replaced: dict, archived: dict, before: dict, request: str
+) -> None:
+    if (
+        not isinstance(evidence, dict)
+        or set(evidence) != {"service", "request", "refusal", "records", "scanout"}
+        or evidence["request"] != request
+        or evidence["refusal"] != ARCHIVE_ROOT_LOSS_REFUSAL.decode("ascii")
+    ):
+        raise RuntimeError(
+            "S21 archival lacks the actual Root restart and preserved history"
+        )
+    service = evidence["service"]
+    verify_service_replacement(service, before["source_sha"], before["boot_id"])
+    verify_original_service(service, replaced["after"])
+    after = evidence["scanout"]
+    require_same_routed_modes(before, after)
+    records = evidence["records"]
+    clocks = {"sampled_unix_ns", "sampled_boot_ns"}
+    if (
+        not isinstance(records, dict)
+        or set(records) != set(archived)
+        or any(
+            type(records[key]) is not int or not before[key] < records[key] < after[key]
+            for key in clocks
+        )
+        or any(records[key] != archived[key] for key in set(archived) - clocks)
+    ):
+        raise RuntimeError("S21 Root replacement changed retained archival history")
 
 
 def kept_mapping(
@@ -1879,7 +1914,26 @@ def kept_replacement(
         if archival:
             verify_archive_sweep(archive["before"], archive["after"], previous, after)
         if archival and inject_storage:
+            lost = json.loads(
+                guest.run(REPLACE_SERVICE + " root-crash"),
+                object_pairs_hook=native.unique_object,
+            )
+            verify_service_replacement(lost, source, boot)
+            verify_original_service(lost, replaced["after"])
+            qualification_step(
+                guest, native, step, request, refusal=ARCHIVE_ROOT_LOSS_REFUSAL
+            )
+            storage["after_root_loss"] = {
+                "service": lost,
+                "request": request,
+                "refusal": ARCHIVE_ROOT_LOSS_REFUSAL.decode("ascii"),
+                "records": archive_inventory(),
+                "scanout": observe(),
+            }
             verify_archive_capacity(storage, archive, replaced, source, boot)
+            verify_archival_after_root_loss(
+                storage["after_root_loss"], replaced, archive["after"], after, request
+            )
         if start:
             contender = secrets.token_hex(32)
             uncommitted_archive["contender"] = contender

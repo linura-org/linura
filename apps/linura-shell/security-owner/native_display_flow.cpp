@@ -298,6 +298,8 @@ void NativeDisplayFlow::pulse()
             })) {
             displayReadinessFailed("owner-review-arm");
             cancel();
+        } else {
+            Q_EMIT reviewInputArmed();
         }
     } else if (authenticateSelected_ && !authenticationArmed_) {
         if (!revalidate_() || !window()) {
@@ -312,10 +314,12 @@ void NativeDisplayFlow::pulse()
         }
         const auto remaining =
             std::min(scope_.display->deadlineUnixMs - last_.unixMs, deadlineBoot_ - last_.bootMs);
-        if (!authentication_.armDisplay(scope_, *current, remaining, control_))
+        if (!authentication_.armDisplay(scope_, *current, remaining, control_)) {
+            displayReadinessFailed("owner-authentication-arm");
             cancel();
-        else if (!failed_)
+        } else if (!failed_) {
             authenticationArmed_ = true;
+        }
     }
 }
 

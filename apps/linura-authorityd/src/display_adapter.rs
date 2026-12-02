@@ -547,16 +547,20 @@ impl FreshSessionVerifier {
             });
             // These two reads use the same native owner's connection. They
             // retain their original budgets while the independent sources run.
-            let presentation = self
+            let native = self
                 .channel
-                .observe_kept_adoption_presentation(current.lock(), &dispatch)?;
-            let (display, coverage) = self.channel.observe_display_pair(
-                current.topology(),
-                current.lock(),
-                self.sequence,
-            )?;
+                .observe_kept_adoption_presentation(current.lock(), &dispatch)
+                .and_then(|presentation| {
+                    self.channel
+                        .observe_display_pair(current.topology(), current.lock(), self.sequence)
+                        .map(|(display, coverage)| (presentation, display, coverage))
+                });
+            // Report the supervised Root lifetime loss even if its downstream
+            // compositor presentation disappears in the same interval.
+            let root = root.join().map_err(|_| "Root verifier failed")??;
+            let (presentation, display, coverage) = native?;
             Ok::<_, String>((
-                root.join().map_err(|_| "Root verifier failed")??,
+                root,
                 session.join().map_err(|_| "session verifier failed")??,
                 presentation,
                 display,

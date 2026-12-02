@@ -28,7 +28,7 @@ def level_a_coverage(layout, observed: set[str]) -> tuple[list[str], list[str]]:
     spec.loader.exec_module(acceptance)
     required = acceptance.load_contract()["s21_display_level_a"]["required_cases"]
     # A mapped family owns all of the named independent observations. Fault
-    # phase, seat/boot/build, and other incomplete families intentionally have
+    # phase and seat/boot/build families intentionally have
     # no mapping until their full independent oracles can be verified here.
     cases = {
         **{name: {name} for name in layout.MUTATION_CASES},
@@ -54,6 +54,10 @@ def level_a_coverage(layout, observed: set[str]) -> tuple[list[str], list[str]]:
             layout.COMPOSITOR_KEPT_CASE,
         },
         "power-lock-and-focus-concurrency": {layout.POWER_CONFLICT_CASE},
+        "shared-reference-retirement-and-bounded-archival": {
+            layout.ROOT_REPLACEMENT_CASE,
+            layout.ARCHIVE_CAPACITY_CASE,
+        },
         "storage-full-torn-write-and-corrupt-journal": {
             layout.ARCHIVE_CAPACITY_CASE,
             *layout.JOURNAL_FAULTS,
@@ -684,6 +688,15 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
                         replacement["service"],
                         args.source_sha,
                         boot,
+                    )
+                    lost = replacement["storage"]["after_root_loss"]
+                    drm.verify_scanout(lost["scanout"], args.source_sha, boot)
+                    layout.verify_archival_after_root_loss(
+                        lost,
+                        replacement["service"],
+                        archive["after"],
+                        entry["after"],
+                        request,
                     )
             previous = entry["after"]
     elif replacement != {}:

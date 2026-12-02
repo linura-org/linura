@@ -416,6 +416,7 @@ class LayoutCaseTests(unittest.TestCase):
         self.assertIn("disable-mirror-scale-transform", passed)
         self.assertIn("power-lock-and-focus-concurrency", passed)
         self.assertIn("kill-during-recovery-and-terminal-commit", passed)
+        self.assertIn("shared-reference-retirement-and-bounded-archival", passed)
         self.assertIn("kill-during-each-native-write-phase", missing)
         self.assertIn("seat-boot-and-build-replacement-denial", missing)
         self.assertEqual(len(passed) + len(missing), 16)
@@ -423,6 +424,7 @@ class LayoutCaseTests(unittest.TestCase):
             "layout-mirror",
             layout.POWER_CONFLICT_CASE,
             layout.FINAL_RETIREMENT_RESTART_CASE,
+            layout.ARCHIVE_CAPACITY_CASE,
         }
         missing_variants = verifier.level_a_coverage(layout, allowed)[1]
         self.assertIn(
@@ -431,6 +433,9 @@ class LayoutCaseTests(unittest.TestCase):
         )
         self.assertIn("power-lock-and-focus-concurrency", missing_variants)
         self.assertIn("kill-during-recovery-and-terminal-commit", missing_variants)
+        self.assertIn(
+            "shared-reference-retirement-and-bounded-archival", missing_variants
+        )
 
     def test_archive_reader_rejects_malformed_predecessor_bytes(self):
         spec = importlib.util.spec_from_file_location(
@@ -507,6 +512,7 @@ class LayoutCaseTests(unittest.TestCase):
             },
             "refused": {**original, **clock(2)},
             "blocked_sweep": blocked,
+            "after_root_loss": {},
             "read_lock": {
                 **clock(13),
                 "entered_boot_ns": 4 * 10**9,
@@ -524,6 +530,39 @@ class LayoutCaseTests(unittest.TestCase):
             )
 
         validate(evidence)
+        route = {
+            "drm_device": "card0",
+            "connectors": ROWS,
+            "scanouts": [],
+            "uevent_sequence": 7,
+        }
+        replacement = {
+            **scope,
+            "before": protection,
+            "after": {"pid": 43, "invocation": "2" * 32},
+        }
+        request = "request:v010:display-kept-predecessor-retirement:fixture"
+        lost = {
+            "service": replacement,
+            "request": request,
+            "refusal": layout.ARCHIVE_ROOT_LOSS_REFUSAL.decode("ascii"),
+            "records": {**final, **clock(16)},
+            "scanout": {**clock(17), **route},
+        }
+        layout.verify_archival_after_root_loss(
+            lost, {"after": protection}, final, {**clock(15), **route}, request
+        )
+        for key in ("archive_sha256", "retirement_markers"):
+            changed = deepcopy(lost)
+            changed["records"][key] = None
+            with self.subTest(root_loss_key=key), self.assertRaises(RuntimeError):
+                layout.verify_archival_after_root_loss(
+                    changed,
+                    {"after": protection},
+                    final,
+                    {**clock(15), **route},
+                    request,
+                )
         for area, field, changed in (
             ("blocked_sweep", "active", final["active"]),
             ("blocked_sweep", "archived", {"one": "different"}),

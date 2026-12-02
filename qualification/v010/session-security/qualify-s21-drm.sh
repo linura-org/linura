@@ -108,7 +108,7 @@ if bundle:
     if case == 'archive-storage-full-refusal':
         sudo.append(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/observe-s21-archive.py hold-recovery-read')
         sudo.extend(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/replace-s21-protection.py {fault}' for fault in (
-            'archive-store', 'archive-full', 'archive-clear',
+            'archive-store', 'archive-full', 'archive-clear', 'root-crash',
         ))
     if case in ('compositor-loss-original-restoration', 'control-loss-during-original-restoration', 'compositor-replacement-kept-adoption'):
         sudo.append(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/replace-s21-protection.py compositor')

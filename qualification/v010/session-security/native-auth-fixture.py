@@ -32,6 +32,7 @@ DISPLAY_FAILURES = (
     "owner-focus-epoch",
     "owner-armed-focus",
     "owner-review-arm",
+    "owner-authentication-arm",
     "compositor-frame-submit",
     "compositor-frame-present",
     "compositor-status-refresh",
