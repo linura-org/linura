@@ -405,8 +405,26 @@ def patch_sources(inputs: dict[str, str], upstream_commit: str) -> dict[str, str
     pointer = "src/pointer/PointerManager.cpp"
     text = replace_exact(
         outputs[pointer],
-        "        if (state->softwareLocks > 0 || m->shouldUseSoftwareCursors() || !attemptHardwareCursor(state)) {",
-        "        if (Linura::HyprlandDisplay::protectedDisplayActive() || state->softwareLocks > 0 || m->shouldUseSoftwareCursors() || !attemptHardwareCursor(state)) {",
+        "        // previous display manager might have left a cursor on the plane.\n",
+        """        if (Linura::HyprlandDisplay::protectedDisplayActive()) {
+            const bool backendHasPointer = m->m_output->getBackend()->capabilities() &
+                Aquamarine::IBackendImplementation::eBackendCapabilities::AQ_BACKEND_CAPABILITY_POINTER;
+            const bool retainedHardware = state->hwApplied || state->cursorFrontBuffer;
+            // Clear every powered output, including one the pointer just left.
+            // A failed clear retains the old flags and cannot admit a review.
+            if ((!backendHasPointer && !retainedHardware) ||
+                (state->initialPlaneCleared && !retainedHardware) ||
+                (backendHasPointer && setHWCursorBuffer(state, nullptr))) {
+                state->initialPlaneCleared = true;
+                state->hwApplied = false;
+            }
+            state->hardwareFailed = true;
+            damageSoftwareLeftover(state, m);
+            continue;
+        }
+
+        // previous display manager might have left a cursor on the plane.
+""",
     )
     text = replace_exact(
         text,

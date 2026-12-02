@@ -1928,6 +1928,7 @@ void initializeProtectedDisplay(wl_display &display)
             active = data;
             Pointer::mgr()->refreshProtectedCursorFence();
             if (!Pointer::mgr()->protectedCursorFenceReady()) {
+                data->reportFailure("compositor-cursor-fence");
                 data->close();
                 return nullptr;
             }

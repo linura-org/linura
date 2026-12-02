@@ -30,6 +30,7 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <limits>
@@ -315,6 +316,7 @@ class NativeWaylandLock::Impl final
         if (!protectedWindow() ||
             (protectedPollPending && (protectedLast.bootMs < protectedPollBootMs ||
                                       protectedLast.bootMs - protectedPollBootMs >= 250))) {
+            std::fputs("linura-s21-display: owner-wire-poll-expired\n", stderr);
             cancelProtected();
             flush();
             return;
@@ -332,6 +334,7 @@ class NativeWaylandLock::Impl final
             auto &self = *static_cast<Impl *>(data);
             if (native != self.protectedInteraction)
                 failClosed();
+            std::fputs("linura-s21-display: owner-wire-denied\n", stderr);
             self.cancelProtected();
         });
     }
@@ -351,6 +354,7 @@ class NativeWaylandLock::Impl final
                 (self.protectedRevisionEpoch != 0 && epoch != self.protectedRevisionEpoch) ||
                 !self.protectedWindow() || (self.protectedConsumed && phase != 2) ||
                 (!self.protectedConsumed && phase == 2)) {
+                std::fputs("linura-s21-display: owner-wire-invalid-status\n", stderr);
                 self.cancelProtected();
                 return;
             }
@@ -1127,8 +1131,11 @@ std::optional<NativeDisplayPromptStatus> NativeWaylandLock::protectedDisplayStat
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
         if (remaining <= std::chrono::milliseconds::zero() ||
-            !waitForNativeWaylandReady(impl_->display, remaining) || Clock::now() >= deadline ||
-            !impl_->protectedInteraction || !impl_->protectedWindow())
+            !waitForNativeWaylandReady(impl_->display, remaining) || Clock::now() >= deadline) {
+            std::fputs("linura-s21-display: owner-wire-roundtrip\n", stderr);
+            return std::nullopt;
+        }
+        if (!impl_->protectedInteraction || !impl_->protectedWindow())
             return std::nullopt;
         if (impl_->protectedStatus && !impl_->protectedPollPending) {
             if (impl_->keyboard)
@@ -1136,6 +1143,7 @@ std::optional<NativeDisplayPromptStatus> NativeWaylandLock::protectedDisplayStat
             return impl_->protectedStatus;
         }
     }
+    std::fputs("linura-s21-display: owner-wire-incomplete\n", stderr);
     return std::nullopt;
 }
 std::optional<quint64>

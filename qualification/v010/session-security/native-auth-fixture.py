@@ -23,6 +23,11 @@ ENVIRONMENT = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 DISPLAY_FAILURES = (
     "owner-window",
     "owner-wire-status",
+    "owner-wire-poll-expired",
+    "owner-wire-denied",
+    "owner-wire-invalid-status",
+    "owner-wire-roundtrip",
+    "owner-wire-incomplete",
     "owner-ready-regressed",
     "owner-focus-epoch",
     "owner-armed-focus",
@@ -30,6 +35,11 @@ DISPLAY_FAILURES = (
     "compositor-frame-submit",
     "compositor-frame-present",
     "compositor-status-refresh",
+    "compositor-cursor-fence",
+    "compositor-wire-begin",
+    "compositor-wire-attach",
+    "compositor-wire-ack",
+    "compositor-wire-status",
 )
 
 

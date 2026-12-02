@@ -4,6 +4,7 @@
 #include "linura-protected-display-v1-server-protocol.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -201,8 +202,10 @@ class ProtectedWireEndpoint::Impl final
             auto *created = wl_client_get_object(client, id);
             if (scope && manager.owner.current(manager))
                 state->scene = manager.owner.begin(*scope);
-            if (!state->scene)
+            if (!state->scene) {
+                std::fputs("linura-s21-display: compositor-wire-begin\n", stderr);
                 linura_protected_display_interaction_v1_send_denied(created);
+            }
         } catch (...) {
             wl_client_post_no_memory(client);
         }
@@ -283,6 +286,7 @@ class ProtectedWireEndpoint::Impl final
                         linura_protected_display_surface_v1_send_configure(native, serial, width,
                                                                            height);
                     })) {
+                std::fputs("linura-s21-display: compositor-wire-attach\n", stderr);
                 if (state)
                     state->close();
                 linura_protected_display_interaction_v1_send_denied(resource);
@@ -299,9 +303,11 @@ class ProtectedWireEndpoint::Impl final
         try {
             if (!surface.state || !surface.state->scene || surface.state->closed ||
                 !surface.owner.current(surface) ||
-                !surface.state->scene->acknowledge(surface.output, serial))
+                !surface.state->scene->acknowledge(surface.output, serial)) {
+                std::fputs("linura-s21-display: compositor-wire-ack\n", stderr);
                 if (surface.state)
                     surface.state->close();
+            }
         } catch (...) {
             if (surface.state)
                 surface.state->close();
@@ -321,6 +327,7 @@ class ProtectedWireEndpoint::Impl final
                 facts->epoch == std::numeric_limits<std::uint64_t>::max() ||
                 static_cast<unsigned>(facts->phase) >
                     static_cast<unsigned>(ProtectedInteraction::Phase::Cancelled)) {
+                std::fputs("linura-s21-display: compositor-wire-status\n", stderr);
                 if (state)
                     state->close();
                 linura_protected_display_interaction_v1_send_denied(resource);

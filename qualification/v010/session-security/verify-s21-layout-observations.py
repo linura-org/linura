@@ -68,9 +68,83 @@ def level_a_coverage(layout, observed: set[str]) -> tuple[list[str], list[str]]:
     return complete, missing
 
 
-def read_observation(path: Path, unique) -> tuple[dict, str]:
+def file_identity(info: os.stat_result) -> tuple[int, ...]:
+    # Reading a file may change atime; identity and mutation metadata must not.
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mode,
+        info.st_ctime_ns,
+        info.st_mtime_ns,
+        info.st_nlink,
+        info.st_uid,
+    )
+
+
+def case_inventory(
+    directory_fd: int, cases: tuple[str, ...]
+) -> dict[str, tuple[int, ...]]:
+    if (
+        not cases
+        or len(set(cases)) != len(cases)
+        or any(
+            re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", case) is None
+            or case == "verification"
+            for case in cases
+        )
+    ):
+        raise ValueError("S21 configured case identities are not unique and canonical")
+    directory = os.fstat(directory_fd)
+    if (
+        not stat.S_ISDIR(directory.st_mode)
+        or directory.st_uid != os.getuid()
+        or directory.st_mode & 0o022
+    ):
+        raise ValueError("S21 observation directory is untrusted")
+    reports = {case + ".json": case for case in cases}
+    # Stderr is diagnostic only. verification.json is the workflow's stdout
+    # destination, never an input case or a substitute for one.
+    diagnostics = {case + ".stderr" for case in cases} | {"verification.json"}
+    observed: dict[str, tuple[int, ...]] = {}
+    with os.scandir(directory_fd) as entries:
+        for entry in entries:
+            if entry.name not in reports and entry.name not in diagnostics:
+                raise ValueError("S21 observation directory contains an unknown entry")
+            info = entry.stat(follow_symlinks=False)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o022
+            ):
+                raise ValueError(
+                    "S21 observation directory contains an untrusted entry"
+                )
+            if entry.name in reports:
+                if not 0 < info.st_size <= LIMIT:
+                    raise ValueError(
+                        "S21 retained case bytes are untrusted or exceed their bound"
+                    )
+                observed[reports[entry.name]] = file_identity(info)
+    if set(observed) != set(cases):
+        raise ValueError("S21 observation directory lacks the exact case inventory")
+    return observed
+
+
+def read_observation(
+    path: Path,
+    unique,
+    *,
+    directory_fd: int | None = None,
+    expected_identity: tuple[int, ...] | None = None,
+) -> tuple[dict, str]:
+    if directory_fd is not None and (
+        str(path) != path.name or expected_identity is None
+    ):
+        raise ValueError("S21 case read requires an admitted directory entry")
     flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
-    with os.fdopen(os.open(path, flags), "rb") as file:
+    with os.fdopen(os.open(path, flags, dir_fd=directory_fd), "rb") as file:
         before = os.fstat(file.fileno())
         if (
             not stat.S_ISREG(before.st_mode)
@@ -82,21 +156,13 @@ def read_observation(path: Path, unique) -> tuple[dict, str]:
             raise ValueError(
                 "S21 retained case bytes are untrusted or exceed their bound"
             )
+        if expected_identity is not None and file_identity(before) != expected_identity:
+            raise ValueError(
+                "S21 retained case identity differs from the admitted inventory"
+            )
         raw = file.read(LIMIT + 1)
         after = os.fstat(file.fileno())
-        if len(raw) != before.st_size or any(
-            getattr(before, name) != getattr(after, name)
-            for name in (
-                "st_dev",
-                "st_ino",
-                "st_size",
-                "st_mode",
-                "st_ctime_ns",
-                "st_mtime_ns",
-                "st_nlink",
-                "st_uid",
-            )
-        ):
+        if len(raw) != before.st_size or file_identity(before) != file_identity(after):
             raise ValueError("S21 retained case bytes changed while reading")
     value = json.loads(raw, object_pairs_hook=unique)
     if type(value) is not dict:
@@ -708,18 +774,39 @@ def main() -> None:
             raise ValueError("S21 verification requires canonical digest bindings")
         evidence = {}
         boots = set()
-        for case in layout.CASES:
-            observation, digest = read_observation(
-                args.observations / (case + ".json"), native.unique_object
-            )
-            boot = validate_case(layout, drm, native, args, case, observation)
-            new_boots = {boot}
-            if case == layout.BOOT_REPLACEMENT_CASE:
-                new_boots.add(observation["replacement_boot_id"])
-            if not boots.isdisjoint(new_boots):
-                raise ValueError("S21 cases must run in independent guest boots")
-            boots.update(new_boots)
-            evidence[case] = {"sha256": digest, "boot_ids": sorted(new_boots)}
+        directory_fd = os.open(
+            args.observations,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW,
+        )
+        try:
+            directory_identity = file_identity(os.fstat(directory_fd))
+            inventory = case_inventory(directory_fd, layout.CASES)
+            for case in layout.CASES:
+                observation, digest = read_observation(
+                    Path(case + ".json"),
+                    native.unique_object,
+                    directory_fd=directory_fd,
+                    expected_identity=inventory[case],
+                )
+                boot = validate_case(layout, drm, native, args, case, observation)
+                new_boots = {boot}
+                if case == layout.BOOT_REPLACEMENT_CASE:
+                    new_boots.add(observation["replacement_boot_id"])
+                if not boots.isdisjoint(new_boots):
+                    raise ValueError("S21 cases must run in independent guest boots")
+                boots.update(new_boots)
+                evidence[case] = {"sha256": digest, "boot_ids": sorted(new_boots)}
+            if (
+                case_inventory(directory_fd, layout.CASES) != inventory
+                or file_identity(os.fstat(directory_fd)) != directory_identity
+                or file_identity(os.stat(args.observations, follow_symlinks=False))
+                != directory_identity
+            ):
+                raise ValueError(
+                    "S21 observation inventory changed during verification"
+                )
+        finally:
+            os.close(directory_fd)
         complete, missing = level_a_coverage(layout, set(evidence))
         if args.require_level_a and missing:
             raise ValueError(
