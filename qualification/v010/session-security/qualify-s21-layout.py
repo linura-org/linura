@@ -52,6 +52,7 @@ POWER_REFUSALS = {
     "unlock": "native owner refused the scoped interaction",
     "suspend": "native display restoration readiness expired",
 }
+POWER_COMMANDS = {"unlock": "unlock-session", "suspend": "transition-session suspend"}
 CASES = (
     *MUTATION_CASES,
     *VARIANT_CASES,
@@ -584,23 +585,46 @@ def require_same_routed_modes(before: dict, after: dict) -> None:
 def approve_two_output_review(
     guest, native, lock_resource: str, protected_input, response: str, pages: int = 5
 ) -> None:
-    # Introduction, one short reason, two output comparisons and the final
-    # Apply choice. The native owner requires the rendered page epoch, key
-    # release and focused protected input before every advance and PAM.
-    for _ in range(pages):
+    # Keep one original allowance for observing the pages and authenticating.
+    # An unchanged page never authorizes a duplicate physical keypress.
+    deadline = time.monotonic() + pages * 0.75 + 15
+    expected_owner = None
+
+    def observe_review(phase: str, remaining: float) -> dict:
+        nonlocal expected_owner
+        report = native.validate_assistive_report(
+            guest.run(native.ASSISTIVE_COMMAND + phase, budget=remaining),
+            lock_resource,
+            phase,
+        )
+        owner = (report["native_owner_pid"], report["native_owner_start_ticks"])
+        if expected_owner is not None and owner != expected_owner:
+            raise RuntimeError("native assistive owner changed across the probe")
+        expected_owner = owner
+        return report
+
+    expected = 1
+    while expected <= pages:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("S21 protected review exceeded the interaction deadline")
+        report = observe_review("display-review", remaining)
+        index, count = native.validate_display_page(report["native_display_page"])
+        if time.monotonic() >= deadline:
+            raise RuntimeError("S21 protected review exceeded the interaction deadline")
+        if count != pages or index not in (expected - 1, expected):
+            raise RuntimeError("S21 protected review observations changed sequence")
+        if index == expected - 1:
+            time.sleep(0.05)
+            continue
         protected_input.key("ret")
-        time.sleep(0.75)
-    deadline = time.monotonic() + 15
+        expected += 1
     owner_uid = int(lock_resource.split(":")[3])
     choices: set[int] = set()
     previous = None
     selected = False
     while (remaining := deadline - time.monotonic()) > 0:
-        report = native.validate_assistive_report(
-            guest.run(native.ASSISTIVE_COMMAND + "display-prompt", budget=remaining),
-            lock_resource,
-            "display-prompt",
-        )
+        report = observe_review("display-prompt", remaining)
         prompt = native.validate_power_prompt(report["native_prompt"])
         if time.monotonic() >= deadline:
             break
@@ -1120,21 +1144,17 @@ def power_sample(guest, native) -> dict:
     return {"cycles": int(cycles), "fences": fences}
 
 
-def verify_power_conflict(evidence: dict) -> None:
+def verify_power_conflict(evidence: dict, protection_pid: int) -> None:
     if not isinstance(evidence, dict) or set(evidence) != {
         "before",
         "pending",
         "terminal",
         "released",
-        "refusals",
-        "physical_key",
         "concurrent_scanout",
     }:
         raise RuntimeError(
             "S21 power conflict lacks the required independent observations"
         )
-    if evidence["refusals"] != POWER_REFUSALS or evidence["physical_key"] != "tab":
-        raise RuntimeError("S21 power conflict has another protected interaction")
     for phase in ("before", "pending", "terminal", "released"):
         value = evidence[phase]
         if (
@@ -1153,6 +1173,7 @@ def verify_power_conflict(evidence: dict) -> None:
         or set(pending) != {"scope", "pid"}
         or type(pending["pid"]) is not int
         or not 1 < pending["pid"] < 2**31
+        or pending["pid"] != protection_pid
         or not isinstance(pending["scope"], str)
         or re.fullmatch(r"[0-9a-f]{64}", pending["scope"]) is None
         or pending != evidence["terminal"]["fences"][0]
@@ -1160,29 +1181,67 @@ def verify_power_conflict(evidence: dict) -> None:
         raise RuntimeError("S21 power inhibition was lost before explicit release")
 
 
-def observe_concurrent_scanout(observe) -> dict:
+def observe_concurrent_scanout(observe, guest, protected_input) -> dict:
     opened = time.monotonic_ns()
     deadline = (opened + 2_000_000_000) / 1_000_000_000
-    ready = threading.Barrier(2)
+    ready = threading.Barrier(3 + len(POWER_COMMANDS))
 
-    def sample() -> dict:
+    def run_concurrently(action, start_after_requests=False) -> dict:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise RuntimeError("S21 concurrent scanout exceeded the original deadline")
+            raise RuntimeError("S21 power and focus conflict did not start in time")
         try:
             ready.wait(timeout=remaining)
         except threading.BrokenBarrierError:
             raise RuntimeError(
-                "S21 concurrent scanout did not start both observers"
+                "S21 power and focus conflict did not start together"
             ) from None
+        if start_after_requests:
+            # Give the four process launches a chance to enter flight before
+            # the short, synchronous QMP call. Require real overlap below.
+            time.sleep(0.025)
         start = time.monotonic_ns()
-        value = observe(deadline)
+        value = action()
         return {"start": start, "complete": time.monotonic_ns(), "value": value}
 
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        first = workers.submit(sample)
-        second = workers.submit(sample)
-        return {"opened": opened, "reads": [first.result(), second.result()]}
+    def request_refusal(purpose: str) -> str:
+        command = POWER_COMMANDS[purpose]
+        refusal = POWER_REFUSALS[purpose]
+        wire = guest.run(
+            f"{CLIENT}{command} {secrets.token_hex(32)} S21-display-power-conflict",
+            expect_failure=True,
+            expected_failure_text=refusal.encode("ascii"),
+            budget=12,
+        )
+        if wire:
+            raise RuntimeError(
+                "S21 blocked lock or power transition returned a payload"
+            )
+        return refusal
+
+    def physical_key() -> str:
+        protected_input.key("tab")
+        return "tab"
+
+    with ThreadPoolExecutor(max_workers=ready.parties) as workers:
+        reads = [
+            workers.submit(run_concurrently, lambda: observe(deadline))
+            for _ in range(2)
+        ]
+        actions = {"focus": workers.submit(run_concurrently, physical_key, True)}
+        actions.update(
+            {
+                purpose: workers.submit(
+                    run_concurrently, lambda purpose=purpose: request_refusal(purpose)
+                )
+                for purpose in POWER_COMMANDS
+            }
+        )
+        return {
+            "opened": opened,
+            "reads": [reading.result() for reading in reads],
+            "actions": {name: action.result() for name, action in actions.items()},
+        }
 
 
 def verify_concurrent_scanout(
@@ -1190,11 +1249,13 @@ def verify_concurrent_scanout(
 ) -> None:
     if (
         not isinstance(interval, dict)
-        or set(interval) != {"opened", "reads"}
+        or set(interval) != {"opened", "reads", "actions"}
         or type(interval["opened"]) is not int
         or interval["opened"] <= 0
         or not isinstance(interval["reads"], list)
         or len(interval["reads"]) != 2
+        or not isinstance(interval["actions"], dict)
+        or set(interval["actions"]) != {"focus", *POWER_COMMANDS}
     ):
         raise RuntimeError("S21 concurrent scanout lacks the original host interval")
     readings = interval["reads"]
@@ -1212,10 +1273,23 @@ def verify_concurrent_scanout(
         drm.verify_scanout(report, pending["source_sha"], pending["boot_id"])
         require_same_routed_modes(pending, report)
         require_ordered_samples(report, terminal)
-    if max(row["start"] for row in readings) >= min(
-        row["complete"] for row in readings
+    expected_actions = {"focus": "tab", **POWER_REFUSALS}
+    for action, row in interval["actions"].items():
+        if (
+            not isinstance(row, dict)
+            or set(row) != {"start", "complete", "value"}
+            or type(row["start"]) is not int
+            or type(row["complete"]) is not int
+            or not opened <= row["start"] < opened + 2_000_000_000
+            or not row["start"] < row["complete"] < opened + 12_000_000_000
+            or row["value"] != expected_actions[action]
+        ):
+            raise RuntimeError("S21 concurrent action evidence differs")
+    participants = [*readings, *interval["actions"].values()]
+    if max(row["start"] for row in participants) >= min(
+        row["complete"] for row in participants
     ):
-        raise RuntimeError("S21 scanout observations did not overlap")
+        raise RuntimeError("S21 power and focus operations did not overlap scanout")
     if (
         readings[0]["value"]["sampled_boot_ns"]
         == readings[1]["value"]["sampled_boot_ns"]
@@ -1503,6 +1577,8 @@ def verify_archive_capacity(
         "full",
         "refused",
         "cleared",
+        "blocked_sweep",
+        "read_lock",
     }:
         raise RuntimeError("S21 archive evidence lacks a bounded storage-full refusal")
     setup = evidence["setup"]
@@ -1554,6 +1630,57 @@ def verify_archive_capacity(
     ):
         raise RuntimeError(
             "S21 storage refusal changed active or historical Root records"
+        )
+    blocked, lock = evidence["blocked_sweep"], evidence["read_lock"]
+    if (
+        not isinstance(blocked, dict)
+        or set(blocked) != set(original)
+        or not isinstance(lock, dict)
+        or set(lock)
+        != {
+            "source_sha",
+            "boot_id",
+            "entered_boot_ns",
+            "leaving_boot_ns",
+            *clocks,
+        }
+        or lock["source_sha"] != source
+        or lock["boot_id"] != boot
+        or any(
+            type(lock[key]) is not int for key in set(lock) - {"source_sha", "boot_id"}
+        )
+        or any(
+            type(blocked[key]) is not int
+            or not refused[key] < blocked[key] < lock[key] < cleared[key]
+            for key in clocks
+        )
+        or not (
+            refused["sampled_boot_ns"]
+            < lock["entered_boot_ns"]
+            < blocked["sampled_boot_ns"]
+            < lock["leaving_boot_ns"]
+            <= lock["sampled_boot_ns"]
+            < cleared["sampled_boot_ns"]
+        )
+        or not 8_000_000_000
+        <= lock["leaving_boot_ns"] - lock["entered_boot_ns"]
+        <= 10_000_000_000
+        or any(
+            blocked[field] != original[field]
+            for field in (
+                "source_sha",
+                "boot_id",
+                "active",
+                "inventory_sha256",
+                "retirement_markers",
+            )
+        )
+        or any(
+            blocked[field] != cleared[field] for field in ("archived", "archive_sha256")
+        )
+    ):
+        raise RuntimeError(
+            "S21 bounded sweep interruption did not preserve exact duplicate recovery bytes"
         )
 
 
@@ -1706,6 +1833,25 @@ def kept_replacement(
             )
             storage["refused"] = archive_inventory()
             storage["cleared"] = capacity("archive-clear")
+
+            def blocked_sweep() -> None:
+                qualification_step(
+                    guest,
+                    native,
+                    step,
+                    request,
+                    refusal=b"native session call failed: class=remote-failure; stage=mechanism",
+                )
+                storage["blocked_sweep"] = archive_inventory()
+
+            storage["read_lock"] = json.loads(
+                guest.run(
+                    ARCHIVE_OBSERVER + " hold-recovery-read", blocked_sweep, budget=13
+                ),
+                object_pairs_hook=native.unique_object,
+            )
+            # Call the same managed entry again only after the lock holder has
+            # exited. Control and Root must acquire fresh independent evidence.
         request = qualification_step(
             guest,
             native,
@@ -2144,25 +2290,9 @@ def run(args: argparse.Namespace) -> dict:
                     raise RuntimeError(
                         "S21 pending display lacks its single Root power inhibitor"
                     )
-                power["concurrent_scanout"] = observe_concurrent_scanout(observe)
-                protected_input.key("tab")
-                power["physical_key"] = "tab"
-                power["refusals"] = {}
-                for purpose, command in (
-                    ("unlock", "unlock-session"),
-                    ("suspend", "transition-session suspend"),
-                ):
-                    refusal = POWER_REFUSALS[purpose]
-                    refused = guest.run(
-                        f"{CLIENT}{command} {secrets.token_hex(32)} S21-display-power-conflict",
-                        expect_failure=True,
-                        expected_failure_text=refusal.encode("ascii"),
-                    )
-                    if refused:
-                        raise RuntimeError(
-                            "S21 blocked lock or power transition returned a payload"
-                        )
-                    power["refusals"][purpose] = refusal
+                power["concurrent_scanout"] = observe_concurrent_scanout(
+                    observe, guest, protected_input
+                )
                 terminal = observe_after_expiry(observe, applied, expires)
                 verify_concurrent_scanout(
                     drm, power["concurrent_scanout"], applied, terminal
@@ -2338,7 +2468,10 @@ def run(args: argparse.Namespace) -> dict:
                 )
             if power_conflict:
                 power["released"] = power_sample(guest, native)
-                verify_power_conflict(power)
+                verify_power_conflict(
+                    power,
+                    bootstrap["s21_runtime_binding"]["services"]["protection"]["pid"],
+                )
             if locked:
                 current_lock = (
                     owner_replacement["lock"] if owner_loss else lock_resource

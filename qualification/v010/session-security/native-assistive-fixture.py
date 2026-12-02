@@ -29,7 +29,9 @@ PHASES = {
     "reboot-prompt",
     "power-off-prompt",
     "display-prompt",
+    "display-review",
 }
+DISPLAY_PHASES = {"display-prompt", "display-review"}
 PROBE_FAILURE_STAGES = (
     "input",
     "session-bus",
@@ -152,6 +154,7 @@ def validate_report(value: object, pid: int, phase: str, codec) -> dict:
             "release_support_promotion",
         }
         | ({"native_prompt"} if phase in codec.NATIVE_PROMPT_PHASES else set())
+        | ({"native_display_page"} if phase == "display-review" else set())
         or type(value["schema_version"]) is not int
         or value["schema_version"] != 1
         or value["claim"] != "native-assistive-metadata-cases-only"
@@ -169,6 +172,8 @@ def validate_report(value: object, pid: int, phase: str, codec) -> dict:
         )
     if phase in codec.NATIVE_PROMPT_PHASES:
         codec.validate_power_prompt(value["native_prompt"])
+    if phase == "display-review":
+        codec.validate_display_page(value["native_display_page"])
     return value
 
 
@@ -182,12 +187,12 @@ def operate(phase: str) -> dict:
         try:
             wire = fixture.command(
                 [str(BINARY), str(before[0]), phase],
-                budget=remaining if phase == "display-prompt" else 12,
+                budget=remaining if phase in DISPLAY_PHASES else 12,
                 owner=True,
             )
             break
         except fixture.CommandRefused as error:
-            if phase == "display-prompt" and error.returncode == 20:
+            if phase in DISPLAY_PHASES and error.returncode == 20:
                 if identity(fixture, codec) != before:
                     raise RuntimeError(
                         "native assistive owner changed across the probe"
@@ -198,7 +203,8 @@ def operate(phase: str) -> dict:
             category = PROBE_FAILURES.get(error.returncode, "unclassified")
             raise RuntimeError("native assistive probe failed: " + category) from None
     else:
-        raise RuntimeError("native display prompt was not independently observed")
+        kind = "prompt" if phase == "display-prompt" else "review"
+        raise RuntimeError(f"native display {kind} was not independently observed")
     try:
         value = json.loads(wire, object_pairs_hook=codec.unique_object)
     except (ValueError, RecursionError):
@@ -206,7 +212,7 @@ def operate(phase: str) -> dict:
     value = validate_report(value, before[0], phase, codec)
     if identity(fixture, codec) != before:
         raise RuntimeError("native assistive owner changed across the probe")
-    if phase == "display-prompt" and time.monotonic() >= deadline:
+    if phase in DISPLAY_PHASES and time.monotonic() >= deadline:
         raise RuntimeError("native assistive evidence exceeded the original deadline")
     return {
         **value,

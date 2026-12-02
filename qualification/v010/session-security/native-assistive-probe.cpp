@@ -159,7 +159,9 @@ int main(int argc, char **argv)
         const bool reboot = phase == QStringLiteral("reboot-prompt");
         const bool powerOff = phase == QStringLiteral("power-off-prompt");
         const bool display = phase == QStringLiteral("display-prompt");
-        require(locked || unlock || suspend || logout || reboot || powerOff || display);
+        const bool displayReview = phase == QStringLiteral("display-review");
+        require(locked || unlock || suspend || logout || reboot || powerOff || display ||
+                displayReview);
         Probe probe;
         failure = 11;
         auto session = QDBusConnection::connectToBus(
@@ -228,10 +230,28 @@ int main(int argc, char **argv)
         const auto fields =
             Probe::children(probe.call(bus, owner, Frame, Accessible, "GetChildren"));
         std::optional<QJsonObject> nativePrompt;
+        std::optional<QJsonObject> nativePage;
         QString observedPrompt;
         if (locked) {
             require(fields.empty() &&
                     properties(Frame, "Name") == QStringLiteral("Session locked"));
+        } else if (displayReview) {
+            // Only observe the index of the actual protected page. Never return
+            // the title, reason, monitor name, or any authentication material.
+            const auto heading = properties(Frame, "Name");
+            static const QRegularExpression pagePattern(
+                QStringLiteral(R"( \(([1-9][0-9]?)/([1-9][0-9]?)\)$)"));
+            const auto page = pagePattern.match(heading);
+            const auto state = Probe::states(probe.call(bus, owner, Frame, Accessible, "GetState"));
+            require(state.size() == 2);
+            constexpr quint32 visible = (1U << 25) | (1U << 30);
+            if (!page.hasMatch() || (state[0] & visible) != visible)
+                return 20;
+            require(fields.empty() && !heading.startsWith(QStringLiteral("Authenticate: ")));
+            const auto index = page.captured(1).toInt();
+            const auto count = page.captured(2).toInt();
+            require(index <= count && properties(Frame, "Name") == heading);
+            nativePage = QJsonObject{{"index", index}, {"count", count}};
         } else {
             if (display && fields.empty())
                 return 20; // The protected response has not been presented.
@@ -275,7 +295,7 @@ int main(int argc, char **argv)
             Probe::strings(probe.call(bus, owner, Input, Accessible, "GetInterfaces"));
         require(interfaces == QStringList{QString::fromLatin1(Accessible)});
         const auto originalName = properties(Input, "Name");
-        require(locked || originalName == observedPrompt);
+        require(locked || displayReview || originalName == observedPrompt);
         const auto unsupported = [&](const char *interface, const char *method,
                                      const QVariantList &arguments) {
             const auto reply = probe.call(bus, owner, Input, interface, method, arguments);
@@ -317,8 +337,10 @@ int main(int argc, char **argv)
                            {"checks", checks},
                            {"s17_complete", false},
                            {"release_support_promotion", false}};
-        if (!locked && !unlock)
+        if (nativePrompt && !unlock)
             report.insert(QStringLiteral("native_prompt"), *nativePrompt);
+        if (nativePage)
+            report.insert(QStringLiteral("native_display_page"), *nativePage);
         const auto output = QJsonDocument(report).toJson(QJsonDocument::Compact);
         require(std::fwrite(output.constData(), 1, static_cast<std::size_t>(output.size()),
                             stdout) == static_cast<std::size_t>(output.size()));

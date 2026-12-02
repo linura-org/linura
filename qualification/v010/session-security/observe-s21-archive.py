@@ -219,7 +219,13 @@ def observe() -> dict:
                 raise RuntimeError("S21 Root archive content address differs")
             scope, archived = archive_members(raw)
             retirement, predecessor, adoption, reservation, inventory = scope
-            if inventory_digest({**current, **archived}) != inventory:
+            if (
+                any(
+                    current[name] != archived[name]
+                    for name in current.keys() & archived.keys()
+                )
+                or inventory_digest({**current, **archived}) != inventory
+            ):
                 raise RuntimeError(
                     "S21 Root archive did not preserve the approved inventory"
                 )
@@ -273,6 +279,16 @@ def observe() -> dict:
         }
 
 
+def hold_recovery_read() -> dict:
+    # A legitimate shared reader permits immutable archive publication but
+    # blocks the separate exclusive sweep. The fixed hold is disposable-only.
+    with locked_store("display-recovery"):
+        entered = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+        time.sleep(8)
+        leaving = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+    return {"entered_boot_ns": entered, "leaving_boot_ns": leaving}
+
+
 def main() -> None:
     if (
         sys.argv[1:]
@@ -281,6 +297,7 @@ def main() -> None:
             ["restoration-history"],
             ["ordinary-current-history"],
             ["ordinary-final-history"],
+            ["hold-recovery-read"],
         )
         or Path(__file__) != FIXTURE / "observe-s21-archive.py"
     ):
@@ -332,7 +349,12 @@ def main() -> None:
         raise RuntimeError(
             "S21 archive fixture differs from the live qualification binding"
         )
-    report = protected_history(sys.argv[1]) if sys.argv[1:] else observe()
+    if sys.argv[1:] == ["hold-recovery-read"]:
+        report = hold_recovery_read()
+    elif sys.argv[1:]:
+        report = protected_history(sys.argv[1])
+    else:
+        report = observe()
     report.update(
         source_sha=source,
         boot_id=boot,

@@ -530,6 +530,7 @@ fn publish_archive_at(
     archive: &OwnedFd,
     uid: u32,
     batch: &ArchiveBatch,
+    mut require_current_retirement: impl FnMut() -> Result<(), String>,
 ) -> Result<ComponentDigest, String> {
     let _lock =
         ArchiveDirectoryLock::acquire(archive, uid, FlockOperation::NonBlockingLockExclusive)?;
@@ -553,6 +554,10 @@ fn publish_archive_at(
             .map_err(|error| publication_failure(error.raw_os_error()))?;
         file.sync_all()
             .map_err(|error| publication_failure(error.raw_os_error()))?;
+        // The disk write may outlast the independent evidence window. The
+        // unnamed file carries no publication permission if the live check
+        // fails after sync.
+        require_current_retirement()?;
         // This references only our own pinned descriptor and does not require
         // CAP_DAC_READ_SEARCH, unlike linkat(AT_EMPTY_PATH).
         let path = format!("/proc/self/fd/{}", file.as_raw_fd());
@@ -564,6 +569,8 @@ fn publish_archive_at(
             fs::AtFlags::SYMLINK_FOLLOW,
         )
         .map_err(|error| publication_failure(Some(error.raw_os_error())))?;
+    } else {
+        require_current_retirement()?;
     }
     fs::fsync(archive).map_err(|error| publication_failure(Some(error.raw_os_error())))?;
     if read_archive_at(archive, uid, &digest)?.as_ref() != Some(batch) {
@@ -592,8 +599,7 @@ pub(crate) fn archive_retired_predecessor(
     if batch.checkpoint() != checkpoint || checkpoint.observe_detached()? != receipt {
         return Err(unavailable());
     }
-    require_current_retirement()?;
-    let digest = publish_archive_at(&archive, 0, &batch)?;
+    let digest = publish_archive_at(&archive, 0, &batch, &mut require_current_retirement)?;
     remove_archived_copies_at(
         &active,
         &archive,
@@ -756,7 +762,8 @@ pub(super) fn exercise_finished_archival_at(
     uid: u32,
     batch: &ArchiveBatch,
 ) {
-    let digest = publish_archive_at(archive, uid, batch).unwrap_or_else(|e| unreachable!("{e}"));
+    let digest =
+        publish_archive_at(archive, uid, batch, || Ok(())).unwrap_or_else(|e| unreachable!("{e}"));
     let verify = || {
         verify_archived_lineage_at(
             active,
@@ -824,10 +831,26 @@ fn archive_is_exact_reopenable_and_never_overwrites_mismatched_bytes() {
     for end in [0, ARCHIVE_MAGIC.len(), bytes.len() - 1] {
         assert!(ArchiveBatch::decode(&bytes[..end]).is_err());
     }
-    let digest = publish_archive_at(&fixture.fd, fixture.uid, &batch)
-        .unwrap_or_else(|e| unreachable!("{e}"));
+    let expected = ComponentDigest::from_bytes(Sha256::digest(&bytes).into());
+    let expiry = "live retirement expired before publication";
+    let lost = || Err(expiry.into());
     assert_eq!(
-        publish_archive_at(&fixture.fd, fixture.uid, &batch),
+        publish_archive_at(&fixture.fd, fixture.uid, &batch, lost),
+        Err(expiry.into())
+    );
+    assert_eq!(
+        read_archive_at(&fixture.fd, fixture.uid, &expected),
+        Ok(None)
+    );
+    let digest = publish_archive_at(&fixture.fd, fixture.uid, &batch, || Ok(()))
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(digest, expected);
+    assert_eq!(
+        publish_archive_at(&fixture.fd, fixture.uid, &batch, lost),
+        Err(expiry.into())
+    );
+    assert_eq!(
+        publish_archive_at(&fixture.fd, fixture.uid, &batch, || Ok(())),
         Ok(digest)
     );
     let readback =
@@ -838,7 +861,7 @@ fn archive_is_exact_reopenable_and_never_overwrites_mismatched_bytes() {
     batch.predecessor = one;
     let path = fixture.path.join(archive_name(&digest));
     std::fs::write(&path, b"torn archival write").unwrap_or_else(|e| unreachable!("{e}"));
-    assert!(publish_archive_at(&fixture.fd, fixture.uid, &batch).is_err());
+    assert!(publish_archive_at(&fixture.fd, fixture.uid, &batch, || Ok(())).is_err());
     assert_eq!(
         std::fs::read(path).ok().as_deref(),
         Some(b"torn archival write".as_slice())
@@ -911,7 +934,7 @@ fn interrupted_cleanup_keeps_every_payload_and_resumes_only_with_live_retirement
             ),
         ]),
     };
-    let digest = publish_archive_at(&archive.fd, archive.uid, &batch)
+    let digest = publish_archive_at(&archive.fd, archive.uid, &batch, || Ok(()))
         .unwrap_or_else(|e| unreachable!("{e}"));
     let inventory = verify_archived_lineage_at(
         &active.fd,

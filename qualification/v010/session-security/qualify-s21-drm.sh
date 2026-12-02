@@ -97,6 +97,7 @@ if bundle:
         f'/opt/linura-source/{root}/native-auth-fixture.py clear-response',
         f'/opt/linura-source/{root}/native-auth-fixture.py display-diagnostics',
         f'/opt/linura-source/{root}/native-assistive-fixture.py locked',
+        f'/opt/linura-source/{root}/native-assistive-fixture.py display-review',
         f'/opt/linura-source/{root}/native-assistive-fixture.py display-prompt',
     )]
     if case in ('root-only-kept-adoption', 'archive-storage-full-refusal'):
@@ -105,6 +106,7 @@ if bundle:
             'observe-s21-archive.py',
         ))
     if case == 'archive-storage-full-refusal':
+        sudo.append(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/observe-s21-archive.py hold-recovery-read')
         sudo.extend(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/replace-s21-protection.py {fault}' for fault in (
             'archive-store', 'archive-full', 'archive-clear',
         ))

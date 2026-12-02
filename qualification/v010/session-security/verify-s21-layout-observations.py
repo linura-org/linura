@@ -34,6 +34,10 @@ def level_a_coverage(layout, observed: set[str]) -> tuple[list[str], list[str]]:
         **{name: {name} for name in layout.MUTATION_CASES},
         "disable-mirror-scale-transform": set(layout.VARIANT_CASES),
         "last-visible-dpms-and-generation-denial": {"unlocked-two-output-apply-keep"},
+        "kill-during-recovery-and-terminal-commit": {
+            layout.RESTORATION_RESTART_CASE,
+            *layout.ORDINARY_RESTART_POINTS,
+        },
         "kernel-hotplug-and-unsafe-remap-denial": {
             layout.HOTPLUG_CASE,
             layout.COMPOSITOR_KEPT_CASE,
@@ -49,6 +53,7 @@ def level_a_coverage(layout, observed: set[str]) -> tuple[list[str], list[str]]:
             layout.ROOT_REPLACEMENT_CASE,
             layout.COMPOSITOR_KEPT_CASE,
         },
+        "power-lock-and-focus-concurrency": {layout.POWER_CONFLICT_CASE},
         "storage-full-torn-write-and-corrupt-journal": {
             layout.ARCHIVE_CAPACITY_CASE,
             *layout.JOURNAL_FAULTS,
@@ -63,7 +68,7 @@ def level_a_coverage(layout, observed: set[str]) -> tuple[list[str], list[str]]:
     return complete, missing
 
 
-def read_observation(path: Path, unique) -> dict:
+def read_observation(path: Path, unique) -> tuple[dict, str]:
     flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(path, flags), "rb") as file:
         before = os.fstat(file.fileno())
@@ -96,7 +101,7 @@ def read_observation(path: Path, unique) -> dict:
     value = json.loads(raw, object_pairs_hook=unique)
     if type(value) is not dict:
         raise ValueError("S21 retained case must be a single object")
-    return value
+    return value, hashlib.sha256(raw).hexdigest()
 
 
 def verify_bootstrap_binding(
@@ -634,7 +639,9 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
     elif item["owner_replacement"] != {}:
         raise ValueError("S21 case contains an unrelated native owner replacement")
     if power_conflict:
-        layout.verify_power_conflict(item["power_conflict"])
+        layout.verify_power_conflict(
+            item["power_conflict"], services["protection"]["pid"]
+        )
         layout.verify_concurrent_scanout(
             drm, item["power_conflict"]["concurrent_scanout"], applied, terminal
         )
@@ -699,10 +706,10 @@ def main() -> None:
             for name in bindings
         ):
             raise ValueError("S21 verification requires canonical digest bindings")
-        results = set()
+        evidence = {}
         boots = set()
         for case in layout.CASES:
-            observation = read_observation(
+            observation, digest = read_observation(
                 args.observations / (case + ".json"), native.unique_object
             )
             boot = validate_case(layout, drm, native, args, case, observation)
@@ -712,8 +719,8 @@ def main() -> None:
             if not boots.isdisjoint(new_boots):
                 raise ValueError("S21 cases must run in independent guest boots")
             boots.update(new_boots)
-            results.add(case)
-        complete, missing = level_a_coverage(layout, results)
+            evidence[case] = {"sha256": digest, "boot_ids": sorted(new_boots)}
+        complete, missing = level_a_coverage(layout, set(evidence))
         if args.require_level_a and missing:
             raise ValueError(
                 "S21 Level A independent evidence is incomplete for "
@@ -733,6 +740,10 @@ def main() -> None:
         json.dumps(
             {
                 "source_sha": args.source_sha,
+                "bindings": {
+                    name: getattr(args, f"{name}_sha256") for name in bindings
+                },
+                "case_evidence": evidence,
                 "corroborated_cases": layout.CASES,
                 "corroborated_level_a_families": complete,
                 "missing_level_a_families": missing,

@@ -204,6 +204,10 @@ FAILURE_MARKERS = (
         b"native display prompt was not independently observed",
     ),
     (
+        "display-review-unobserved",
+        b"native display review was not independently observed",
+    ),
+    (
         "display-prompt-owner-changed",
         b"native assistive owner changed across the probe",
     ),
@@ -614,6 +618,18 @@ POWER_PROMPT_PHASES = {
 NATIVE_PROMPT_PHASES = POWER_PROMPT_PHASES | {"display-prompt"}
 
 
+def validate_display_page(value: object) -> tuple[int, int]:
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"index", "count"}
+        or type(value["index"]) is not int
+        or type(value["count"]) is not int
+        or not 1 <= value["index"] <= value["count"] <= 99
+    ):
+        raise RuntimeError("native protected display page metadata is unsupported")
+    return value["index"], value["count"]
+
+
 def validate_power_prompt(value: object) -> dict:
     if (
         not isinstance(value, dict)
@@ -661,6 +677,7 @@ def validate_assistive_report(
             "reboot-prompt",
             "power-off-prompt",
             "display-prompt",
+            "display-review",
         }
         or not isinstance(value, dict)
         or set(value)
@@ -676,6 +693,7 @@ def validate_assistive_report(
             "release_support_promotion",
         }
         | ({"native_prompt"} if phase in NATIVE_PROMPT_PHASES else set())
+        | ({"native_display_page"} if phase == "display-review" else set())
         or type(value["schema_version"]) is not int
         or value["schema_version"] != 1
         or value["claim"] != "native-assistive-metadata-cases-only"
@@ -697,6 +715,8 @@ def validate_assistive_report(
         )
     if phase in NATIVE_PROMPT_PHASES:
         validate_power_prompt(value["native_prompt"])
+    if phase == "display-review":
+        validate_display_page(value["native_display_page"])
     return value
 
 

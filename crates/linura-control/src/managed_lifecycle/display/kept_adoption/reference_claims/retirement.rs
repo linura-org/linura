@@ -205,6 +205,15 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         principal: &AuthenticatedPrincipal,
         request_id: &RequestId,
     ) -> Result<RetainedRetirement, ManagedLifecycleError> {
+        self.read_retirement(principal, request_id, false)
+    }
+
+    fn read_retirement(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        request_id: &RequestId,
+        check_current_references: bool,
+    ) -> Result<RetainedRetirement, ManagedLifecycleError> {
         let owner = PrincipalId::new(principal.as_str()).map_err(contract_error)?;
         let checked = self.checked_display_history()?;
         let retained = checked
@@ -307,6 +316,11 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             &effect,
         )
         .map_err(contract_error)?;
+        if check_current_references {
+            // Exclude only the exact signed retirement's two rows. Another
+            // reference can appear after dispatch, before recovery or cleanup.
+            kept_predecessor_inventory(checked.journal, &replacement, &[&retained, &claim])?;
+        }
         Ok(RetainedRetirement {
             handoff: KeptPredecessorRetirementHandoff {
                 request_id: request.request_id.clone(),
@@ -605,7 +619,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 retained.replacement.dispatched_at,
             )
             .map_err(contract_error)?;
-        let rechecked = self.retained_retirement(principal, &retained.handoff.request_id)?;
+        let rechecked = self.read_retirement(principal, &retained.handoff.request_id, true)?;
         let now = now_ms()?;
         if rechecked != *retained
             || evidence.root_inventory != retained.root

@@ -41,6 +41,11 @@ def report(phase="locked"):
             if phase in codec.NATIVE_PROMPT_PHASES
             else {}
         ),
+        **(
+            {"native_display_page": {"index": 1, "count": 5}}
+            if phase == "display-review"
+            else {}
+        ),
     }
 
 
