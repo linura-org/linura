@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ import re
 import secrets
 import shlex
 import sys
+import threading
 import time
 
 
@@ -31,6 +33,7 @@ COMPOSITOR_KEPT_CASE = "compositor-replacement-kept-adoption"
 HOTPLUG_CASE = "pending-secondary-hotplug"
 ORIGINAL_RESTORATION_CASE = "compositor-loss-original-restoration"
 RESTORATION_RESTART_CASE = "control-loss-during-original-restoration"
+CURRENT_COMMIT_RESTART_CASE = "control-loss-after-ordinary-current-commit"
 RESTORATION_CASES = (ORIGINAL_RESTORATION_CASE, RESTORATION_RESTART_CASE)
 JOURNAL_FAULTS = {
     "corrupt-display-journal-cold-start": "corrupt-journal",
@@ -38,6 +41,10 @@ JOURNAL_FAULTS = {
 }
 OWNER_LOSS_CASE = "native-owner-loss-during-apply"
 POWER_CONFLICT_CASE = "locked-display-power-and-focus-conflict"
+POWER_REFUSALS = {
+    "unlock": "native owner refused the scoped interaction",
+    "suspend": "native display restoration readiness expired",
+}
 CASES = (
     *MUTATION_CASES,
     *VARIANT_CASES,
@@ -46,6 +53,7 @@ CASES = (
     COMPOSITOR_KEPT_CASE,
     HOTPLUG_CASE,
     *RESTORATION_CASES,
+    CURRENT_COMMIT_RESTART_CASE,
     *JOURNAL_FAULTS,
     OWNER_LOSS_CASE,
     POWER_CONFLICT_CASE,
@@ -66,6 +74,7 @@ ORDINARY_RELEASE_STEPS = (
     "retire-final",
     "complete-released",
 )
+ORDINARY_CURRENT_RECOVERY_STEPS = ORDINARY_RELEASE_STEPS[:6]
 ROOT_REPLACEMENT_STEPS = (
     "verify-pending-kept-adoption",
     "complete-kept-adoption",
@@ -78,6 +87,20 @@ COMPOSITOR_KEPT_STEPS = ROOT_REPLACEMENT_STEPS[:2]
 ORIGINAL_RESTORATION_STEPS = (
     "begin-original-restoration",
     "retire-original-restoration",
+)
+ORIGINAL_FINALIZATION_STEPS = (
+    "begin-original-finalization",
+    "prepare-original-retirement",
+    "reserve-original-release",
+    "spend-original-release",
+    "complete-original-handoff",
+    "retire-original-native-power",
+    "retire-original-root-power",
+    "commit-original-state",
+    "commit-original-current",
+    "verify-original-current",
+    "retire-original-final",
+    "complete-original-release",
 )
 REPLACE_SERVICE = (
     "sudo -n /usr/bin/python3 -I -S "
@@ -638,6 +661,7 @@ def qualification_step(
     result = json.loads(wire, object_pairs_hook=native.unique_object)
     begin_prefix = {
         "begin-original-restoration": "request:v010:display-restoration:",
+        "begin-original-finalization": "request:v010:display-finalization:",
         "begin-ordinary-release": "request:v010:display-ordinary-release:",
         "begin-predecessor-retirement": "request:v010:display-kept-predecessor-retirement:",
     }
@@ -658,12 +682,21 @@ def ordinary_release(
     lock_resource: str,
     protected_input,
     response: str,
+    restart: bool,
 ) -> dict:
     operation = secrets.token_hex(32)
     receipts = []
     request = original_request
     previous = retained
-    for step in ORDINARY_RELEASE_STEPS:
+    control = {}
+
+    def history() -> dict:
+        return json.loads(
+            guest.run(ARCHIVE_OBSERVER + " ordinary-current-history"),
+            object_pairs_hook=native.unique_object,
+        )
+
+    for step in ORDINARY_CURRENT_RECOVERY_STEPS if restart else ORDINARY_RELEASE_STEPS:
         first = step == ORDINARY_RELEASE_STEPS[0]
         request = qualification_step(
             guest,
@@ -679,11 +712,35 @@ def ordinary_release(
             if first
             else None,
         )
+        if step == "complete-ordinary":
+            # Native presentation has moved to current while typing is
+            # quarantined. Retirement itself must independently see the
+            # fresh physical Escape and drained input.
+            protected_input.key("esc")
         after = observe()
         require_same_routed_modes(previous, after)
         receipts.append({"stage": step, "request": request, "after": after})
         previous = after
-    return {"operation": operation, "steps": receipts}
+        if restart and step == "commit-current":
+            control["original"] = history()
+            control["service"] = json.loads(
+                guest.run(REPLACE_SERVICE + " control"),
+                object_pairs_hook=native.unique_object,
+            )
+            control["scanout"] = observe()
+        if restart and step == "verify-current":
+            # The replacement can verify the exact spent state. It has no
+            # live review for redelivery or for an additional native effect.
+            for denied in ("commit-current", "retire-final"):
+                qualification_step(
+                    guest,
+                    native,
+                    denied,
+                    request,
+                    refusal=b"ordinary original-witness/history comparison unavailable; no release authority",
+                )
+            control["reconciled"] = history()
+    return {"operation": operation, "steps": receipts, "control_replacement": control}
 
 
 def verify_service_replacement(
@@ -735,16 +792,20 @@ def verify_service_replacement(
         raise RuntimeError("S21 compositor process retained a previous login lifetime")
 
 
-def validate_runtime_binding(value: object, source: str, boot: str) -> dict:
+def validate_runtime_binding(
+    value: object, source: str, boot: str, bootstrap: dict
+) -> dict:
     if (
         not isinstance(value, dict)
         or set(value) != {"source_sha", "boot_id", "services"}
         or value["source_sha"] != source
         or value["boot_id"] != boot
         or not isinstance(value["services"], dict)
-        or set(value["services"]) != {"authority", "executor", "protection"}
+        or set(value["services"]) != {"authority", "executor", "protection", "owner"}
     ):
-        raise RuntimeError("S21 running authority and executor evidence is incomplete")
+        raise RuntimeError(
+            "S21 running authority, owner and executor evidence is incomplete"
+        )
     pids = set()
     roles = value["services"]
     for role in roles.values():
@@ -762,8 +823,12 @@ def validate_runtime_binding(value: object, source: str, boot: str) -> dict:
         ):
             raise RuntimeError("S21 supervised binary evidence has another scope")
         pids.add(role["pid"])
-    if len(pids) != 3 or roles["executor"]["sha256"] != roles["protection"]["sha256"]:
+    if len(pids) != 4 or roles["executor"]["sha256"] != roles["protection"]["sha256"]:
         raise RuntimeError("S21 case substituted the pinned executor roles")
+    if roles["owner"]["pid"] != bootstrap["native_owner_pid"] or roles["owner"][
+        "invocation"
+    ] != bootstrap["lock_resource"].split(":")[6].replace("-", ""):
+        raise RuntimeError("S21 runtime owner differs from the attested lock")
     return roles
 
 
@@ -788,6 +853,7 @@ def verify_original_restoration(
         "operation",
         "steps",
         "control_replacement",
+        "finalization",
     }:
         raise RuntimeError(
             "S21 compositor restoration lacks replacement or protected evidence"
@@ -834,8 +900,12 @@ def verify_original_restoration(
         previous = current_sample
     control = evidence["control_replacement"]
     if restart:
-        verify_restoration_restart(
-            drm, control, records[0]["after"], records[-1]["after"]
+        verify_control_restart(
+            drm,
+            control,
+            records[0]["after"],
+            records[-1]["after"],
+            "restoration_sha256",
         )
     elif control != {}:
         raise RuntimeError("S21 case contains an unrelated Control replacement")
@@ -844,9 +914,41 @@ def verify_original_restoration(
             control["service"],
             bootstrap["s21_runtime_binding"]["services"]["authority"],
         )
+    finalization = evidence["finalization"]
+    if restart:
+        if finalization != {}:
+            raise RuntimeError("S21 restored history recreated a retired native review")
+        return
+    if (
+        not isinstance(finalization, dict)
+        or set(finalization) != {"operation", "steps"}
+        or not isinstance(finalization["operation"], str)
+        or re.fullmatch(r"[0-9a-f]{64}", finalization["operation"]) is None
+        or finalization["operation"] == operation
+        or not isinstance(finalization["steps"], list)
+        or len(finalization["steps"]) != len(ORIGINAL_FINALIZATION_STEPS)
+    ):
+        raise RuntimeError("S21 verified restoration lacks an exact terminal sequence")
+    request = "request:v010:display-finalization:" + finalization["operation"]
+    for step, entry in zip(
+        ORIGINAL_FINALIZATION_STEPS, finalization["steps"], strict=True
+    ):
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != {"stage", "request", "after"}
+            or entry["stage"] != step
+            or entry["request"] != request
+        ):
+            raise RuntimeError("S21 finalization acknowledged another terminal request")
+        sample = entry["after"]
+        drm.verify_scanout(sample, source, boot)
+        require_same_routed_modes(previous, sample)
+        previous = sample
 
 
-def verify_restoration_restart(drm, control: dict, before: dict, after: dict) -> None:
+def verify_control_restart(
+    drm, control: dict, before: dict, after: dict, record_hash: str
+) -> None:
     if not isinstance(control, dict) or set(control) != {
         "service",
         "scanout",
@@ -854,7 +956,7 @@ def verify_restoration_restart(drm, control: dict, before: dict, after: dict) ->
         "reconciled",
     }:
         raise RuntimeError(
-            "S21 restoration restart lacks independent checkpoint observations"
+            "S21 Control restart lacks independent checkpoint observations"
         )
     source, boot = before["source_sha"], before["boot_id"]
     verify_service_replacement(control["service"], source, boot)
@@ -876,7 +978,7 @@ def verify_restoration_restart(drm, control: dict, before: dict, after: dict) ->
                 *clocks,
                 "record_count",
                 "inventory_sha256",
-                "restoration_sha256",
+                record_hash,
             }
             or row["source_sha"] != source
             or row["boot_id"] != boot
@@ -889,11 +991,11 @@ def verify_restoration_restart(drm, control: dict, before: dict, after: dict) ->
             or any(
                 not isinstance(row[key], str)
                 or re.fullmatch(r"[0-9a-f]{64}", row[key]) is None
-                for key in ("inventory_sha256", "restoration_sha256")
+                for key in ("inventory_sha256", record_hash)
             )
         ):
             raise RuntimeError(
-                "S21 restoration restart lacks the exact durable Root records"
+                "S21 Control restart lacks the exact durable Root records"
             )
         core = {key: value for key, value in row.items() if key not in clocks}
         if phase == "reconciled" and core != semantic:
@@ -977,16 +1079,14 @@ def verify_power_conflict(evidence: dict) -> None:
         "pending",
         "terminal",
         "released",
-        "refusal",
+        "refusals",
         "physical_key",
+        "concurrent_scanout",
     }:
         raise RuntimeError(
             "S21 power conflict lacks the required independent observations"
         )
-    if (
-        evidence["refusal"] != "display-restoration-readiness-expired"
-        or evidence["physical_key"] != "tab"
-    ):
+    if evidence["refusals"] != POWER_REFUSALS or evidence["physical_key"] != "tab":
         raise RuntimeError("S21 power conflict has another protected interaction")
     for phase in ("before", "pending", "terminal", "released"):
         value = evidence[phase]
@@ -1011,6 +1111,69 @@ def verify_power_conflict(evidence: dict) -> None:
         or pending != evidence["terminal"]["fences"][0]
     ):
         raise RuntimeError("S21 power inhibition was lost before explicit release")
+
+
+def observe_concurrent_scanout(observe) -> dict:
+    opened = time.monotonic_ns()
+    deadline = (opened + 2_000_000_000) / 1_000_000_000
+    ready = threading.Barrier(2)
+
+    def sample() -> dict:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("S21 concurrent scanout exceeded the original deadline")
+        try:
+            ready.wait(timeout=remaining)
+        except threading.BrokenBarrierError:
+            raise RuntimeError(
+                "S21 concurrent scanout did not start both observers"
+            ) from None
+        start = time.monotonic_ns()
+        value = observe(deadline)
+        return {"start": start, "complete": time.monotonic_ns(), "value": value}
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(sample)
+        second = workers.submit(sample)
+        return {"opened": opened, "reads": [first.result(), second.result()]}
+
+
+def verify_concurrent_scanout(
+    drm, interval: dict, pending: dict, terminal: dict
+) -> None:
+    if (
+        not isinstance(interval, dict)
+        or set(interval) != {"opened", "reads"}
+        or type(interval["opened"]) is not int
+        or interval["opened"] <= 0
+        or not isinstance(interval["reads"], list)
+        or len(interval["reads"]) != 2
+    ):
+        raise RuntimeError("S21 concurrent scanout lacks the original host interval")
+    readings = interval["reads"]
+    opened = interval["opened"]
+    for row in readings:
+        if (
+            not isinstance(row, dict)
+            or set(row) != {"start", "complete", "value"}
+            or type(row["start"]) is not int
+            or type(row["complete"]) is not int
+            or not opened <= row["start"] < row["complete"] < opened + 2_000_000_000
+        ):
+            raise RuntimeError("S21 concurrent scanout exceeded the original deadline")
+        report = row["value"]
+        drm.verify_scanout(report, pending["source_sha"], pending["boot_id"])
+        require_same_routed_modes(pending, report)
+        require_ordered_samples(report, terminal)
+    if max(row["start"] for row in readings) >= min(
+        row["complete"] for row in readings
+    ):
+        raise RuntimeError("S21 scanout observations did not overlap")
+    if (
+        readings[0]["value"]["sampled_boot_ns"]
+        == readings[1]["value"]["sampled_boot_ns"]
+    ):
+        raise RuntimeError("S21 concurrent scanout reused the same guest sample")
 
 
 def verify_journal_fault(evidence: dict, source: str, boot: str, case: str) -> None:
@@ -1131,7 +1294,64 @@ def original_restoration(
     return {"operation": operation, "steps": records, "control_replacement": control}
 
 
+def original_finalization(
+    guest,
+    native,
+    observe,
+    verified: dict,
+    lock_resource: str,
+    input_device,
+    response: str,
+) -> dict:
+    operation = secrets.token_hex(32)
+    request, previous = verified["request"], verified["after"]
+    steps = []
+    for step in ORIGINAL_FINALIZATION_STEPS:
+        begin = step == ORIGINAL_FINALIZATION_STEPS[0]
+        request = qualification_step(
+            guest,
+            native,
+            step,
+            request,
+            operation if begin else "",
+            (
+                lambda: approve_two_output_review(
+                    guest, native, lock_resource, input_device, response, pages=6
+                )
+            )
+            if begin
+            else None,
+        )
+        if step == "complete-original-handoff":
+            input_device.key("esc")
+        sample = observe()
+        require_same_routed_modes(previous, sample)
+        steps.append({"stage": step, "request": request, "after": sample})
+        previous = sample
+    return {"operation": operation, "steps": steps}
+
+
 def verify_archive_sweep(
+    before: dict, after: dict, prior_scanout: dict, final_scanout: dict
+) -> None:
+    verify_archive_order(before, after, prior_scanout, final_scanout)
+    if (
+        before["archived"] != {}
+        or before["archive_sha256"] is not None
+        or not after["archived"]
+        or not isinstance(after["archive_sha256"], str)
+        or re.fullmatch(r"[0-9a-f]{64}", after["archive_sha256"]) is None
+        or set(after["active"]) & set(after["archived"])
+        or before["active"] != {**after["active"], **after["archived"]}
+        or before["inventory_sha256"] != after["inventory_sha256"]
+        or before["retirement_markers"] != after["retirement_markers"]
+    ):
+        raise RuntimeError(
+            "S21 archive sweep lost historical bytes or spent-state evidence"
+        )
+
+
+def verify_archive_order(
     before: dict, after: dict, prior_scanout: dict, final_scanout: dict
 ) -> None:
     digest = re.compile(r"[0-9a-f]{64}")
@@ -1185,20 +1405,39 @@ def verify_archive_sweep(
                     "S21 archive observation contains unsupported Root records"
                 )
         prior = report
+
+
+PRECOMMIT_ARCHIVE_REFUSAL = b"archival requires signed committed predecessor retirement"
+COMPETING_RETIREMENT_REFUSAL = b"kept predecessor already has a retirement owner claim"
+
+
+def verify_uncommitted_archive(
+    evidence: dict, operation: str, prior: dict, final: dict
+) -> None:
     if (
-        before["archived"] != {}
-        or before["archive_sha256"] is not None
-        or not after["archived"]
-        or not isinstance(after["archive_sha256"], str)
-        or digest.fullmatch(after["archive_sha256"]) is None
-        or set(after["active"]) & set(after["archived"])
-        or before["active"] != {**after["active"], **after["archived"]}
-        or before["inventory_sha256"] != after["inventory_sha256"]
-        or before["retirement_markers"] != after["retirement_markers"]
+        not isinstance(evidence, dict)
+        or set(evidence) != {"before", "after", "scanout", "contender"}
+        or not isinstance(evidence["contender"], str)
+        or re.fullmatch(r"[0-9a-f]{64}", evidence["contender"]) is None
+        or evidence["contender"] in {operation, "0" * 64}
     ):
         raise RuntimeError(
-            "S21 archive sweep lost historical bytes or spent-state evidence"
+            "S21 pending retirement lacks independent archive denial evidence"
         )
+    before, after = evidence["before"], evidence["after"]
+    require_same_routed_modes(prior, evidence["scanout"])
+    require_same_routed_modes(evidence["scanout"], final)
+    verify_archive_order(before, after, prior, evidence["scanout"])
+    if any(
+        entry["archive_sha256"] is not None or entry["archived"]
+        for entry in (before, after)
+    ):
+        raise RuntimeError("S21 pending retirement published an archive")
+    if any(
+        before[field] != after[field]
+        for field in ("active", "inventory_sha256", "retirement_markers")
+    ):
+        raise RuntimeError("S21 pending retirement changed recovery storage")
 
 
 def verify_archive_capacity(
@@ -1344,6 +1583,11 @@ def kept_replacement(
             object_pairs_hook=native.unique_object,
         )
 
+    def archive_inventory() -> dict:
+        return json.loads(
+            guest.run(ARCHIVE_OBSERVER), object_pairs_hook=native.unique_object
+        )
+
     storage = {"setup": capacity("archive-store")} if inject_storage else {}
     replaced = json.loads(
         guest.run(REPLACE_SERVICE + (" compositor" if compositor else "")),
@@ -1388,15 +1632,14 @@ def kept_replacement(
     retirement_operation = "" if compositor else secrets.token_hex(32)
     records = []
     archive = {}
+    uncommitted_archive = {}
     request = adoption
     previous = unsafe_mapping["after"] if compositor else pre_adoption
     for step in COMPOSITOR_KEPT_STEPS if compositor else ROOT_REPLACEMENT_STEPS:
         start = step == "begin-predecessor-retirement"
         archival = step == "archive-kept-predecessor"
         if archival:
-            archive["before"] = json.loads(
-                guest.run(ARCHIVE_OBSERVER), object_pairs_hook=native.unique_object
-            )
+            archive["before"] = archive_inventory()
         if archival and inject_storage:
             storage["full"] = capacity("archive-full")
             qualification_step(
@@ -1406,9 +1649,7 @@ def kept_replacement(
                 request,
                 refusal=b"kept predecessor archive storage is full",
             )
-            storage["refused"] = json.loads(
-                guest.run(ARCHIVE_OBSERVER), object_pairs_hook=native.unique_object
-            )
+            storage["refused"] = archive_inventory()
             storage["cleared"] = capacity("archive-clear")
         request = qualification_step(
             guest,
@@ -1430,9 +1671,7 @@ def kept_replacement(
             else None,
         )
         if archival:
-            archive["after"] = json.loads(
-                guest.run(ARCHIVE_OBSERVER), object_pairs_hook=native.unique_object
-            )
+            archive["after"] = archive_inventory()
         after = observe()
         require_ordered_samples(previous, after)
         require_same_routed_modes(retained, after)
@@ -1440,6 +1679,31 @@ def kept_replacement(
             verify_archive_sweep(archive["before"], archive["after"], previous, after)
         if archival and inject_storage:
             verify_archive_capacity(storage, archive, replaced, source, boot)
+        if start:
+            contender = secrets.token_hex(32)
+            uncommitted_archive["contender"] = contender
+            uncommitted_archive["before"] = archive_inventory()
+            qualification_step(
+                guest,
+                native,
+                "review-predecessor-retirement",
+                adoption,
+                contender,
+                refusal=COMPETING_RETIREMENT_REFUSAL,
+            )
+            qualification_step(
+                guest,
+                native,
+                "archive-kept-predecessor",
+                request,
+                refusal=PRECOMMIT_ARCHIVE_REFUSAL,
+            )
+            uncommitted_archive["after"] = archive_inventory()
+            uncommitted_archive["scanout"] = observe()
+        if step == "complete-predecessor-retirement":
+            verify_uncommitted_archive(
+                uncommitted_archive, retirement_operation, previous, after
+            )
         records.append({"stage": step, "request": request, "after": after})
         previous = after
     return {
@@ -1453,6 +1717,7 @@ def kept_replacement(
         "mapping": mapping,
         "unsafe_mapping": unsafe_mapping,
         "storage": storage,
+        "uncommitted_archive": uncommitted_archive,
     }
 
 
@@ -1470,7 +1735,7 @@ def run(args: argparse.Namespace) -> dict:
     qmp = sibling("native_input")
     bootstrap = native.read_bootstrap(args.bootstrap)
     validate_runtime_binding(
-        bootstrap.get("s21_runtime_binding"), args.source_sha, args.boot_id
+        bootstrap.get("s21_runtime_binding"), args.source_sha, args.boot_id, bootstrap
     )
     candidate = bootstrap.get("native_display_compositor_build")
     lock_resource = bootstrap["lock_resource"]
@@ -1509,6 +1774,7 @@ def run(args: argparse.Namespace) -> dict:
         ROOT_REPLACEMENT_CASE,
         COMPOSITOR_KEPT_CASE,
         ARCHIVE_CAPACITY_CASE,
+        CURRENT_COMMIT_RESTART_CASE,
     )
     operation = secrets.token_hex(32)
     response = secrets.token_hex(12)
@@ -1706,22 +1972,29 @@ def run(args: argparse.Namespace) -> dict:
                     raise RuntimeError(
                         "S21 pending display lacks its single Root power inhibitor"
                     )
+                power["concurrent_scanout"] = observe_concurrent_scanout(observe)
                 protected_input.key("tab")
                 power["physical_key"] = "tab"
-                refused = guest.run(
-                    CLIENT
-                    + "transition-session suspend "
-                    + secrets.token_hex(32)
-                    + " S21-display-power-conflict",
-                    expect_failure=True,
-                    expected_failure_text=b"native display restoration readiness expired",
-                )
-                if refused:
-                    raise RuntimeError(
-                        "S21 blocked power transition returned a payload"
+                power["refusals"] = {}
+                for purpose, command in (
+                    ("unlock", "unlock-session"),
+                    ("suspend", "transition-session suspend"),
+                ):
+                    refusal = POWER_REFUSALS[purpose]
+                    refused = guest.run(
+                        f"{CLIENT}{command} {secrets.token_hex(32)} S21-display-power-conflict",
+                        expect_failure=True,
+                        expected_failure_text=refusal.encode("ascii"),
                     )
-                power["refusal"] = "display-restoration-readiness-expired"
+                    if refused:
+                        raise RuntimeError(
+                            "S21 blocked lock or power transition returned a payload"
+                        )
+                    power["refusals"][purpose] = refusal
                 terminal = observe_after_expiry(observe, applied, expires)
+                verify_concurrent_scanout(
+                    drm, power["concurrent_scanout"], applied, terminal
+                )
                 observed = guest.run(
                     CLIENT + "display-layout-status " + pending["request_id"]
                 )
@@ -1811,6 +2084,19 @@ def run(args: argparse.Namespace) -> dict:
                         restart_restoration,
                     )
                 )
+                restored_original["finalization"] = (
+                    {}
+                    if restart_restoration
+                    else original_finalization(
+                        guest,
+                        native,
+                        observe,
+                        restored_original["steps"][-1],
+                        restored_original["client_snapshot"]["lock_resource"],
+                        protected_input,
+                        response,
+                    )
+                )
                 verify_original_restoration(
                     drm,
                     restored_original,
@@ -1856,6 +2142,7 @@ def run(args: argparse.Namespace) -> dict:
                     lock_resource,
                     protected_input,
                     response,
+                    args.case == CURRENT_COMMIT_RESTART_CASE,
                 )
             if args.case in (
                 ROOT_REPLACEMENT_CASE,

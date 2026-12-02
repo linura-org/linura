@@ -147,7 +147,7 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
     boot = item["boot_id"]
     bootstrap = native.validate_bootstrap(item["native_bootstrap"])
     services = layout.validate_runtime_binding(
-        bootstrap.get("s21_runtime_binding"), args.source_sha, boot
+        bootstrap.get("s21_runtime_binding"), args.source_sha, boot, bootstrap
     )
     if services["authority"]["sha256"] != args.authority_sha256 or (
         services["executor"]["sha256"] != args.executor_sha256
@@ -199,6 +199,7 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
         layout.ROOT_REPLACEMENT_CASE,
         layout.COMPOSITOR_KEPT_CASE,
         layout.ARCHIVE_CAPACITY_CASE,
+        layout.CURRENT_COMMIT_RESTART_CASE,
     )
     variant = item["native_variant"]
     hotplug_case = case == layout.HOTPLUG_CASE
@@ -343,22 +344,30 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
         if release != {}:
             raise ValueError("S21 variant evidence has another release purpose")
     else:
+        release_steps = (
+            layout.ORDINARY_CURRENT_RECOVERY_STEPS
+            if case == layout.CURRENT_COMMIT_RESTART_CASE
+            else layout.ORDINARY_RELEASE_STEPS
+        )
         if (
             not isinstance(release, dict)
-            or set(release) != {"operation", "steps"}
+            or set(release) != {"operation", "steps", "control_replacement"}
             or not isinstance(release["operation"], str)
             or DIGEST.fullmatch(release["operation"]) is None
             or not isinstance(release["steps"], list)
-            or len(release["steps"]) != len(layout.ORDINARY_RELEASE_STEPS)
+            or len(release["steps"]) != len(release_steps)
         ):
             raise ValueError(
                 "S21 ordinary release evidence differs from the exact continuation matrix"
             )
         request = "request:v010:display-ordinary-release:" + release["operation"]
         previous = late["after"] if late is not None else terminal
-        for expected_stage, entry in zip(
-            layout.ORDINARY_RELEASE_STEPS, release["steps"], strict=True
-        ):
+        control = release["control_replacement"]
+        if case != layout.CURRENT_COMMIT_RESTART_CASE and control != {}:
+            raise ValueError(
+                "S21 case contains an unrelated ordinary Control replacement"
+            )
+        for expected_stage, entry in zip(release_steps, release["steps"], strict=True):
             if (
                 not isinstance(entry, dict)
                 or set(entry) != {"stage", "request", "after"}
@@ -368,6 +377,16 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
                 raise ValueError("S21 ordinary release continuation scope differs")
             drm.verify_scanout(entry["after"], args.source_sha, boot)
             layout.require_same_routed_modes(previous, entry["after"])
+            if (
+                case == layout.CURRENT_COMMIT_RESTART_CASE
+                and expected_stage == "verify-current"
+            ):
+                layout.verify_control_restart(
+                    drm, control, previous, entry["after"], "current_commit_sha256"
+                )
+                layout.verify_original_service(
+                    control["service"], services["authority"]
+                )
             previous = entry["after"]
     replacement = item["kept_replacement"]
     if case in (
@@ -396,6 +415,7 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
                 "mapping",
                 "unsafe_mapping",
                 "storage",
+                "uncommitted_archive",
             }
             or not isinstance(replacement["steps"], list)
             or len(replacement["steps"]) != len(steps)
@@ -425,6 +445,7 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
         if compositor:
             if (
                 archive != {}
+                or replacement["uncommitted_archive"] != {}
                 or replacement["retirement_operation"] != ""
                 or replacement["service"]["before"]["pid"]
                 != bootstrap["compositor_pid"]
@@ -476,6 +497,15 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
             drm.verify_scanout(entry["after"], args.source_sha, boot)
             layout.require_ordered_samples(previous, entry["after"])
             layout.require_same_routed_modes(retained, entry["after"])
+            if expected_stage == "complete-predecessor-retirement":
+                pending = replacement["uncommitted_archive"]
+                layout.verify_uncommitted_archive(
+                    pending,
+                    replacement["retirement_operation"],
+                    previous,
+                    entry["after"],
+                )
+                drm.verify_scanout(pending["scanout"], args.source_sha, boot)
             if expected_stage == "archive-kept-predecessor":
                 layout.verify_archive_sweep(
                     archive["before"], archive["after"], previous, entry["after"]
@@ -509,6 +539,9 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
         raise ValueError("S21 case contains an unrelated native owner replacement")
     if power_conflict:
         layout.verify_power_conflict(item["power_conflict"])
+        layout.verify_concurrent_scanout(
+            drm, item["power_conflict"]["concurrent_scanout"], applied, terminal
+        )
     elif item["power_conflict"] != {}:
         raise ValueError("S21 case contains unrelated power conflict observations")
     if locked:

@@ -33,6 +33,152 @@ ROWS = [
 
 
 class LayoutCaseTests(unittest.TestCase):
+    def test_s21_running_owner_matches_the_attested_lock(self):
+        layout_spec = importlib.util.spec_from_file_location(
+            "qualify_s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert layout_spec and layout_spec.loader
+        layout = importlib.util.module_from_spec(layout_spec)
+        layout_spec.loader.exec_module(layout)
+        boot = BOOT.decode().strip()
+        owner_invocation = "abcd1234-abcd-1234-abcd-1234abcd1234"
+        bootstrap = {
+            "native_owner_pid": 124,
+            "lock_resource": f"session:lock:{boot}:1000:session1:10:{owner_invocation}:42",
+        }
+        services = {
+            "authority": {"pid": 121, "invocation": "1" * 32, "sha256": "1" * 64},
+            "executor": {"pid": 122, "invocation": "2" * 32, "sha256": "2" * 64},
+            "protection": {"pid": 123, "invocation": "3" * 32, "sha256": "2" * 64},
+            "owner": {
+                "pid": 124,
+                "invocation": owner_invocation.replace("-", ""),
+                "sha256": "4" * 64,
+            },
+        }
+        report = {"source_sha": SOURCE_SHA, "boot_id": boot, "services": services}
+        self.assertEqual(
+            layout.validate_runtime_binding(report, SOURCE_SHA, boot, bootstrap),
+            services,
+        )
+        for field, value in (("pid", 125), ("invocation", "4" * 32)):
+            changed = deepcopy(report)
+            changed["services"]["owner"][field] = value
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                layout.validate_runtime_binding(changed, SOURCE_SHA, boot, bootstrap)
+
+    def test_strict_parallel_scanout_rejects_serialized_and_late_evidence(self):
+        layout_spec = importlib.util.spec_from_file_location(
+            "qualify_s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert layout_spec and layout_spec.loader
+        layout = importlib.util.module_from_spec(layout_spec)
+        layout_spec.loader.exec_module(layout)
+
+        def scanout(time_ns):
+            return {
+                "source_sha": SOURCE_SHA,
+                "boot_id": BOOT.decode().strip(),
+                "sampled_unix_ns": time_ns,
+                "sampled_boot_ns": time_ns,
+                "drm_device": "card0",
+                "connectors": ROWS,
+                "scanouts": [],
+                "uevent_sequence": 24,
+            }
+
+        interval = {
+            "opened": 1,
+            "reads": [
+                {"start": 2, "complete": 4, "value": scanout(20)},
+                {"start": 3, "complete": 5, "value": scanout(30)},
+            ],
+        }
+        verifier = Mock()
+        layout.verify_concurrent_scanout(verifier, interval, scanout(10), scanout(40))
+        self.assertEqual(verifier.verify_scanout.call_count, 2)
+        for field, value in (
+            ("start", 4),
+            ("complete", 2_000_000_001),
+            ("value", scanout(20)),
+        ):
+            invalid = deepcopy(interval)
+            invalid["reads"][1][field] = value
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                layout.verify_concurrent_scanout(
+                    verifier, invalid, scanout(10), scanout(40)
+                )
+
+    def test_terminal_commit_restart_requires_the_same_durable_root_spend(self):
+        layout_spec = importlib.util.spec_from_file_location(
+            "qualify_s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert layout_spec and layout_spec.loader
+        layout = importlib.util.module_from_spec(layout_spec)
+        layout_spec.loader.exec_module(layout)
+        boot = BOOT.decode().strip()
+
+        def clock(value):
+            return {
+                "source_sha": SOURCE_SHA,
+                "boot_id": boot,
+                "sampled_unix_ns": 10 + value,
+                "sampled_boot_ns": value,
+            }
+
+        def scanout(value):
+            return {
+                **clock(value),
+                "drm_device": "card0",
+                "connectors": ROWS,
+                "scanouts": [],
+                "uevent_sequence": 24,
+            }
+
+        def history(value):
+            return {
+                **clock(value),
+                "record_count": 6,
+                "inventory_sha256": "1" * 64,
+                "current_commit_sha256": "2" * 64,
+            }
+
+        evidence = {
+            "service": {
+                "source_sha": SOURCE_SHA,
+                "boot_id": boot,
+                "before": {"pid": 123, "invocation": "1" * 32},
+                "after": {"pid": 456, "invocation": "2" * 32},
+            },
+            "scanout": scanout(3),
+            "original": history(2),
+            "reconciled": history(5),
+        }
+        verifier = Mock()
+        layout.verify_control_restart(
+            verifier, evidence, scanout(1), scanout(4), "current_commit_sha256"
+        )
+        verifier.verify_scanout.assert_called_once_with(scanout(3), SOURCE_SHA, boot)
+        for field, value in (
+            ("current_commit_sha256", "3" * 64),
+            ("inventory_sha256", "3" * 64),
+            ("sampled_boot_ns", 3),
+        ):
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                layout.verify_control_restart(
+                    verifier,
+                    {
+                        **evidence,
+                        "reconciled": {**evidence["reconciled"], field: value},
+                    },
+                    scanout(1),
+                    scanout(4),
+                    "current_commit_sha256",
+                )
+
     def test_layout_submits_only_for_the_focused_fixture_identity(self):
         layout_spec = importlib.util.spec_from_file_location(
             "qualify_s21_layout",

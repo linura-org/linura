@@ -124,7 +124,8 @@ def active_members(active: int) -> dict[str, str]:
             payload = raw[47:]
             digest = hashlib.sha256(payload)
             if (
-                not payload
+                not raw.startswith(b"LNRJ:1\n")
+                or not payload
                 or int.from_bytes(raw[39:47], "big") != len(payload)
                 or raw[7:39] != digest.digest()
             ):
@@ -135,18 +136,38 @@ def active_members(active: int) -> dict[str, str]:
     return members
 
 
-def restoration_history() -> dict:
+def protected_history(phase: str) -> dict:
     with locked_store("display-recovery") as active:
         members = active_members(active)
+        attempts = [
+            name.removeprefix("attempt-")
+            for name in members
+            if name.startswith("attempt-")
+        ]
+        if len(attempts) != 1:
+            raise RuntimeError("S21 Root recovery lacks the exact original attempt")
+        if phase == "ordinary-current-history":
+            prepared = members.get("ordinary-current-prepared-" + attempts[0])
+            spent = members.get("ordinary-current-spent-" + attempts[0])
+            if (
+                prepared is None
+                or spent != prepared
+                or any(name.startswith("ordinary-final-") for name in members)
+            ):
+                raise RuntimeError(
+                    "S21 Root has no exact spent current-commit checkpoint"
+                )
+            return {
+                "inventory_sha256": inventory_digest(members),
+                "current_commit_sha256": spent,
+                "record_count": len(members),
+            }
         restoration = [
             digest
             for name, digest in members.items()
             if name.startswith("restoration-")
         ]
-        if (
-            len(restoration) != 1
-            or sum(name.startswith("attempt-") for name in members) != 1
-        ):
+        if len(restoration) != 1:
             raise RuntimeError(
                 "S21 recovery requires one actual original and restoration write"
             )
@@ -236,7 +257,7 @@ def observe() -> dict:
 
 def main() -> None:
     if (
-        sys.argv[1:] not in ([], ["restoration-history"])
+        sys.argv[1:] not in ([], ["restoration-history"], ["ordinary-current-history"])
         or Path(__file__) != FIXTURE / "observe-s21-archive.py"
     ):
         raise RuntimeError("S21 archive reader requires its fixed fixture")
@@ -287,7 +308,7 @@ def main() -> None:
         raise RuntimeError(
             "S21 archive fixture differs from the live qualification binding"
         )
-    report = restoration_history() if sys.argv[1:] else observe()
+    report = protected_history(sys.argv[1]) if sys.argv[1:] else observe()
     report.update(
         source_sha=source,
         boot_id=boot,

@@ -419,7 +419,7 @@ def wait_for_automatic_watcher(uid: int) -> None:
     raise RuntimeError("automatic native owner watcher readiness timed out")
 
 
-def inspect_s21_runtime(provision, boot: str) -> dict:
+def inspect_s21_runtime(provision, boot: str, owner_uid: int) -> dict:
     marker = provision.S21_AUTHORITY_MARKER
     provision.require_root_file(marker)
     with marker.open("rb") as stream:
@@ -440,6 +440,13 @@ def inspect_s21_runtime(provision, boot: str) -> dict:
         raise RuntimeError(
             "native S21 runtime source marker differs from its authority"
         )
+    provision.require_root_file(provision.OWNER_BUILD_SHA)
+    with provision.OWNER_BUILD_SHA.open("rb") as stream:
+        owner_build = stream.read(66)
+    if re.fullmatch(rb"[0-9a-f]{64}\n", owner_build) is None:
+        raise RuntimeError("native S21 protected owner build digest is malformed")
+    owner_sha = owner_build[:-1].decode("ascii")
+    expected_hashes = {"authority": authority_sha, "owner": owner_sha}
     result = {}
     for role, unit, image, uid in (
         (
@@ -454,6 +461,12 @@ def inspect_s21_runtime(provision, boot: str) -> dict:
             "linura-display-protection.service",
             "linura-executor-session",
             0,
+        ),
+        (
+            "owner",
+            f"linura-security-owner@{owner_uid}.service",
+            "linura-security-owner",
+            owner_uid,
         ),
     ):
         query = (
@@ -507,7 +520,7 @@ def inspect_s21_runtime(provision, boot: str) -> dict:
             or after.st_ctime_ns != pinned.st_ctime_ns
             or properties(*query) != before
             or not exact_process_uid()
-            or (role == "authority" and value != authority_sha)
+            or value != expected_hashes.get(role, value)
         ):
             raise RuntimeError("native S21 runtime identity changed during observation")
         result[role] = {
@@ -688,7 +701,7 @@ def inspect() -> dict[str, object]:
         provision.S21_AUTHORITY_MARKER.exists()
         or provision.S21_AUTHORITY_MARKER.is_symlink()
     ):
-        report["s21_runtime_binding"] = inspect_s21_runtime(provision, boot)
+        report["s21_runtime_binding"] = inspect_s21_runtime(provision, boot, uid)
     return report
 
 

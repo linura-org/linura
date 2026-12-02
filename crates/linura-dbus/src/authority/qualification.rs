@@ -15,6 +15,18 @@ const ANNOTATIONS: [(&str, &str); 3] = [
 pub enum S21QualificationStep {
     BeginOriginalRestoration,
     RetireOriginalRestoration,
+    BeginOriginalFinalization,
+    PrepareOriginalRetirement,
+    ReserveOriginalRelease,
+    SpendOriginalRelease,
+    CompleteOriginalHandoff,
+    RetireOriginalNativePower,
+    RetireOriginalRootPower,
+    CommitOriginalState,
+    CommitOriginalCurrent,
+    VerifyOriginalCurrent,
+    RetireOriginalFinal,
+    CompleteOriginalRelease,
     BeginOrdinaryRelease,
     CompleteOrdinary,
     RetireNativePower,
@@ -45,6 +57,18 @@ impl S21QualificationStep {
         match self {
             Self::BeginOriginalRestoration => "begin-original-restoration",
             Self::RetireOriginalRestoration => "retire-original-restoration",
+            Self::BeginOriginalFinalization => "begin-original-finalization",
+            Self::PrepareOriginalRetirement => "prepare-original-retirement",
+            Self::ReserveOriginalRelease => "reserve-original-release",
+            Self::SpendOriginalRelease => "spend-original-release",
+            Self::CompleteOriginalHandoff => "complete-original-handoff",
+            Self::RetireOriginalNativePower => "retire-original-native-power",
+            Self::RetireOriginalRootPower => "retire-original-root-power",
+            Self::CommitOriginalState => "commit-original-state",
+            Self::CommitOriginalCurrent => "commit-original-current",
+            Self::VerifyOriginalCurrent => "verify-original-current",
+            Self::RetireOriginalFinal => "retire-original-final",
+            Self::CompleteOriginalRelease => "complete-original-release",
             Self::BeginOrdinaryRelease => "begin-ordinary-release",
             Self::CompleteOrdinary => "complete-ordinary",
             Self::RetireNativePower => "retire-native-power",
@@ -67,6 +91,18 @@ impl S21QualificationStep {
         let step = match stage {
             "begin-original-restoration" => Self::BeginOriginalRestoration,
             "retire-original-restoration" => Self::RetireOriginalRestoration,
+            "begin-original-finalization" => Self::BeginOriginalFinalization,
+            "prepare-original-retirement" => Self::PrepareOriginalRetirement,
+            "reserve-original-release" => Self::ReserveOriginalRelease,
+            "spend-original-release" => Self::SpendOriginalRelease,
+            "complete-original-handoff" => Self::CompleteOriginalHandoff,
+            "retire-original-native-power" => Self::RetireOriginalNativePower,
+            "retire-original-root-power" => Self::RetireOriginalRootPower,
+            "commit-original-state" => Self::CommitOriginalState,
+            "commit-original-current" => Self::CommitOriginalCurrent,
+            "verify-original-current" => Self::VerifyOriginalCurrent,
+            "retire-original-final" => Self::RetireOriginalFinal,
+            "complete-original-release" => Self::CompleteOriginalRelease,
             "begin-ordinary-release" => Self::BeginOrdinaryRelease,
             "complete-ordinary" => Self::CompleteOrdinary,
             "retire-native-power" => Self::RetireNativePower,
@@ -88,7 +124,20 @@ impl S21QualificationStep {
             Self::BeginOrdinaryRelease | Self::BeginOriginalRestoration => {
                 linura_protocol::DISPLAY_LAYOUT_REQUEST_PREFIX
             }
-            Self::RetireOriginalRestoration => "request:v010:display-restoration:",
+            Self::RetireOriginalRestoration | Self::BeginOriginalFinalization => {
+                "request:v010:display-restoration:"
+            }
+            Self::PrepareOriginalRetirement
+            | Self::ReserveOriginalRelease
+            | Self::SpendOriginalRelease
+            | Self::CompleteOriginalHandoff
+            | Self::RetireOriginalNativePower
+            | Self::RetireOriginalRootPower
+            | Self::CommitOriginalState
+            | Self::CommitOriginalCurrent
+            | Self::VerifyOriginalCurrent
+            | Self::RetireOriginalFinal
+            | Self::CompleteOriginalRelease => "request:v010:display-finalization:",
             Self::VerifyPendingKeptAdoption
             | Self::CompleteKeptAdoption
             | Self::VerifyKeptPredecessorClaims
@@ -104,6 +153,7 @@ impl S21QualificationStep {
                 step,
                 Self::BeginOrdinaryRelease
                     | Self::BeginOriginalRestoration
+                    | Self::BeginOriginalFinalization
                     | Self::ReviewKeptPredecessorRetirement
                     | Self::BeginKeptPredecessorRetirement
             ) {
@@ -375,5 +425,42 @@ mod tests {
         );
         assert!(S21QualificationStep::decode(complete.as_str(), &request, "").is_err());
         assert!(S21QualificationStep::decode(complete.as_str(), &retirement, &operation).is_err());
+    }
+
+    #[test]
+    fn terminal_qualification_steps_require_their_exact_restoration_or_finalization_scope() {
+        let operation = "1".repeat(64);
+        let restoration = format!("request:v010:display-restoration:{}", "2".repeat(64));
+        let finalization = format!("request:v010:display-finalization:{operation}");
+        let begin = S21QualificationStep::BeginOriginalFinalization;
+        assert_eq!(
+            S21QualificationStep::decode(begin.as_str(), &restoration, &operation),
+            Ok(begin)
+        );
+        assert!(S21QualificationStep::decode(begin.as_str(), &restoration, "").is_err());
+        assert!(S21QualificationStep::decode(begin.as_str(), &finalization, &operation).is_err());
+        for step in [
+            S21QualificationStep::PrepareOriginalRetirement,
+            S21QualificationStep::ReserveOriginalRelease,
+            S21QualificationStep::SpendOriginalRelease,
+            S21QualificationStep::CompleteOriginalHandoff,
+            S21QualificationStep::RetireOriginalNativePower,
+            S21QualificationStep::RetireOriginalRootPower,
+            S21QualificationStep::CommitOriginalState,
+            S21QualificationStep::CommitOriginalCurrent,
+            S21QualificationStep::VerifyOriginalCurrent,
+            S21QualificationStep::RetireOriginalFinal,
+            S21QualificationStep::CompleteOriginalRelease,
+        ] {
+            assert!(step.as_str().len() <= 32);
+            assert_eq!(
+                S21QualificationStep::decode(step.as_str(), &finalization, ""),
+                Ok(step)
+            );
+            assert!(S21QualificationStep::decode(step.as_str(), &restoration, "").is_err());
+            assert!(
+                S21QualificationStep::decode(step.as_str(), &finalization, &operation).is_err()
+            );
+        }
     }
 }
