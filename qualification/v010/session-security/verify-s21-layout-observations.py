@@ -419,10 +419,17 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
             drm.verify_scanout(entry["after"], args.source_sha, boot)
             layout.require_same_routed_modes(previous, entry["after"])
             previous = entry["after"]
-        layout.verify_dpms_denial(previous, dpms)
-        for sample in dpms.values():
-            drm.verify_scanout(sample, args.source_sha, boot)
-        layout.require_ordered_samples(dpms["on"], applied)
+        if args.diagnostic_unlocked:
+            if dpms != {}:
+                raise ValueError(
+                    "S21 unlocked diagnostic must exercise a cold compositor"
+                )
+            layout.require_ordered_samples(previous, applied)
+        else:
+            layout.verify_dpms_denial(previous, dpms)
+            for sample in dpms.values():
+                drm.verify_scanout(sample, args.source_sha, boot)
+            layout.require_ordered_samples(dpms["on"], applied)
     elif refusals != {} or dpms != {}:
         raise ValueError("S21 denied layouts are outside the designated case")
 
@@ -514,7 +521,14 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
     elif late is not None:
         raise ValueError("S21 late Keep is outside the expiration case")
     release = item["ordinary_release"]
-    if variant_case or hotplug_case or restoration_case or storage_case or owner_loss:
+    if (
+        args.diagnostic_unlocked
+        or variant_case
+        or hotplug_case
+        or restoration_case
+        or storage_case
+        or owner_loss
+    ):
         if release != {}:
             raise ValueError("S21 variant evidence has another release purpose")
     else:

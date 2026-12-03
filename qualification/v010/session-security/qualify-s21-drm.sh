@@ -6,9 +6,9 @@ umask 077
 : "${SOURCE_SHA:?}" "${PREPARED_IMAGE:?}" "${PREPARED_IMAGE_SHA256:?}"
 : "${LINURA_VM_DIR:?}" "${LINURA_WORK_DIR:?}" "${QUALIFICATION_NIC_MAC:?}"
 case_id="${1:-kernel-connector}"
-diagnostic_unlocked=false
+layout_scope=()
 if [[ $# == 2 && "$case_id" == unlocked-two-output-apply-keep && "$2" == --diagnostic-unlocked ]]; then
-    diagnostic_unlocked=true
+    layout_scope+=(--diagnostic-unlocked)
 else
     [[ $# -le 1 ]]
 fi
@@ -252,10 +252,10 @@ if [[ -n "$bundle_sha" ]]; then
     report="$(timeout --kill-after=5s 240s python3 -I -S qualification/v010/session-security/qualify-s21-layout.py \
         --case "$case_id" --display-bus-socket "$scratch/display.sock" --qmp-socket "$scratch/qmp.sock" \
         --qemu-pid "$vm_pid" --ssh-identity "$working/login" --known-hosts "$working/known-hosts" \
-        --bootstrap "$working/bootstrap.json" --source-sha "$SOURCE_SHA" --boot-id "$boot_id")"
+        --bootstrap "$working/bootstrap.json" --source-sha "$SOURCE_SHA" --boot-id "$boot_id" "${layout_scope[@]}")"
 fi
 printf '%s  %s\n' "$PREPARED_IMAGE_SHA256" "$PREPARED_IMAGE" | sha256sum --check --strict >&2
-python3 -I -S - "$PREPARED_IMAGE_SHA256" "$bundle_sha" "$report" "$diagnostic_unlocked" <<'PY'
+python3 -I -S - "$PREPARED_IMAGE_SHA256" "$bundle_sha" "$report" <<'PY'
 import json
 import sys
 
@@ -263,8 +263,6 @@ case = json.loads(sys.argv[3])
 case['prepared_substrate_sha256'] = sys.argv[1]
 if sys.argv[2]:
     case['runtime_bundle_sha256'] = sys.argv[2]
-    if sys.argv[4] == 'true':
-        case['claim'] = 's21-unlocked-apply-keep-diagnostic-only'
 else:
     case['claim'] = 'kernel-connector-connection-only'
 print(json.dumps(case, sort_keys=True))

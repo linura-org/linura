@@ -224,6 +224,7 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
         SP<ISurfaceRole> role;
         ProtectedScene::Configure configure;
         std::uint32_t serial = 0;
+        std::uint32_t initialDrmFormat = DRM_FORMAT_INVALID;
         bool acknowledged = false, contentCommitted = false, selectedFrame = false;
         bool selectedOrdinaryFrame = false;
         ProtectedFrame frame;
@@ -1708,6 +1709,7 @@ class PinnedScene final : public ProtectedScene
         auto &surface = at->second;
         surface.output = key;
         surface.monitor = monitor->m_self;
+        surface.initialDrmFormat = monitor->m_output->state->state().drmFormat;
         surface.resource = resource;
         surface.role = makeShared<PrivateRole>();
         resource->m_role = surface.role;
@@ -2184,7 +2186,8 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor)
     const auto buffer = monitor->m_output->state->state().buffer;
     if (!buffer)
         return false;
-    const auto committed = monitor->m_output->state->state().committed;
+    const auto &pending = monitor->m_output->state->state();
+    const auto committed = pending.committed;
     if (committed & CursorShape) {
         constexpr std::uint32_t cursorClear =
             CursorShape | Aquamarine::COutputState::AQ_OUTPUT_STATE_CURSOR_POS |
@@ -2207,6 +2210,39 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor)
         surface->renderedBuffer.reset();
         data->damage();
         return true;
+    }
+    using OutputState = Aquamarine::COutputState;
+    if (committed & OutputState::AQ_OUTPUT_STATE_MODE) {
+        // Queued framebuffer commits cannot change a mode in the pinned
+        // backend. The already-prepared native write alone can issue a
+        // synchronous modeset, with an opaque buffer and no frame receipt.
+        constexpr std::uint32_t modeWrite =
+            OutputState::AQ_OUTPUT_STATE_MODE | OutputState::AQ_OUTPUT_STATE_ENABLED |
+            OutputState::AQ_OUTPUT_STATE_FORMAT | OutputState::AQ_OUTPUT_STATE_BUFFER |
+            OutputState::AQ_OUTPUT_STATE_DAMAGE | OutputState::AQ_OUTPUT_STATE_EXPLICIT_IN_FENCE;
+        const auto &targets =
+            data->lastWrite == MutationProtection::Write::Apply ? data->desired : data->baseline;
+        const auto target = std::ranges::find(targets, surface->output, &Target::output);
+        const auto mode = pending.mode.lock();
+        if (!data->mutation || !data->writing || !ownedModesetInProgress() ||
+            (committed & ~modeWrite) != 0 || target == targets.end() || !target->enabled || !mode ||
+            pending.customMode || target->mode.refreshMilliHz <= 0 ||
+            mode->pixelSize.x != target->mode.width || mode->pixelSize.y != target->mode.height ||
+            mode->refreshRate != static_cast<std::uint32_t>(target->mode.refreshMilliHz) ||
+            std::ranges::find(monitor->m_output->modes, mode) == monitor->m_output->modes.end() ||
+            pending.drmFormat == DRM_FORMAT_INVALID ||
+            pending.drmFormat != surface->initialDrmFormat ||
+            !renderOpaqueBuffer(monitor, buffer) || !data->refresh() || !ownedCommitAllowed())
+            return false;
+        if (data->lastWrite == MutationProtection::Write::Apply &&
+            (data->mutationFault || data->ownerLost ||
+             data->mutationClock.unixMs >= data->bound.deadlineUnixMs ||
+             data->mutationClock.bootMs >= data->mutationDeadlineBootMs))
+            return false;
+        surface->frame.invalidate();
+        surface->renderedBuffer.reset();
+        // endWrite schedules the subsequent per-output hardware evidence.
+        return monitor->m_output->commit();
     }
     if (data->nativeHandoffActive && !data->currentMode && surface->frame.queuedCommit() != 0)
         return false; // Freeze the immutable first buffer until durable completion.

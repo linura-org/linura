@@ -36,6 +36,46 @@ ROWS = [
 
 
 class LayoutCaseTests(unittest.TestCase):
+    def test_diagnostic_keep_waits_for_current_one_page_choice_inside_original_window(
+        self,
+    ):
+        script = importlib.util.spec_from_file_location(
+            "s21_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert script and script.loader
+        layout = importlib.util.module_from_spec(script)
+        script.loader.exec_module(layout)
+        guest, keyboard, native = Mock(), Mock(), Mock()
+        native.ASSISTIVE_COMMAND = "observe "
+        native.validate_assistive_report.return_value = {
+            "native_display_page": {"index": 1, "count": 1}
+        }
+        for observed, observed_at, accepted in (
+            (1, 2.0, True),
+            (5, 2.0, False),
+            (1, 5.0, False),
+        ):
+            with self.subTest(pages=observed, observed_at=observed_at):
+                keyboard.reset_mock()
+                guest.reset_mock()
+                native.validate_display_page.return_value = (1, observed)
+                with patch.object(
+                    layout.time, "monotonic", side_effect=[1.0, observed_at]
+                ):
+                    if accepted:
+                        layout.approve_diagnostic_keep(
+                            guest, native, "bound-owner", keyboard, 5.0
+                        )
+                        keyboard.key.assert_called_once_with("ret")
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            layout.approve_diagnostic_keep(
+                                guest, native, "bound-owner", keyboard, 5.0
+                            )
+                        keyboard.key.assert_not_called()
+                guest.run.assert_called_once_with("observe display-review", budget=4.0)
+
     def test_protected_review_never_repeats_a_press_on_an_unchanged_page(self):
         layout_spec = importlib.util.spec_from_file_location(
             "qualify_s21_layout",

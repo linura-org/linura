@@ -657,6 +657,27 @@ def approve_two_output_review(
     raise RuntimeError("S21 protected response exceeded the interaction deadline")
 
 
+def approve_diagnostic_keep(
+    guest, native, lock_resource: str, protected_input, deadline: float
+) -> None:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise RuntimeError("S21 Keep expired before protected input was ready")
+    report = native.validate_assistive_report(
+        guest.run(native.ASSISTIVE_COMMAND + "display-review", budget=remaining),
+        lock_resource,
+        "display-review",
+    )
+    if (
+        native.validate_display_page(report["native_display_page"]) != (1, 1)
+        or time.monotonic() >= deadline
+    ):
+        raise RuntimeError(
+            "S21 Keep did not present its protected choice within the original window"
+        )
+    protected_input.key("ret")
+
+
 def qualification_step(
     guest,
     native,
@@ -2093,6 +2114,7 @@ def run(args: argparse.Namespace) -> dict:
     if (
         re.fullmatch(SOURCE, args.source_sha) is None
         or re.fullmatch(BOOT, args.boot_id) is None
+        or (args.diagnostic_unlocked and args.case != "unlocked-two-output-apply-keep")
     ):
         raise RuntimeError(
             "S21 layout case requires canonical exact source and boot identities"
@@ -2212,9 +2234,13 @@ def run(args: argparse.Namespace) -> dict:
                     require_same_routed_modes(previous, after)
                     negative[purpose] = {"intent": denied, "after": after}
                     previous = after
-                power_denial = dpms_denial(
-                    guest, observe, previous, lock_resource, material
-                )
+                # Exercise the cold compositor before any DPMS cycle can
+                # clear the pending native cursor or output state. The full
+                # matrix still runs and retains this mandatory denial.
+                if not args.diagnostic_unlocked:
+                    power_denial = dpms_denial(
+                        guest, observe, previous, lock_resource, material
+                    )
             print("S21 protected display Apply", file=sys.stderr, flush=True)
             if power_conflict:
                 power["before"] = power_sample(guest, native)
@@ -2242,6 +2268,7 @@ def run(args: argparse.Namespace) -> dict:
                 resource,
                 "awaiting-confirmation",
             )
+            apply_sample_started = time.monotonic()
             applied = observe()
             native_applied = (
                 native.fields(guest.run(CLIENT + "own-display-snapshot"))
@@ -2368,7 +2395,17 @@ def run(args: argparse.Namespace) -> dict:
                 print(f"S21 protected decision {decision}", file=sys.stderr, flush=True)
                 observed = guest.run(
                     CLIENT + decision + " " + pending["request_id"],
-                    lambda: protected_input.key("ret"),
+                    lambda: (
+                        approve_diagnostic_keep(
+                            guest,
+                            native,
+                            lock_resource,
+                            protected_input,
+                            apply_sample_started + remaining_ns / 1_000_000_000,
+                        )
+                        if args.diagnostic_unlocked
+                        else protected_input.key("ret")
+                    ),
                 )
                 terminal = observe()
             finished = (
@@ -2483,7 +2520,8 @@ def run(args: argparse.Namespace) -> dict:
                 verify_late_keep(terminal, after, finished, late)
                 late_keep = {"receipt": late, "after": after}
             if not (
-                variant_case
+                args.diagnostic_unlocked
+                or variant_case
                 or hotplug_case
                 or restoration_case
                 or storage_case
@@ -2567,7 +2605,9 @@ def run(args: argparse.Namespace) -> dict:
             guest.run(native.FIXTURE_COMMAND + "clear-response")
     return dict(
         schema=1,
-        claim="s21-two-output-layout-case-with-independent-kms",
+        claim="s21-unlocked-apply-keep-diagnostic-only"
+        if args.diagnostic_unlocked
+        else "s21-two-output-layout-case-with-independent-kms",
         case=args.case,
         source_sha=args.source_sha,
         boot_id=args.boot_id,
@@ -2613,6 +2653,7 @@ def main() -> None:
     parser.add_argument("--qemu-pid", type=int, required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--boot-id", required=True)
+    parser.add_argument("--diagnostic-unlocked", action="store_true")
     try:
         print(json.dumps(run(parser.parse_args()), sort_keys=True))
     except (OSError, ValueError, RuntimeError) as error:
