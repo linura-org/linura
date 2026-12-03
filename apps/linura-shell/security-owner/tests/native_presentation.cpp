@@ -230,17 +230,38 @@ int main(int argc, char **argv)
         1000};
     const auto displayPages = nativeDisplayReviewPages(displayReview, displaySnapshot);
     assert(displayPages && displayPages->size() == 4);
+    bool multiline = false;
     for (std::size_t page = 0; page < displayPages->size(); ++page) {
         assert(presentation.presentDisplayReview(displayReview, displaySnapshot, page));
         assert(presentation.paint(frame) && presentation.primaryRequestAvailable());
         const auto metadata = presentation.assistiveProjection(true);
         assert(metadata.heading.contains(displayPages->at(page).heading));
-        assert(metadata.description == displayPages->at(page).explanation);
+        auto description = displayPages->at(page).explanation;
+        if (description.contains(QLatin1Char('\n'))) {
+            multiline = true;
+            auto unnormalized = metadata;
+            unnormalized.description = description;
+            assert(!unnormalized.valid());
+        }
+        assert(metadata.valid());
+        assert(metadata.description == description.replace(QLatin1Char('\n'), QLatin1Char(' ')));
         assert(metadata.visible && metadata.reviewBlocked);
         const auto armed = presentation.assistiveProjection(true, true);
         assert(armed.visible && !armed.reviewBlocked && armed.heading == metadata.heading);
         assert(!armed.accepting && !entry.acceptsInput());
     }
+    assert(multiline);
+    auto keep = displayReview;
+    keep.purpose = ApprovalPurpose::KeepDisplay;
+    keep.display->decisionDigest = QStringLiteral("sha256:") + QString(64, QLatin1Char('4'));
+    const auto decision = nativeDisplayReviewPages(keep, displaySnapshot);
+    assert(decision && decision->size() == 1 &&
+           decision->front().explanation.contains(QLatin1Char('\n')));
+    assert(presentation.presentDisplayReview(keep, displaySnapshot, 0));
+    assert(presentation.paint(frame));
+    const auto keepMetadata = presentation.assistiveProjection(true, true);
+    assert(keepMetadata.valid() && keepMetadata.visible && !keepMetadata.reviewBlocked);
+    assert(keepMetadata.heading.startsWith(QStringLiteral("Keep")));
     assert(!presentation.presentDisplayReview(displayReview, displaySnapshot, 0, true));
     assert(
         !presentation.presentDisplayReview(displayReview, displaySnapshot, displayPages->size()));

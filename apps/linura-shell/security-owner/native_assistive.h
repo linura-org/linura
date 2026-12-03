@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QString>
+#include <algorithm>
 #include <memory>
 #include <optional>
 
@@ -15,7 +16,17 @@ struct NativeAssistiveProjection final
     bool accepting = false;
     bool focused = false;
     bool reviewBlocked = false;
-    [[nodiscard]] bool valid() const;
+    [[nodiscard]] bool valid() const
+    {
+        const auto text = [](const QString &value, qsizetype limit) {
+            return !value.isEmpty() && value.size() <= limit &&
+                   std::none_of(value.cbegin(), value.cend(), [](QChar c) {
+                       return c.isNull() || c.category() == QChar::Other_Control;
+                   });
+        };
+        return text(heading, 128) && text(description, 512) && text(prompt, 128) &&
+               (!accepting || (visible && !reviewBlocked)) && (!focused || accepting);
+    }
     bool operator==(const NativeAssistiveProjection &) const = default;
 };
 

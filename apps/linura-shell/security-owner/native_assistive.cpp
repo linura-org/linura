@@ -66,12 +66,6 @@ bool equal(const char *left, const char *right)
 {
     return std::strcmp(left, right) == 0;
 }
-bool text(const QString &value, qsizetype limit)
-{
-    return !value.isEmpty() && value.size() <= limit &&
-           std::none_of(value.cbegin(), value.cend(),
-                        [](QChar c) { return c.isNull() || c.category() == QChar::Other_Control; });
-}
 void discard(GError *error)
 {
     if (error)
@@ -158,12 +152,6 @@ GDBusConnection *connectSocket(const QString &path, quint32 uid, GCancellable *c
     return connection;
 }
 } // namespace
-
-bool NativeAssistiveProjection::valid() const
-{
-    return text(heading, 128) && text(description, 512) && text(prompt, 128) &&
-           (!accepting || (visible && !reviewBlocked)) && (!focused || accepting);
-}
 
 const char *nativeAssistiveIntrospection() noexcept
 {
