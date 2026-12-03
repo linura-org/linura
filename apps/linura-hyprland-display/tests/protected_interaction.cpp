@@ -81,6 +81,25 @@ void backendCommitIdsCannotBeReused()
     assert(!value.commit(One, 3, 20));
     assert(value.phase() == ProtectedInteraction::Phase::Cancelled);
 }
+void refreshReportsTheFirstRejectedInvariant()
+{
+    using Failure = ProtectedInteraction::RefreshFailure;
+    auto failure = Failure::Cancelled;
+    auto native = inventory();
+    auto changed = conversation();
+    native.heads[1].powered = false;
+    assert(!changed.refresh(native, {10'001, 1001}, &failure));
+    assert(failure == Failure::InventoryChanged);
+    assert(changed.phase() == ProtectedInteraction::Phase::Cancelled);
+    assert(!changed.refresh(inventory(), {10'002, 1002}, &failure));
+    assert(failure == Failure::Cancelled);
+    auto regressed = conversation();
+    assert(!regressed.refresh(inventory(), {10'001, 999}, &failure));
+    assert(failure == Failure::ClockRegressed);
+    auto expired = conversation();
+    assert(!expired.refresh(inventory(), {24'999, 16'000}, &failure));
+    assert(failure == Failure::DeadlineReached);
+}
 void opaqueSafetyCannotPreserveOrRearmInteractionProof()
 {
     auto value = conversation();
@@ -354,6 +373,7 @@ int main()
     assert(moved.eligible(epoch, inventory(), {10'000, 1000}));
     everyOutputNeedsCorrelatedPresentation();
     backendCommitIdsCannotBeReused();
+    refreshReportsTheFirstRejectedInvariant();
     opaqueSafetyCannotPreserveOrRearmInteractionProof();
     originalBootBoundCannotBeRenewedFromWallTime();
     purposeAndProofCannotBeSubstitutedOrReused();

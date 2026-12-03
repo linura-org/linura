@@ -465,9 +465,23 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
             interaction.cancel();
             return false;
         }
-        if (!interaction.refresh(*facts, *clock)) {
-            reportFailure("compositor-state-scope");
-            interaction.cancel();
+        using Failure = ProtectedInteraction::RefreshFailure;
+        Failure failure = Failure::Cancelled;
+        if (!interaction.refresh(*facts, *clock, &failure)) {
+            switch (failure) {
+            case Failure::Cancelled:
+                reportFailure("compositor-state-cancelled");
+                break;
+            case Failure::InventoryChanged:
+                reportFailure("compositor-state-inventory-change");
+                break;
+            case Failure::ClockRegressed:
+                reportFailure("compositor-state-clock-regressed");
+                break;
+            case Failure::DeadlineReached:
+                reportFailure("compositor-state-deadline");
+                break;
+            }
             return false;
         }
         return true;
@@ -1715,6 +1729,7 @@ class PinnedScene final : public ProtectedScene
             if (!resource || !monitor || !surface.acknowledged || !resource->m_current.buffer ||
                 !resource->m_current.texture || resource->m_current.size != monitor->m_size ||
                 !resource->m_subsurfaces.empty()) {
+                live->reportFailure("compositor-content-commit");
                 live->cancelInput();
                 return;
             }
@@ -2193,6 +2208,7 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor)
         (data->interactiveContent() &&
          surface->frame.queuedKind() == ProtectedFrame::Kind::Content &&
          !data->interaction.commit(surface->output, surface->serial, submission.id))) {
+        data->reportFailure("compositor-frame-queue");
         data->cancelInput();
         return false;
     }

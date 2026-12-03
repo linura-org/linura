@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -436,6 +437,61 @@ class LayoutCaseTests(unittest.TestCase):
         self.assertIn(
             "shared-reference-retirement-and-bounded-archival", missing_variants
         )
+
+    def test_unlocked_diagnostic_repetitions_cannot_be_level_a_evidence(self):
+        root = ROOT / "qualification/v010/session-security"
+        script = importlib.util.spec_from_file_location(
+            "s21_verify", root / "verify-s21-layout-observations.py"
+        )
+        assert script and script.loader
+        verifier = importlib.util.module_from_spec(script)
+        script.loader.exec_module(verifier)
+        args = ["verify", "--source-sha", SOURCE_SHA]
+        for binding in (
+            "substrate",
+            "bundle",
+            "compositor",
+            "integration",
+            "authority",
+            "executor",
+        ):
+            args.extend((f"--{binding}-sha256", "a" * 64))
+        with tempfile.TemporaryDirectory() as work:
+            args.extend(("--observations", work))
+            for attempt in (1, 2, 3):
+                path = Path(work) / f"unlocked-two-output-apply-keep-{attempt}.json"
+                path.write_text(json.dumps({"attempt": attempt}), encoding="ascii")
+                path.chmod(0o600)
+            output = io.StringIO()
+            with (
+                patch.object(sys, "argv", args + ["--diagnostic-unlocked"]),
+                patch.object(sys, "stdout", output),
+                patch.object(
+                    verifier, "validate_case", side_effect=["boot1", "boot2", "boot3"]
+                ) as validate,
+                patch.object(verifier, "level_a_coverage") as acceptance,
+            ):
+                verifier.main()
+                acceptance.assert_not_called()
+                self.assertEqual(validate.call_count, 3)
+                self.assertEqual(
+                    {call.args[4] for call in validate.call_args_list},
+                    {"unlocked-two-output-apply-keep"},
+                )
+            value = json.loads(output.getvalue())
+            self.assertEqual(value["claim"], "s21-unlocked-apply-keep-diagnostic-only")
+            self.assertEqual(len(value["diagnostic_repetitions"]), 3)
+            with (
+                patch.object(sys, "argv", args + ["--diagnostic-unlocked"]),
+                patch.object(verifier, "validate_case", return_value="reused-boot"),
+                self.assertRaisesRegex(SystemExit, "independent guest boots"),
+            ):
+                verifier.main()
+            with (
+                patch.object(sys, "argv", args + ["--require-level-a"]),
+                self.assertRaisesRegex(SystemExit, "unknown entry"),
+            ):
+                verifier.main()
 
     def test_archive_reader_rejects_malformed_predecessor_bytes(self):
         spec = importlib.util.spec_from_file_location(

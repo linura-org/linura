@@ -28,6 +28,11 @@ on:
         required: false
         default: false
         type: boolean
+      s21_diagnostic_unlocked:
+        description: Diagnose unlocked two-output Apply and Keep in three fresh KVM guests without Level A admission
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -304,6 +309,7 @@ jobs:
 
   runtime:
     name: exact-source Arch/Hyprland/Quickshell runtime
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.s21_diagnostic_unlocked }}
     needs: [substrate, display-build]
     runs-on: ubuntu-26.04
     timeout-minutes: 90
@@ -1593,7 +1599,7 @@ jobs:
 
   layout-cases:
     name: S21 two-output display mutation and recovery on disposable KVM
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.s21_native_layout || inputs.s21_require_level_a) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.s21_native_layout || inputs.s21_require_level_a || inputs.s21_diagnostic_unlocked) }}
     needs: [substrate, display-build]
     runs-on: ubuntu-26.04
     timeout-minutes: 140
@@ -1621,10 +1627,20 @@ jobs:
         run: bash scripts/prepare_qualification_storage.sh arch-hyprland-runtime
 
       - name: Assert exact source for S21 display effects
+        env:
+          S21_DIAGNOSTIC_UNLOCKED: ${{ inputs.s21_diagnostic_unlocked }}
+          S21_EXPLICIT_SOURCE: ${{ inputs.source_sha }}
+          S21_NATIVE_LAYOUT: ${{ inputs.s21_native_layout }}
+          S21_REQUIRE_LEVEL_A: ${{ inputs.s21_require_level_a }}
+          S21_KERNEL_HOTPLUG: ${{ inputs.s21_kernel_hotplug }}
         run: |
           set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          if [[ "$S21_DIAGNOSTIC_UNLOCKED" == true ]]; then
+            test "$S21_EXPLICIT_SOURCE" = "$SOURCE_SHA"
+            test "$S21_NATIVE_LAYOUT/$S21_REQUIRE_LEVEL_A/$S21_KERNEL_HOTPLUG" = false/false/false
+          fi
           python3 tools/check_v010_shell_runtime_qualification.py
 
       - name: Restore Arch image for S21 display effects
@@ -1725,12 +1741,25 @@ jobs:
           printf 'S21_AUTHORITY_SHA256=%s\nS21_EXECUTOR_SHA256=%s\n' "$authority_sha" "$executor_sha" >> "$GITHUB_ENV"
 
       - name: Run real S21 two-output cases in fresh KVM guests
+        env:
+          S21_DIAGNOSTIC_UNLOCKED: ${{ inputs.s21_diagnostic_unlocked }}
         run: |
           set -euo pipefail
           umask 077
           export PREPARED_IMAGE="$LINURA_VM_DIR/arch-v010-shell-prepared.qcow2"
           PREPARED_IMAGE_SHA256="$(cat "$LINURA_WORK_DIR/s21-layout-substrate.sha256")"
           export PREPARED_IMAGE_SHA256
+          if [[ "$S21_DIAGNOSTIC_UNLOCKED" == true ]]; then
+            evidence="$LINURA_WORK_DIR/s21-unlocked-diagnostic"
+            install -d -m 0700 "$evidence"
+            case_id=unlocked-two-output-apply-keep
+            for attempt in 1 2 3; do
+              timeout --signal=TERM --kill-after=10s 1600s bash qualification/v010/session-security/qualify-s21-drm.sh "$case_id" --diagnostic-unlocked \
+                > "$evidence/$case_id-$attempt.json" 2> "$evidence/$case_id-$attempt.stderr"
+              test -s "$evidence/$case_id-$attempt.json"
+            done
+            exit 0
+          fi
           evidence="$LINURA_WORK_DIR/s21-layout-observations"
           install -d -m 0700 "$evidence"
           result=0
@@ -1751,6 +1780,7 @@ jobs:
       - name: Independently bind the retained S21 layout cases to their exact source and KMS observations
         env:
           S21_REQUIRE_LEVEL_A: ${{ inputs.s21_require_level_a }}
+          S21_DIAGNOSTIC_UNLOCKED: ${{ inputs.s21_diagnostic_unlocked }}
         run: |
           set -euo pipefail
           umask 077
@@ -1761,6 +1791,10 @@ jobs:
           acceptance=()
           if [[ "$S21_REQUIRE_LEVEL_A" == true ]]; then
             acceptance+=(--require-level-a)
+          fi
+          if [[ "$S21_DIAGNOSTIC_UNLOCKED" == true ]]; then
+            evidence="$LINURA_WORK_DIR/s21-unlocked-diagnostic"
+            acceptance+=(--diagnostic-unlocked)
           fi
           python3 -I -S qualification/v010/session-security/verify-s21-layout-observations.py \
             --observations "$evidence" --source-sha "$SOURCE_SHA" \
@@ -1775,7 +1809,7 @@ jobs:
         if: ${{ always() && steps.toolchain_data.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linura-s21-two-output-cases-${{ inputs.source_sha || github.sha }}-attempt-${{ github.run_attempt }}-unqualified
-          path: ${{ env.LINURA_WORK_DIR }}/s21-layout-observations
+          name: linura-s21-${{ inputs.s21_diagnostic_unlocked && 'unlocked-diagnostic' || 'two-output-cases' }}-${{ inputs.source_sha || github.sha }}-attempt-${{ github.run_attempt }}-unqualified
+          path: ${{ env.LINURA_WORK_DIR }}/${{ inputs.s21_diagnostic_unlocked && 's21-unlocked-diagnostic' || 's21-layout-observations' }}
           if-no-files-found: warn
           retention-days: 7

@@ -221,14 +221,23 @@ void ProtectedInteraction::inputReplaced()
 {
     cancel();
 }
-bool ProtectedInteraction::refresh(const Snapshot &sample, ClockSample clock)
+bool ProtectedInteraction::refresh(const Snapshot &sample, ClockSample clock,
+                                   RefreshFailure *failure)
 {
-    if (phase_ == Phase::Cancelled || sample != inventory_ || clock.unixMs < armed_.unixMs ||
-        clock.bootMs < armed_.bootMs || clock.unixMs >= scope_.deadlineUnixMs ||
-        clock.bootMs >= deadlineBootMs_) {
+    const auto refuse = [this, failure](RefreshFailure reason) {
+        if (failure)
+            *failure = reason;
         cancel();
         return false;
-    }
+    };
+    if (phase_ == Phase::Cancelled)
+        return refuse(RefreshFailure::Cancelled);
+    if (sample != inventory_)
+        return refuse(RefreshFailure::InventoryChanged);
+    if (clock.unixMs < armed_.unixMs || clock.bootMs < armed_.bootMs)
+        return refuse(RefreshFailure::ClockRegressed);
+    if (clock.unixMs >= scope_.deadlineUnixMs || clock.bootMs >= deadlineBootMs_)
+        return refuse(RefreshFailure::DeadlineReached);
     // Track every probe, so a rollback within the original window is rejected.
     armed_ = clock;
     return true;

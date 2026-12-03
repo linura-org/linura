@@ -6,7 +6,12 @@ umask 077
 : "${SOURCE_SHA:?}" "${PREPARED_IMAGE:?}" "${PREPARED_IMAGE_SHA256:?}"
 : "${LINURA_VM_DIR:?}" "${LINURA_WORK_DIR:?}" "${QUALIFICATION_NIC_MAC:?}"
 case_id="${1:-kernel-connector}"
-[[ $# -le 1 ]]
+diagnostic_unlocked=false
+if [[ $# == 2 && "$case_id" == unlocked-two-output-apply-keep && "$2" == --diagnostic-unlocked ]]; then
+    diagnostic_unlocked=true
+else
+    [[ $# -le 1 ]]
+fi
 case "$case_id" in
     kernel-connector) bundle_sha="" ;;
     unlocked-two-output-apply-keep | locked-two-output-apply-keep | explicit-revert | confirmation-expiry | layout-disable | layout-mirror | layout-scale | layout-transform | root-only-kept-adoption | archive-storage-full-refusal | pending-secondary-hotplug | compositor-loss-original-restoration | control-loss-during-original-restoration | control-loss-after-ordinary-current-commit | control-loss-before-released-metadata | compositor-replacement-kept-adoption | stale-display-boot-fence | corrupt-display-journal-cold-start | torn-display-journal-cold-start | native-owner-loss-during-apply | locked-display-power-and-focus-conflict)
@@ -250,7 +255,7 @@ if [[ -n "$bundle_sha" ]]; then
         --bootstrap "$working/bootstrap.json" --source-sha "$SOURCE_SHA" --boot-id "$boot_id")"
 fi
 printf '%s  %s\n' "$PREPARED_IMAGE_SHA256" "$PREPARED_IMAGE" | sha256sum --check --strict >&2
-python3 -I -S - "$PREPARED_IMAGE_SHA256" "$bundle_sha" "$report" <<'PY'
+python3 -I -S - "$PREPARED_IMAGE_SHA256" "$bundle_sha" "$report" "$diagnostic_unlocked" <<'PY'
 import json
 import sys
 
@@ -258,6 +263,8 @@ case = json.loads(sys.argv[3])
 case['prepared_substrate_sha256'] = sys.argv[1]
 if sys.argv[2]:
     case['runtime_bundle_sha256'] = sys.argv[2]
+    if sys.argv[4] == 'true':
+        case['claim'] = 's21-unlocked-apply-keep-diagnostic-only'
 else:
     case['claim'] = 'kernel-connector-connection-only'
 print(json.dumps(case, sort_keys=True))

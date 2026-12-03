@@ -324,7 +324,12 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
         or item["source_sha"] != args.source_sha
         or item["prepared_substrate_sha256"] != args.substrate_sha256
         or item["runtime_bundle_sha256"] != args.bundle_sha256
-        or item["claim"] != "s21-two-output-layout-case-with-independent-kms"
+        or item["claim"]
+        != (
+            "s21-unlocked-apply-keep-diagnostic-only"
+            if args.diagnostic_unlocked
+            else "s21-two-output-layout-case-with-independent-kms"
+        )
         or not isinstance(item["boot_id"], str)
         or re.fullmatch(layout.BOOT, item["boot_id"]) is None
     ):
@@ -758,7 +763,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--observations", type=Path, required=True)
     parser.add_argument("--source-sha", required=True)
-    parser.add_argument("--require-level-a", action="store_true")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--require-level-a", action="store_true")
+    scope.add_argument("--diagnostic-unlocked", action="store_true")
     bindings = (
         "substrate",
         "bundle",
@@ -787,19 +794,26 @@ def main() -> None:
             raise ValueError("S21 verification requires canonical digest bindings")
         evidence = {}
         boots = set()
+        diagnostic_case = "unlocked-two-output-apply-keep"
+        entries = (
+            tuple(f"{diagnostic_case}-{attempt}" for attempt in range(1, 4))
+            if args.diagnostic_unlocked
+            else layout.CASES
+        )
         directory_fd = os.open(
             args.observations,
             os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW,
         )
         try:
             directory_identity = file_identity(os.fstat(directory_fd))
-            inventory = case_inventory(directory_fd, layout.CASES)
-            for case in layout.CASES:
+            inventory = case_inventory(directory_fd, entries)
+            for entry in entries:
+                case = diagnostic_case if args.diagnostic_unlocked else entry
                 observation, digest = read_observation(
-                    Path(case + ".json"),
+                    Path(entry + ".json"),
                     native.unique_object,
                     directory_fd=directory_fd,
-                    expected_identity=inventory[case],
+                    expected_identity=inventory[entry],
                 )
                 boot = validate_case(layout, drm, native, args, case, observation)
                 new_boots = {boot}
@@ -808,9 +822,9 @@ def main() -> None:
                 if not boots.isdisjoint(new_boots):
                     raise ValueError("S21 cases must run in independent guest boots")
                 boots.update(new_boots)
-                evidence[case] = {"sha256": digest, "boot_ids": sorted(new_boots)}
+                evidence[entry] = {"sha256": digest, "boot_ids": sorted(new_boots)}
             if (
-                case_inventory(directory_fd, layout.CASES) != inventory
+                case_inventory(directory_fd, entries) != inventory
                 or file_identity(os.fstat(directory_fd)) != directory_identity
                 or file_identity(os.stat(args.observations, follow_symlinks=False))
                 != directory_identity
@@ -820,6 +834,21 @@ def main() -> None:
                 )
         finally:
             os.close(directory_fd)
+        if args.diagnostic_unlocked:
+            print(
+                json.dumps(
+                    {
+                        "claim": "s21-unlocked-apply-keep-diagnostic-only",
+                        "source_sha": args.source_sha,
+                        "bindings": {
+                            name: getattr(args, f"{name}_sha256") for name in bindings
+                        },
+                        "diagnostic_repetitions": evidence,
+                    },
+                    sort_keys=True,
+                )
+            )
+            return
         complete, missing = level_a_coverage(layout, set(evidence))
         if args.require_level_a and missing:
             raise ValueError(
