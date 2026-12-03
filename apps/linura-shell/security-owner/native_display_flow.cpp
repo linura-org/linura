@@ -303,6 +303,7 @@ void NativeDisplayFlow::pulse()
             cancel();
         } else {
             reviewArmed_ = true;
+            std::fputs("linura-s21-display: owner-review-armed\n", stderr);
             Q_EMIT reviewInputAvailabilityChanged();
         }
     } else if (authenticateSelected_ && !authenticationArmed_) {

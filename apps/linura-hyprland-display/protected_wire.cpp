@@ -205,7 +205,8 @@ class ProtectedWireEndpoint::Impl final
             if (!state->scene) {
                 std::fputs("linura-s21-display: compositor-wire-begin\n", stderr);
                 linura_protected_display_interaction_v1_send_denied(created);
-            }
+            } else
+                std::fputs("linura-s21-display: compositor-scene-admitted\n", stderr);
         } catch (...) {
             wl_client_post_no_memory(client);
         }
@@ -290,7 +291,8 @@ class ProtectedWireEndpoint::Impl final
                 if (state)
                     state->close();
                 linura_protected_display_interaction_v1_send_denied(resource);
-            }
+            } else
+                std::fputs("linura-s21-display: compositor-surface-attached\n", stderr);
         } catch (...) {
             if (interaction.state)
                 interaction.state->close();
@@ -307,7 +309,8 @@ class ProtectedWireEndpoint::Impl final
                 std::fputs("linura-s21-display: compositor-wire-ack\n", stderr);
                 if (surface.state)
                     surface.state->close();
-            }
+            } else
+                std::fputs("linura-s21-display: compositor-surface-acked\n", stderr);
         } catch (...) {
             if (surface.state)
                 surface.state->close();

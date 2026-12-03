@@ -1784,10 +1784,14 @@ class PinnedScene final : public ProtectedScene
                     return;
                 if (!live->interactiveContent())
                     return;
+                const auto before = live->interaction.phase();
                 live->interaction.presented(key, event.commitID, true);
                 const auto focus = live->preferredKeyboardSurface();
                 if (focus && g_pSeatManager)
                     g_pSeatManager->setKeyboardFocus(focus);
+                if (before == ProtectedInteraction::Phase::Arming &&
+                    live->interaction.phase() == ProtectedInteraction::Phase::Ready)
+                    std::fputs("linura-s21-display: compositor-review-ready\n", stderr);
             });
         if (monitor->m_enabled) {
             resource->enter(monitor->m_self.lock());
@@ -2209,6 +2213,11 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor)
         surface->frame.invalidate();
         surface->renderedBuffer.reset();
         data->damage();
+        // The current requested frame was used for the opaque cursor clear.
+        // Hyprland coalesces already-dirty damage, so request the next native
+        // frame explicitly for the still-pending protected content.
+        monitor->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_NEEDS_FRAME);
+        std::fputs("linura-s21-display: compositor-cursor-applied\n", stderr);
         return true;
     }
     using OutputState = Aquamarine::COutputState;
