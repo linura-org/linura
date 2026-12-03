@@ -162,7 +162,7 @@ GDBusConnection *connectSocket(const QString &path, quint32 uid, GCancellable *c
 bool NativeAssistiveProjection::valid() const
 {
     return text(heading, 128) && text(description, 512) && text(prompt, 128) &&
-           (!accepting || visible) && (!focused || accepting);
+           (!accepting || (visible && !reviewBlocked)) && (!focused || accepting);
 }
 
 const char *nativeAssistiveIntrospection() noexcept
@@ -434,6 +434,12 @@ class NativeAssistiveBridge::Impl final
                           g_variant_new_string(""));
                     event(Frame, value.visible ? "Activate" : "Deactivate", "", 0,
                           g_variant_new_string(""), "org.a11y.atspi.Event.Window");
+                }
+                if (value.reviewBlocked != previous.reviewBlocked) {
+                    event(Frame, "StateChanged", "enabled", value.reviewBlocked ? 0 : 1,
+                          g_variant_new_string(""));
+                    event(Frame, "StateChanged", "sensitive", value.reviewBlocked ? 0 : 1,
+                          g_variant_new_string(""));
                 }
                 if (value.focused != previous.focused || value.accepting != previous.accepting)
                     event(Input, "StateChanged", "focused",

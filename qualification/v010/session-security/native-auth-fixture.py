@@ -37,6 +37,7 @@ DISPLAY_FAILURES = (
     "compositor-frame-present",
     "compositor-status-refresh",
     "compositor-cursor-fence",
+    "compositor-cursor-commit",
     "compositor-begin-protection",
     "compositor-begin-input",
     "compositor-begin-held-input",

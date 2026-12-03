@@ -76,6 +76,7 @@ std::uint64_t nextEpoch = 1;
 ProtectedScopeHistory scopes;
 wl_event_source *drainTimer = nullptr;
 std::map<std::pair<IPointer *, std::uint32_t>, WP<IPointer>> heldButtons;
+constexpr std::uint32_t CursorShape = Aquamarine::COutputState::AQ_OUTPUT_STATE_CURSOR_SHAPE;
 
 bool protectionAllowsScene(const ProtectedInteraction::Scope &scope, bool originalRestoration)
 {
@@ -2061,6 +2062,10 @@ bool renderProtectedDisplay(Monitor::CMonitor *monitor, const Time::steady_tp &n
     }
     if (!data->refresh() || !surface || (data->terminalActive && !data->interactiveContent()))
         return true;
+    // Aquamarine stages cursor removal for a synchronous commit. Paint only
+    // black until that transaction has consumed the pending cursor property.
+    if (!monitor->m_output || (monitor->m_output->state->state().committed & CursorShape))
+        return true;
     const auto resource = surface->resource.lock();
     if (!surface->acknowledged || !surface->contentCommitted || !resource || !resource->m_mapped ||
         !resource->m_current.texture)
@@ -2179,6 +2184,30 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor)
     const auto buffer = monitor->m_output->state->state().buffer;
     if (!buffer)
         return false;
+    const auto committed = monitor->m_output->state->state().committed;
+    if (committed & CursorShape) {
+        constexpr std::uint32_t cursorClear =
+            CursorShape | Aquamarine::COutputState::AQ_OUTPUT_STATE_CURSOR_POS |
+            Aquamarine::COutputState::AQ_OUTPUT_STATE_BUFFER |
+            Aquamarine::COutputState::AQ_OUTPUT_STATE_DAMAGE |
+            Aquamarine::COutputState::AQ_OUTPUT_STATE_EXPLICIT_IN_FENCE;
+        // The pinned backend refuses cursor-shape changes in commitAsync. A
+        // separate opaque transaction can consume only the staged hide and
+        // renderer-owned pixels. It provides no Ready frame or write proof.
+        if (data->mutation || (committed & ~cursorClear) != 0 ||
+            surface->renderedBuffer != buffer || !surface->frame.preparedOpaque(buffer.get()) ||
+            !data->interaction.safetyFrame(surface->output) || !data->refresh() ||
+            !ownedCommitAllowed() || !monitor->m_output->commit() ||
+            (monitor->m_output->state->state().committed & CursorShape)) {
+            data->reportFailure("compositor-cursor-commit");
+            data->cancelInput();
+            return false;
+        }
+        surface->frame.invalidate();
+        surface->renderedBuffer.reset();
+        data->damage();
+        return true;
+    }
     if (data->nativeHandoffActive && !data->currentMode && surface->frame.queuedCommit() != 0)
         return false; // Freeze the immutable first buffer until durable completion.
     if (surface->renderedBuffer != buffer || !surface->frame.prepared(buffer.get())) {

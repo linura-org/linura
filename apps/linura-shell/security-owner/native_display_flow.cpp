@@ -135,6 +135,10 @@ bool NativeDisplayFlow::fenced() const noexcept
 {
     return !failed_;
 }
+bool NativeDisplayFlow::reviewAcceptsInput() const noexcept
+{
+    return reviewArmed_ && !failed_ && !consumed_ && !awaitingRevision_;
+}
 void NativeDisplayFlow::revalidateOrigin()
 {
     if (!failed_ && (!window() || !revalidate_()))
@@ -288,7 +292,6 @@ void NativeDisplayFlow::pulse()
         return;
     }
     if (!authenticateSelected_ && !reviewArmed_ && !decisionReviewed_) {
-        reviewArmed_ = true;
         const auto page = page_;
         const auto epoch = epoch_;
         QPointer<NativeDisplayFlow> live(this);
@@ -299,7 +302,8 @@ void NativeDisplayFlow::pulse()
             displayReadinessFailed("owner-review-arm");
             cancel();
         } else {
-            Q_EMIT reviewInputArmed();
+            reviewArmed_ = true;
+            Q_EMIT reviewInputAvailabilityChanged();
         }
     } else if (authenticateSelected_ && !authenticationArmed_) {
         if (!revalidate_() || !window()) {
@@ -328,6 +332,7 @@ void NativeDisplayFlow::reviewed(std::size_t page, quint64 epoch, bool accepted)
     if (failed_ || consumed_ || !reviewArmed_ || page != page_ || epoch != epoch_)
         return;
     reviewArmed_ = false;
+    Q_EMIT reviewInputAvailabilityChanged();
     if (!accepted || !revalidate_() || !window()) {
         cancel();
         return;

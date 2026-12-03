@@ -244,8 +244,8 @@ int main(int argc, char **argv)
             const auto page = pagePattern.match(heading);
             const auto state = Probe::states(probe.call(bus, owner, Frame, Accessible, "GetState"));
             require(state.size() == 2);
-            constexpr quint32 visible = (1U << 25) | (1U << 30);
-            if (!page.hasMatch() || (state[0] & visible) != visible)
+            constexpr quint32 ready = (1U << 8) | (1U << 24) | (1U << 25) | (1U << 30);
+            if (!page.hasMatch() || (state[0] & ready) != ready)
                 return 20;
             require(fields.empty() && !heading.startsWith(QStringLiteral("Authenticate: ")));
             const auto index = page.captured(1).toInt();

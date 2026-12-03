@@ -37,6 +37,7 @@ class NativeDisplayFlow final : public QObject
     ~NativeDisplayFlow() override;
     [[nodiscard]] bool matches(const NativeApprovalScope &) const;
     [[nodiscard]] bool fenced() const noexcept;
+    [[nodiscard]] bool reviewAcceptsInput() const noexcept;
     [[nodiscard]] bool readyForPolkit(const NativeApprovalScope &);
     [[nodiscard]] bool consume(const NativeApprovalScope &);
     // The trusted runtime calls only after independently admitting the prepared
@@ -78,7 +79,7 @@ class NativeDisplayFlow final : public QObject
 
   Q_SIGNALS:
     void closed();
-    void reviewInputArmed();
+    void reviewInputAvailabilityChanged();
 
   private:
     NativeDisplayFlow(NativeApprovalScope, NativeDisplayIntent, NativeDisplaySnapshot,
