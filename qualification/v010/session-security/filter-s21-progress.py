@@ -36,6 +36,13 @@ FIXED = frozenset(
         b"S21 protected decision confirm-display-layout",
         b"S21 protected decision revert-display-layout",
         b"S21 display failure stages unavailable",
+        b"S21 layout qualification refused: S21 display receipt identity or schema refused",
+    )
+    + tuple(
+        f"S21 layout qualification refused: S21 display receipt phase refused ({state})".encode(
+            "ascii"
+        )
+        for state in LAYOUT["DISPLAY_RECEIPT_STATES"] | {"unknown"}
     )
     + tuple(b"S21 native stage " + label for label in NATIVE)
     + tuple(

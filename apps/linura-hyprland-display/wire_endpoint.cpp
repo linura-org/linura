@@ -5,6 +5,7 @@
 #include "linura-display-management-v1-server-protocol.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <cstddef>
 #include <map>
@@ -516,6 +517,7 @@ class WireEndpoint::Impl final
                 attempt.deny();
                 return;
             }
+            std::fputs("linura-s21-display: compositor-apply-received\n", stderr);
             Layout baseline, desired;
             for (const auto &head : attempt.captured->sample.heads)
                 baseline.push_back(head.current);
@@ -535,14 +537,18 @@ class WireEndpoint::Impl final
                 protection, client, attempt.bound, baseline, desired, attempt.captured->sample,
                 attempt.captured->at);
             if (!fence) {
+                std::fputs("linura-s21-display: compositor-apply-fence\n", stderr);
                 attempt.deny();
                 return;
             }
             attempt.owner.origins.emplace(attempt.bound.transaction,
                                           Origin{attempt.client, *invocation});
-            (void)attempt.owner.service.begin(attempt.bound, baseline, desired,
-                                              attempt.captured->sample, attempt.captured->at,
-                                              std::move(fence));
+            const auto outcome =
+                attempt.owner.service.begin(attempt.bound, baseline, desired,
+                                            attempt.captured->sample, attempt.captured->at,
+                                            std::move(fence));
+            if (outcome == CompositorDisplayService::Begin::Rejected)
+                std::fputs("linura-s21-display: compositor-apply-rejected\n", stderr);
             if (!attempt.owner.service.status(attempt.bound))
                 attempt.owner.origins.erase(attempt.bound.transaction);
             attempt.status();

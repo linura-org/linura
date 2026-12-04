@@ -83,6 +83,8 @@ class LayoutCaseTests(unittest.TestCase):
             b"S21 native stage compositor-review-ready",
             b"S21 qualification continuation retire-final",
             b"S21 display failure stages owner-wire-denied,compositor-wire-status",
+            b"S21 display failure stages control-display-consumed,root-checkpoint-witness,executor-owner-refused",
+            b"S21 layout qualification refused: S21 display receipt phase refused (indeterminate)",
         ]
         reading = io.BytesIO(
             b"\n".join(
@@ -93,6 +95,7 @@ class LayoutCaseTests(unittest.TestCase):
                     b"S21 protected review page 6/5",
                     b"S21 native stage compositor-review-ready\r::error::private-data",
                     b"S21 display failure stages owner-wire-denied,response-private-data",
+                    b"S21 layout qualification refused: S21 display receipt phase refused (private-data)",
                     b"owner password fixture output",
                 ]
             )
@@ -107,6 +110,45 @@ class LayoutCaseTests(unittest.TestCase):
         )
         self.assertEqual(result.flushes, len(safe))
         self.assertEqual(reading.read(), b"")
+
+    def test_receipt_failure_classifies_only_closed_states_and_bound_identity(
+        self,
+    ) -> None:
+        validate = progress.LAYOUT["validate_receipt"]
+        operation = "s21"
+        resource = "display:topology:fixture"
+        receipt = {
+            "request_id": "request:v010:display-layout:s21",
+            "transaction_id": "transaction:v1:" + "0" * 64,
+            "resource": resource,
+            "display_layout_state": "awaiting-confirmation",
+            "confirmation_expires_at_unix_ms": "123",
+            "current_native_layout": "not-queried",
+        }
+        self.assertEqual(
+            validate(receipt, operation, resource, "awaiting-confirmation"), receipt
+        )
+        with self.assertRaisesRegex(RuntimeError, r"phase refused \(indeterminate\)$"):
+            validate(
+                dict(receipt, display_layout_state="indeterminate"),
+                operation,
+                resource,
+                "awaiting-confirmation",
+            )
+        with self.assertRaisesRegex(RuntimeError, r"phase refused \(unknown\)$"):
+            validate(
+                dict(receipt, display_layout_state="private"),
+                operation,
+                resource,
+                "awaiting-confirmation",
+            )
+        with self.assertRaisesRegex(RuntimeError, r"identity or schema refused$"):
+            validate(
+                dict(receipt, resource="private"),
+                operation,
+                resource,
+                "awaiting-confirmation",
+            )
 
     def test_live_progress_drains_retained_stream_after_output_cap(self) -> None:
         line = b"S21 native stage compositor-content-bound\n"

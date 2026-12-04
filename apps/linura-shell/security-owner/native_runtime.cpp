@@ -1345,17 +1345,22 @@ std::optional<quint32> NativeRuntime::dispatchPreparedDisplay(
     // again on the same owned connection; drift invalidates the handoff.
     const auto sample = displaySample(received, NativePeerPurpose::PreparedSessionDispatch);
     if (!sample || sampleDigest != sample->correlationDigest() || !impl_->currentSession() ||
-        !impl_->peers->stillCurrent(NativePeerPurpose::PreparedSessionDispatch, *peer))
+        !impl_->peers->stillCurrent(NativePeerPurpose::PreparedSessionDispatch, *peer)) {
+        std::fputs("linura-s21-display: owner-apply-sample-refused\n", stderr);
         return std::nullopt;
+    }
     const auto finalClock = NativeDisplayClock::sample();
     if (!finalClock ||
         !correlation.dispatchWindow(sampledBootMs, finalClock->bootMs, finalClock->unixMs))
         return std::nullopt;
-    if (!impl_->display || !impl_->display->redeem(intent, correlation))
+    if (!impl_->display || !impl_->display->redeem(intent, correlation)) {
+        std::fputs("linura-s21-display: owner-apply-proof-refused\n", stderr);
         return std::nullopt; // No exact live consumed human receipt, no native effect.
+    }
     // No Qt/D-Bus event processing or caller callbacks intervene. The backend
     // samples once more and reserves exactly one private native apply. A lost
     // response is ambiguity, never permission to invoke this call again.
+    std::fputs("linura-s21-display: owner-apply-native\n", stderr);
     return impl_->backend->dispatchPreparedDisplay(intent, correlation, sampledBootMs,
                                                    nativeBaselineGuard);
 }

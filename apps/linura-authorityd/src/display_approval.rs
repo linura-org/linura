@@ -304,6 +304,7 @@ fn complete<P: Port>(
     }
     remaining()?; // A late consume reply cannot authorize dispatch.
     pending.consumed = true;
+    let _ = writeln!(io::stderr(), "linura-s21-display: control-display-consumed");
     Ok(())
 }
 
