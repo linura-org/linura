@@ -671,12 +671,12 @@ def approve_two_output_review(
     raise RuntimeError("S21 protected response exceeded the interaction deadline")
 
 
-def approve_diagnostic_keep(
+def approve_layout_decision(
     guest, native, lock_resource: str, protected_input, deadline: float
 ) -> None:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise RuntimeError("S21 Keep expired before protected input was ready")
+        raise RuntimeError("S21 decision expired before protected input was ready")
     report = native.validate_assistive_report(
         guest.run(native.ASSISTIVE_COMMAND + "display-review", budget=remaining),
         lock_resource,
@@ -687,7 +687,7 @@ def approve_diagnostic_keep(
         or time.monotonic() >= deadline
     ):
         raise RuntimeError(
-            "S21 Keep did not present its protected choice within the original window"
+            "S21 decision did not present its protected choice within the original window"
         )
     protected_input.key("ret")
 
@@ -2409,16 +2409,12 @@ def run(args: argparse.Namespace) -> dict:
                 print(f"S21 protected decision {decision}", file=sys.stderr, flush=True)
                 observed = guest.run(
                     CLIENT + decision + " " + pending["request_id"],
-                    lambda: (
-                        approve_diagnostic_keep(
-                            guest,
-                            native,
-                            lock_resource,
-                            protected_input,
-                            apply_sample_started + remaining_ns / 1_000_000_000,
-                        )
-                        if args.diagnostic_unlocked
-                        else protected_input.key("ret")
+                    lambda: approve_layout_decision(
+                        guest,
+                        native,
+                        lock_resource,
+                        protected_input,
+                        apply_sample_started + remaining_ns / 1_000_000_000,
                     ),
                 )
                 terminal = observe()

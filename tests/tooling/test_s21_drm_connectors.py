@@ -159,7 +159,7 @@ class LayoutCaseTests(unittest.TestCase):
         self.assertEqual(result.getvalue(), line.decode() * 512)
         self.assertEqual(reading.read(), b"")
 
-    def test_diagnostic_keep_waits_for_current_one_page_choice_inside_original_window(
+    def test_layout_decision_waits_for_current_one_page_choice_inside_original_window(
         self,
     ):
         script = importlib.util.spec_from_file_location(
@@ -187,13 +187,13 @@ class LayoutCaseTests(unittest.TestCase):
                     layout.time, "monotonic", side_effect=[1.0, observed_at]
                 ):
                     if accepted:
-                        layout.approve_diagnostic_keep(
+                        layout.approve_layout_decision(
                             guest, native, "bound-owner", keyboard, 5.0
                         )
                         keyboard.key.assert_called_once_with("ret")
                     else:
                         with self.assertRaises(RuntimeError):
-                            layout.approve_diagnostic_keep(
+                            layout.approve_layout_decision(
                                 guest, native, "bound-owner", keyboard, 5.0
                             )
                         keyboard.key.assert_not_called()

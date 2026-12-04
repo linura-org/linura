@@ -44,8 +44,26 @@ class NativeOutputCommitHistory final
         return faulted_;
     }
 
+    // Aquamarine also emits an output-local commit notification for blocking
+    // disables. That stream has no queued ID and must never be compared to one.
+    // Counting notices detects intervening writes. A successful blocking call
+    // and separately sampled KMS detachment are still required for disable proof.
+    void observeCommitNotice() noexcept
+    {
+        if (notices_ < std::numeric_limits<std::uint64_t>::max())
+            ++notices_;
+    }
+
+    [[nodiscard]] std::optional<std::uint64_t> commitNotices() const noexcept
+    {
+        if (faulted_ || notices_ == std::numeric_limits<std::uint64_t>::max())
+            return std::nullopt;
+        return notices_;
+    }
+
   private:
     std::uint64_t highWater_ = 0;
+    std::uint64_t notices_ = 0;
     bool seen_ = false, faulted_ = false;
 };
 

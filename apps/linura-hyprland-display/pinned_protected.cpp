@@ -1,5 +1,6 @@
 #include "pinned_protected.h"
 #include "pinned_integration.h"
+#include "pinned_modeset_buffer.h"
 #include "pinned_startup_output.h"
 #include "protected_wire.h"
 #include "original_finalization_intent.h"
@@ -20,6 +21,7 @@
 #include "protected_scope_history.h"
 #include "protected_opaque_buffer.h"
 #include "native_owner_admission.h"
+#include "native_kernel_scanout.h"
 
 #include "src/Compositor.hpp"
 #include "src/config/ConfigValue.hpp"
@@ -1757,14 +1759,6 @@ class PinnedScene final : public ProtectedScene
                 if (!live || live->closed)
                     return;
                 auto &surface = live->surfaces.at(key);
-                if (event.id != 0 && event.id == surface.disableCommit) {
-                    surface.disableSubmitted =
-                        event.status == Aquamarine::IOutput::AQ_OUTPUT_COMMIT_SUBMITTED &&
-                        event.error == 0;
-                    if (!surface.disableSubmitted)
-                        live->mutationFault = true;
-                    return;
-                }
                 if (!surface.frame.submitted(
                         event.id, event.status == Aquamarine::IOutput::AQ_OUTPUT_COMMIT_SUBMITTED &&
                                       event.error == 0)) {
@@ -2211,18 +2205,61 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor, bool init
     }
     if (!monitor->m_output->state->state().enabled) {
         const bool physicalDisable =
-            data->nativeHandoffActive && !data->writing && surface->disableCommit == 0;
-        if ((!physicalDisable &&
-             (!data->mutation || !data->writing || !ownedModesetInProgress())) ||
-            !ownedCommitAllowed())
-            return false;
-        const auto submission = monitor->m_output->commitAsync({});
-        if (submission.id == 0 || submission.error != 0) {
+            data->nativeHandoffActive && data->nativeReleaseSpent && !data->writing &&
+            surface->disableCommit == 0 && !data->ownerLost && !data->mutationFault;
+        const auto output = monitor->m_output;
+        const auto &targets = data->lastWrite == MutationProtection::Write::Apply
+                                  ? data->desired
+                                  : data->baseline;
+        const auto target = std::ranges::find(targets, surface->output, &Target::output);
+        const auto held = std::ranges::find(data->stableInventory.heads, surface->output, &Head::key);
+        const bool authorized = physicalDisable
+                                    ? held != data->stableInventory.heads.end() &&
+                                          !held->current.enabled
+                                    : data->mutation && data->writing && ownedModesetInProgress() &&
+                                          target != targets.end() && !target->enabled;
+        const auto current = [&] {
+            if (!data->refresh() || !ownedCommitAllowed())
+                return false;
+            if (physicalDisable)
+                return !data->ownerLost && !data->mutationFault && !heldInput().any;
+            return data->lastWrite != MutationProtection::Write::Apply ||
+                   (!data->mutationFault && !data->ownerLost &&
+                    data->mutationClock.unixMs < data->bound.deadlineUnixMs &&
+                    data->mutationClock.bootMs < data->mutationDeadlineBootMs);
+        };
+        const auto refuse = [&] {
+            data->reportFailure("compositor-disable-refused");
             data->mutationFault = true;
             return false;
-        }
-        surface->disableCommit = submission.id;
-        surface->disableSubmitted = false;
+        };
+        if (!authorized || !stagedProtectedDisable(*output, physicalDisable))
+            return refuse();
+        auto *native = dynamic_cast<Aquamarine::CDRMOutput *>(output.get());
+        const auto implementation = native ? native->getBackend() : nullptr;
+        auto *drm = dynamic_cast<Aquamarine::CDRMBackend *>(implementation.get());
+        const auto start = compositorClock();
+        const auto before = nativeOutputCommitNotices(surface->output, monitor);
+        const auto budget = [&] {
+            const auto now = compositorClock();
+            return start && now && now->unixMs >= start->unixMs && now->bootMs >= start->bootMs &&
+                   now->unixMs - start->unixMs < NativeFirstFrameGate::MaxProofWindowMs &&
+                   now->bootMs - start->bootMs < NativeFirstFrameGate::MaxProofWindowMs;
+        };
+        if (!drm || native->getConnectorID() <= 0 || !before || !current() || !budget() ||
+            !output->commit())
+            return refuse();
+        const auto scanout = readNativeKernelScanout(
+            drm->drmFD(), static_cast<std::uint32_t>(native->getConnectorID()), budget);
+        const auto after = nativeOutputCommitNotices(surface->output, monitor);
+        // The blocking native call has no queued ID. Bind its single actual
+        // notification to a separately read, physically detached connector.
+        if (!scanout || scanout->active || scanout->crtc || scanout->plane || scanout->framebuffer ||
+            after != std::optional{*before + 1} || !current() || !budget())
+            return refuse();
+        surface->disableCommit = *after;
+        surface->disableSubmitted = true;
+        std::fputs("linura-s21-display: compositor-disable-committed\n", stderr);
         return true;
     }
     const auto buffer = monitor->m_output->state->state().buffer;
@@ -2258,7 +2295,7 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor, bool init
         return true;
     }
     using OutputState = Aquamarine::COutputState;
-    if (committed & OutputState::AQ_OUTPUT_STATE_MODE) {
+    if (committed & (OutputState::AQ_OUTPUT_STATE_MODE | OutputState::AQ_OUTPUT_STATE_ENABLED)) {
         // Queued framebuffer commits cannot change a mode in the pinned
         // backend. The already-prepared native write alone can issue a
         // synchronous modeset, with an opaque buffer and no frame receipt.
@@ -2851,7 +2888,7 @@ NativeProtectedBaseline readProtectedBaseline(const Correlation &bound, const Sn
         } else if (!held.disableSubmitted) {
             return std::nullopt;
         }
-        result.before.push_back({head.key, std::max(*highWater, held.disableCommit)});
+        result.before.push_back({head.key, head.current.enabled ? *highWater : held.disableCommit});
     }
     const auto last = backend->snapshot();
     if (!last || *last != expected)
@@ -2909,7 +2946,7 @@ NativeProtectedBaseline readOrdinaryProtectedBaseline(const Correlation &bound,
                 return {};
         } else if (!held.disableSubmitted)
             return {};
-        result.before.push_back({head.key, std::max(*high, held.disableCommit)});
+        result.before.push_back({head.key, head.current.enabled ? *high : held.disableCommit});
     }
     const auto after = backend->snapshot();
     if (!after || *after != expected || !data->refresh() || data->ownerLost ||

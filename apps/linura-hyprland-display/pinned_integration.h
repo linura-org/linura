@@ -109,6 +109,8 @@ void nativeRuleSource(Monitor::CMonitor *, const Config::CMonitorRule &, std::op
 [[nodiscard]] CompositorDisplayService *nativeTransactions();
 [[nodiscard]] std::optional<std::string> nativeOutputName(OutputKey);
 [[nodiscard]] Monitor::CMonitor *nativeOutputMonitor(OutputKey);
+[[nodiscard]] std::optional<std::uint64_t> nativeOutputCommitNotices(OutputKey,
+                                                                     Monitor::CMonitor *);
 [[nodiscard]] const std::string &compositorInstance();
 
 } // namespace Linura::HyprlandDisplay

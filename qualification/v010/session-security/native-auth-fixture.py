@@ -97,6 +97,8 @@ DISPLAY_STAGES = (
     "compositor-modeset-protection-refused",
     "compositor-modeset-commit-refused",
     "compositor-modeset-committed",
+    "compositor-disable-refused",
+    "compositor-disable-committed",
     "compositor-frame-submit",
     "compositor-frame-present",
     "compositor-status-refresh",

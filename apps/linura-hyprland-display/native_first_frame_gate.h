@@ -32,7 +32,9 @@ class NativeFirstFrameGate final
     struct Output final
     {
         OutputKey key;
-        // Actual output-owned monotonic commit high-water mark. The initial
+        // Actual output-owned monotonic high-water mark. Enabled outputs use
+        // queued commit results, disabled outputs use commit notifications.
+        // These namespaces are compared only within the held output state. The initial
         // ArmRequest is only an identity/baseline check. At spend, a fresh
         // high-water must be sampled from each SAME live native output and
         // all later accepted completions must exceed that spend-time value.
@@ -46,7 +48,8 @@ class NativeFirstFrameGate final
         // other buffer or an opaque safety frame never proves an ordinary one.
         const void *retainedBuffer = nullptr;
         // Disabled outputs cannot borrow a completed frame from an enabled
-        // output. This must come from that output's native commit-result path.
+        // output. This must come from its blocking native disable, real commit
+        // notification and independently verified KMS detachment.
         std::uint64_t disableCommit = 0;
         bool disableSubmitted = false;
         // Immutable retained Aquamarine DRM buffer's actual FB attachment.

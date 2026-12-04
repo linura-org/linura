@@ -5,6 +5,18 @@
 
 namespace Linura::HyprlandDisplay {
 
+// Hyprland's rule-disable path also stages VRR off. A handoff reassertion
+// has no such permission. Neither path may submit pixels or color changes.
+[[nodiscard]] inline bool stagedProtectedDisable(const Aquamarine::IOutput &output, bool handoff)
+{
+    using State = Aquamarine::COutputState;
+    const auto &pending = output.state->state();
+    constexpr std::uint32_t adaptiveSync = State::AQ_OUTPUT_STATE_ADAPTIVE_SYNC;
+    const std::uint32_t allowed = State::AQ_OUTPUT_STATE_ENABLED | (handoff ? 0U : adaptiveSync);
+    return !pending.enabled && (pending.committed & State::AQ_OUTPUT_STATE_ENABLED) &&
+           (pending.committed & ~allowed) == 0 && !pending.adaptiveSync;
+}
+
 // Hyprland retains the old state buffer when it reconfigures the swapchain.
 // A protected mode test and commit both need a buffer from the new chain.
 // Selection grants no presentation proof. The commit still has to clear the
