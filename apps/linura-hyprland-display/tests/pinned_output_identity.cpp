@@ -1,8 +1,10 @@
 // Exercise actual pinned Aquamarine metadata, including in-place updates of
 // one unchanged output object. No native output, service or effect is created.
 #include "native_output_identity.h"
+#include "pinned_modeset_buffer.h"
 #include "pinned_startup_output.h"
 
+#include <aquamarine/backend/Backend.hpp>
 #include <aquamarine/buffer/Buffer.hpp>
 #include <gtest/gtest.h>
 #include <limits>
@@ -45,6 +47,11 @@ class Output final : public Aquamarine::IOutput
 class Buffer final : public Aquamarine::IBuffer
 {
   public:
+    std::uint32_t format = DRM_FORMAT_INVALID;
+    Aquamarine::SDMABUFAttrs dmabuf() override
+    {
+        return {.success = true, .size = size, .format = format};
+    }
     Aquamarine::eBufferCapability caps() override
     {
         return Aquamarine::BUFFER_CAPABILITY_NONE;
@@ -63,6 +70,90 @@ class Buffer final : public Aquamarine::IBuffer
         return true;
     }
 };
+
+class ModesetAllocator final : public Aquamarine::IAllocator
+{
+  public:
+    explicit ModesetAllocator(Hyprutils::Memory::CSharedPointer<Aquamarine::CBackend> backend)
+        : backend_(std::move(backend))
+    {}
+    Hyprutils::Memory::CSharedPointer<Aquamarine::IBuffer>
+    acquire(const Aquamarine::SAllocatorBufferParams &params,
+            Hyprutils::Memory::CSharedPointer<Aquamarine::CSwapchain>) override
+    {
+        auto buffer = Hyprutils::Memory::makeShared<Buffer>();
+        buffer->size = params.size;
+        buffer->format = params.format;
+        return buffer;
+    }
+    Hyprutils::Memory::CSharedPointer<Aquamarine::CBackend> getBackend() override
+    {
+        return backend_;
+    }
+    int drmFD() override
+    {
+        return -1;
+    }
+    Aquamarine::eAllocatorType type() override
+    {
+        return Aquamarine::AQ_ALLOCATOR_TYPE_DRM_DUMB;
+    }
+
+  private:
+    Hyprutils::Memory::CSharedPointer<Aquamarine::CBackend> backend_;
+};
+
+TEST(LinuraProtectedModeset, ReplacesStaleSameFormatBufferAndSkipsUnavailableScanout)
+{
+    using Hyprutils::Memory::makeShared;
+    Aquamarine::SBackendImplementationOptions implementation;
+    implementation.backendType = Aquamarine::AQ_BACKEND_NULL;
+    const auto backend =
+        Aquamarine::CBackend::create({implementation}, Aquamarine::SBackendOptions{});
+    ASSERT_TRUE(backend);
+    Output output;
+    output.swapchain = Aquamarine::CSwapchain::create(makeShared<ModesetAllocator>(backend),
+                                                   backend->getImplementations().at(0));
+    auto options = Aquamarine::SSwapchainOptions{};
+    options.length = 3;
+    options.scanout = true;
+    options.format = DRM_FORMAT_XRGB8888;
+    options.size = {1920, 1080};
+    ASSERT_TRUE(output.swapchain->reconfigure(options));
+    const auto retired = output.swapchain->next(nullptr);
+    output.state->setBuffer(retired);
+    output.state->setEnabled(true);
+    output.state->setFormat(options.format);
+
+    options.size = {1280, 720};
+    const auto requested = makeShared<Aquamarine::SOutputMode>();
+    requested->pixelSize = options.size;
+    output.state->setMode(requested);
+    EXPECT_FALSE(stageOwnedModesetBuffer(output)); // Still the old chain.
+    ASSERT_TRUE(output.swapchain->reconfigure(options));
+    ASSERT_EQ(output.state->state().buffer, retired); // Pinned upstream behavior.
+    ASSERT_EQ(retired->dmabuf().format, options.format);
+    ASSERT_NE(retired->size, options.size);
+    ASSERT_FALSE(output.swapchain->contains(retired));
+
+    const auto pinned = output.swapchain->next(nullptr);
+    const auto leased = output.swapchain->next(nullptr);
+    const auto available = output.swapchain->next(nullptr);
+    pinned->backendPin();
+    leased->lock();
+    ASSERT_TRUE(stageOwnedModesetBuffer(output));
+    EXPECT_EQ(output.state->state().buffer, available);
+    EXPECT_EQ(output.swapchain->next(nullptr), pinned); // Render cursor unchanged.
+    output.swapchain->rollback();
+    EXPECT_TRUE(stageOwnedModesetBuffer(output)); // Commit can repeat test's staging.
+
+    available->backendPin();
+    EXPECT_FALSE(stageOwnedModesetBuffer(output));
+    EXPECT_EQ(output.state->state().buffer, available); // Failure cannot substitute a busy buffer.
+    pinned->backendUnpin();
+    leased->unlock();
+    available->backendUnpin();
+}
 
 void initialize(Output &output)
 {

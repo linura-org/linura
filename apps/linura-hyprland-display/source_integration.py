@@ -275,7 +275,36 @@ def patch_sources(inputs: dict[str, str], upstream_commit: str) -> dict[str, str
         "    if (!Linura::HyprlandDisplay::protectedDisplayActive())\n"
         "        Event::bus()->m_events.monitor.preCommit.emit(m_owner->m_self.lock());",
     )
-    outputs[monitor] = private_include + text
+    # A same-fourcc framebuffer from the previous mode is ineligible for a
+    # protected write, even if ordinary Hyprland would retain it.
+    text = replace_exact(
+        text,
+        "    ensureBufferPresent();\n",
+        "    const auto& pending = m_owner->m_output->state->state();\n"
+        "    if (Linura::HyprlandDisplay::ownedModesetInProgress() && pending.enabled &&\n"
+        "        (pending.committed & Aquamarine::COutputState::AQ_OUTPUT_STATE_MODE)) {\n"
+        "        if (!Linura::HyprlandDisplay::stageOwnedModesetBuffer(*m_owner->m_output)) {\n"
+        '            std::fputs("linura-s21-display: compositor-modeset-buffer-refused\\n", stderr);\n'
+        "            Linura::HyprlandDisplay::commitObserved(m_owner, false);\n"
+        "            return false;\n"
+        "        }\n"
+        "    } else\n"
+        "        ensureBufferPresent();\n",
+        count=2,
+    )
+    text = replace_exact(
+        text,
+        "    return m_owner->m_output->test();",
+        "    const bool accepted = m_owner->m_output->test();\n"
+        "    if (!accepted && Linura::HyprlandDisplay::ownedModesetInProgress())\n"
+        '        std::fputs("linura-s21-display: compositor-modeset-test-refused\\n", stderr);\n'
+        "    return accepted;",
+    )
+    outputs[monitor] = (
+        private_include
+        + '#include "pinned_modeset_buffer.h"\n#include <cstdio>\n'
+        + text
+    )
 
     renderer = "src/render/Renderer.cpp"
     text = outputs[renderer]
