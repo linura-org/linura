@@ -227,7 +227,8 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
         ProtectedScene::Configure configure;
         std::uint32_t serial = 0;
         std::uint32_t initialDrmFormat = DRM_FORMAT_INVALID;
-        bool acknowledged = false, contentCommitted = false, selectedFrame = false;
+        ProtectedSurfaceContent content;
+        bool selectedFrame = false;
         bool selectedOrdinaryFrame = false;
         ProtectedFrame frame;
         std::uint64_t disableCommit = 0;
@@ -546,7 +547,8 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
     {
         for (auto &[key, surface] : surfaces) {
             (void)key;
-            surface.acknowledged = surface.contentCommitted = surface.selectedFrame = false;
+            surface.content.invalidate();
+            surface.selectedFrame = false;
             surface.selectedOrdinaryFrame = false;
             surface.frame.invalidate();
             surface.renderedBuffer.reset();
@@ -655,7 +657,7 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
             const auto monitor = surface.monitor.lock();
             (void)key;
             if (resource && monitor && monitor->m_enabled && monitor->m_dpmsStatus &&
-                !monitor->isMirror() && surface.acknowledged)
+                !monitor->isMirror() && surface.content.acknowledged())
                 return resource;
         }
         return nullptr;
@@ -1731,18 +1733,22 @@ class PinnedScene final : public ProtectedScene
             auto &surface = live->surfaces.at(key);
             const auto resource = surface.resource.lock();
             const auto monitor = surface.monitor.lock();
-            if (!resource || !monitor || !surface.acknowledged || !resource->m_current.buffer ||
-                !resource->m_current.texture || resource->m_current.size != monitor->m_size ||
-                !resource->m_subsurfaces.empty()) {
+            using Commit = ProtectedSurfaceContent::Commit;
+            const auto disposition = surface.content.commit(
+                live->interactiveContent(),
+                resource && monitor && resource->m_current.buffer && resource->m_current.texture &&
+                    resource->m_current.size == monitor->m_size && resource->m_subsurfaces.empty());
+            if (disposition == Commit::Retired)
+                return;
+            if (disposition == Commit::Invalid) {
                 live->reportFailure("compositor-content-commit");
                 live->cancelInput();
                 return;
             }
             if (!resource->m_mapped)
                 resource->map();
-            if (!surface.contentCommitted)
+            if (disposition == Commit::First)
                 std::fputs("linura-s21-display: compositor-content-bound\n", stderr);
-            surface.contentCommitted = true;
             live->damage();
         });
         surface.result = monitor->m_output->events.commitResult.listen(
@@ -1809,10 +1815,8 @@ class PinnedScene final : public ProtectedScene
         if (!data->refresh())
             return false;
         const auto at = data->surfaces.find(key);
-        if (at == data->surfaces.end() || serial != at->second.serial || at->second.acknowledged)
-            return false;
-        at->second.acknowledged = true;
-        return true;
+        return at != data->surfaces.end() && serial == at->second.serial &&
+               at->second.content.acknowledge();
     }
     bool refreshPresentation() override
     {
@@ -1828,7 +1832,8 @@ class PinnedScene final : public ProtectedScene
             if (!monitor->m_enabled)
                 continue;
             surface.serial = wl_display_next_serial(g_pCompositor->m_wlDisplay);
-            surface.acknowledged = surface.contentCommitted = surface.selectedFrame = false;
+            surface.content.invalidate();
+            surface.selectedFrame = false;
             surface.frame.invalidate();
             surface.renderedBuffer.reset();
             if (!data->interaction.configure(key, surface.serial))
@@ -2070,14 +2075,14 @@ bool renderProtectedDisplay(Monitor::CMonitor *monitor, const Time::steady_tp &n
         surface->selectedOrdinaryFrame = true;
         return false;
     }
-    if (!data->refresh() || !surface || (data->terminalActive && !data->interactiveContent()))
+    if (!data->refresh() || !surface || !data->interactiveContent())
         return true;
     // Aquamarine stages cursor removal for a synchronous commit. Paint only
     // black until that transaction has consumed the pending cursor property.
     if (!monitor->m_output || (monitor->m_output->state->state().committed & CursorShape))
         return true;
     const auto resource = surface->resource.lock();
-    if (!surface->acknowledged || !surface->contentCommitted || !resource || !resource->m_mapped ||
+    if (!surface->content.committed() || !resource || !resource->m_mapped ||
         !resource->m_current.texture)
         return true;
     CSurfacePassElement::SRenderData frame{monitor->m_self, now, monitor->m_position, {}};

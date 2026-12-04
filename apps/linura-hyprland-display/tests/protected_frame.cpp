@@ -7,8 +7,51 @@ using namespace Linura::HyprlandDisplay;
 using Kind = ProtectedFrame::Kind;
 using Presentation = ProtectedFrame::Presentation;
 
+void retiredReviewCommitCannotAffectOpaqueApply()
+{
+    using Commit = ProtectedSurfaceContent::Commit;
+    ProtectedSurfaceContent resized, unchanged;
+    int oldBuffer = 0, safetyBuffer = 0, decisionBuffer = 0;
+    ProtectedFrame scanout;
+    for (auto *output : {&resized, &unchanged}) {
+        assert(output->acknowledge());
+        assert(output->commit(true, true) == Commit::First);
+        assert(output->commit(true, true) == Commit::Updated);
+    }
+    assert(scanout.rendered(&oldBuffer, Kind::Content));
+    assert(scanout.queued(&oldBuffer, 10));
+
+    // Apply retires both heads before dispatching the native write. The
+    // previous review's in-flight updates can arrive after it completes. On
+    // the unchanged head the old pixels may even have the correct size.
+    resized.invalidate();
+    unchanged.invalidate();
+    scanout.invalidate();
+    assert(resized.commit(false, false) == Commit::Retired);
+    assert(unchanged.commit(false, true) == Commit::Retired);
+    assert(!resized.committed() && !unchanged.committed());
+    assert(scanout.presented(10, true) == Presentation::Ignored);
+    assert(scanout.rendered(&safetyBuffer, Kind::Safety));
+    assert(scanout.queued(&safetyBuffer, 11));
+    assert(scanout.submitted(11, true));
+    assert(scanout.presented(11, true) == Presentation::Safety);
+
+    // A replacement review can only bind a valid commit after its fresh ack.
+    assert(resized.commit(true, true) == Commit::Invalid);
+    assert(resized.acknowledge());
+    assert(!resized.acknowledge());
+    assert(resized.commit(true, false) == Commit::Invalid);
+    assert(!resized.committed());
+    assert(resized.commit(true, true) == Commit::First);
+    assert(scanout.rendered(&decisionBuffer, Kind::Content));
+    assert(scanout.queued(&decisionBuffer, 12));
+    assert(scanout.submitted(12, true));
+    assert(scanout.presented(12, true) == Presentation::Content);
+}
+
 int main()
 {
+    retiredReviewCommitCannotAffectOpaqueApply();
     int first = 0, replacement = 0;
     // Safety is a real hardware-presented opaque frame, never review evidence.
     ProtectedFrame frame;
