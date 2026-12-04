@@ -685,6 +685,7 @@ class CodexPreflightExecutionTests(unittest.TestCase):
         full=False,
         validator_fails=False,
         invalid_ruff_lock=False,
+        missing_cargo_inputs=False,
     ):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "repo with spaces"
@@ -693,6 +694,7 @@ class CodexPreflightExecutionTests(unittest.TestCase):
                 "scripts/preflight_codex_environment.sh",
                 "scripts/lib/codex_source_state.sh",
                 "tools/codex/versions.env",
+                "tools/codex/cargo_inputs.py",
                 "tools/check_toolchain_env.py",
                 "tools/python/ruff-requirements.lock",
                 "rust-toolchain.toml",
@@ -742,6 +744,15 @@ class CodexPreflightExecutionTests(unittest.TestCase):
                 f"""case "${{1:-}}" in
   -c) echo '{pins["PYTHON_MAJOR_MINOR"]}' ;;
   --version) echo 'Python {pins["PYTHON_MAJOR_MINOR"]}.0' ;;
+  -I)
+    if [[ "${{3:-}}" == tools/codex/cargo_inputs.py ]]; then
+      test "$4" = verify
+      test "$5" = --cargo
+      test "$6" = "$CARGO_HOME/bin/cargo"
+      exit "${{MISSING_CARGO_INPUTS:-0}}"
+    fi
+    echo '{pins["RUST_VERSION"]}'
+    ;;
   *) echo '{pins["RUST_VERSION"]}' ;;
 esac
 """,
@@ -805,6 +816,7 @@ if [[ "$*" == '-color' && "${{VALIDATOR_FAIL:-0}}" == 1 ]]; then exit 67; fi
                 MUTATE="1" if mutate else "0",
                 MUTATE_INDEX="1" if mutate_index else "0",
                 MISSING_COMPONENT="1" if missing_component else "0",
+                MISSING_CARGO_INPUTS="1" if missing_cargo_inputs else "0",
                 VALIDATOR_FAIL="1" if validator_fails else "0",
                 PATH="/usr/bin:/bin",
             )
@@ -844,6 +856,10 @@ if [[ "$*" == '-color' && "${{VALIDATOR_FAIL:-0}}" == 1 ]]; then exit 67; fi
 
     def test_preflight_rejects_missing_quality_component(self):
         result = self._run(missing_component=True)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_preflight_rejects_missing_verified_cargo_inputs(self):
+        result = self._run(missing_cargo_inputs=True)
         self.assertNotEqual(result.returncode, 0)
 
     def test_preflight_rejects_validator_index_mutation(self):

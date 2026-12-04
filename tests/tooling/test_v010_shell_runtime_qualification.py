@@ -945,10 +945,10 @@ class V010ShellRuntimeQualificationTests(unittest.TestCase):
             self._copy_fixture(root)
             workflow = root / ".github/workflows/v010-shell-runtime-qualification.yml"
             text = workflow.read_text(encoding="utf-8")
-            marker = "            ~/.cargo/git/db\n"
+            marker = "          namespace: canonical-ci\n"
             self.assertIn(marker, text)
             workflow.write_text(
-                text.replace(marker, marker + "            target\n", 1),
+                text.replace(marker, marker + "          path: target\n", 1),
                 encoding="utf-8",
             )
             result = self._run(root)

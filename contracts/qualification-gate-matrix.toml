@@ -743,6 +743,8 @@ required_jobs = [
 ]
 paths = [
   ".github/workflows/v010-qualification.yml",
+  ".github/actions/cargo-input-cache/**",
+  "tools/codex/cargo_inputs.py",
   ".github/actions/qualification-envelope/**",
   "contracts/qualification-execution-envelopes.toml",
   "tools/qualification_envelope.py",

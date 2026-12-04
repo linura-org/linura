@@ -375,14 +375,11 @@ jobs:
             printf 'RUSTFLAGS=--remap-path-prefix=%s=/workspace\n' "$GITHUB_WORKSPACE"
           } >> "$GITHUB_ENV"
 
-      - name: Restore Cargo dependency cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Cargo dependency inputs
+        uses: ./.github/actions/cargo-input-cache
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: linura-cargo-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'tools/codex/versions.env') }}
+          namespace: canonical-ci
+          rust-version: ${{ env.RUST_VERSION }}
 
       - name: Build exact-source Linura session authority with release envelope
         run: |

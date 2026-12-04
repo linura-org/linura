@@ -181,8 +181,8 @@ fi
 rustup run "$RUST_TOOLCHAIN" cargo fmt --version >/dev/null
 rustup run "$RUST_TOOLCHAIN" cargo clippy --version >/dev/null
 
-# Prove the exact dependency graph is locally available without network mutation.
-"$cargo_bin" metadata --locked --offline --format-version 1 >/dev/null
+# Prove the exact dependency graph and its archives are available offline.
+python3 -I -S tools/codex/cargo_inputs.py verify --cargo "$cargo_bin"
 
 # Validate workflows using the same checked compatibility path as canonical CI.
 # The standalone Codex preflight contract fixture intentionally has no

@@ -18,6 +18,8 @@ on:
   pull_request:
     paths:
       - ".github/workflows/v010-qualification.yml"
+      - ".github/actions/cargo-input-cache/**"
+      - "tools/codex/cargo_inputs.py"
       - ".github/actions/qualification-envelope/**"
       - "contracts/qualification-execution-envelopes.toml"
       - "tools/qualification_envelope.py"
@@ -328,14 +330,11 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install "$RUST_VERSION" --profile minimal
 
-      - name: Restore Cargo dependency cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Cargo dependency inputs
+        uses: ./.github/actions/cargo-input-cache
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: linura-cargo-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'tools/codex/versions.env') }}
+          namespace: canonical-ci
+          rust-version: ${{ env.RUST_VERSION }}
 
       - name: Verify roadmap, support and v0.10 qualification contracts
         run: |

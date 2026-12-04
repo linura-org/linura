@@ -39,6 +39,7 @@ SPECIALIZED = {
             "scripts/lib/codex_source_state.sh",
             "scripts/lib/bootstrap_rustup.sh",
             "tools/codex/doctor.py",
+            "tools/codex/cargo_inputs.py",
             "tools/codex/native.py",
             "tools/codex/native_install.py",
             "tools/codex/native-profiles.toml",
@@ -46,6 +47,7 @@ SPECIALIZED = {
             "tools/check_toolchain_env.py",
             "tests/tooling/test_toolchain_env.py",
             "tests/tooling/test_codex_readiness.py",
+            "tests/tooling/test_codex_cargo_inputs.py",
             "tests/tooling/test_codex_native.py",
             "bindings/python/build-requirements.lock",
             "rust-toolchain.toml",
@@ -1313,11 +1315,11 @@ REVIEWED_SHELL_EXECUTION = {
     # This library executes before validation to protect source integrity even
     # when the validator fails. Bind its entire body, not selected commands.
     "scripts/lib/codex_source_state.sh": "3b27ccc177aeb948df5dd4620dcb5f18dd1a570c91511adc847951b295de6281",
-    "scripts/maintain_codex_environment.sh": "74f26eccb9362479490f5ad954d6c8570f116bddd75894fd647f783775e5bcf4",
+    "scripts/maintain_codex_environment.sh": "69830decc0e4bc06c8ee63940cd522928d28cd3399e15c6f3080adb7f17ae4b6",
     "scripts/lint_github_workflows.sh": "ce5b656f70d742885521fd7d5fddc0fdd7f2e7f0db984f7fcfb17600142a8bd3",
-    "scripts/preflight_codex_environment.sh": "18d48028b461ada8691cb5abab14d045cce9993034e2bee7009d36012fac07c0",
+    "scripts/preflight_codex_environment.sh": "2a72b25fe06eec015ba2afcb3d39e8f3e531d144bbae47f2a0e835767e645f44",
     "scripts/run_codex.sh": "b6928e621faea0581ab6d91e55624d1572216f7b95e2d31b2cfe4495188dd54c",
-    "scripts/setup_codex_environment.sh": "8cf16b8ae854b19988a50d2cee6bb70e8bb56500dceaefceef7814c3f745d38a",
+    "scripts/setup_codex_environment.sh": "74ba4ee2d2604a794bede971564fd3655e9a554fec1b33392b8aa37a80974d08",
 }
 
 PREVALIDATION_SHELL_FILES = (
