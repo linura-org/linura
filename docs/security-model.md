@@ -478,6 +478,15 @@ Only typed absence of the private object/interface/method excludes a separate
 GLib connection from endpoint selection. This is native snapshot consistency,
 not a second observation authority, cached fact or control-plane retry policy.
 
+Once Control starts a protected display Keep or Revert decision, it retains
+the originally discovered unique owner connection for review, readiness,
+consumption and cancellation. Each call checks the boot, live credentials and
+supervised owner invocation before sending and after receiving the reply. A
+replacement ends the decision. Unrelated connections joining or leaving the
+bus after discovery cannot interrupt the decision through fresh enumeration.
+Discovery and arm share the original probe budget. The original decision
+deadline, protected human receipt and independent effect verification still apply.
+
 Post-dispatch lock and suspend-coverage verification distinguish a known native
 acquisition/release transition from unavailable or inconsistent evidence. The owner first authenticates
 Control and samples the compositor independently; it drains already available

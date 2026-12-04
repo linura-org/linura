@@ -1,8 +1,9 @@
 //! Bounded private human-decision transport for an ORIGINAL native attempt.
 //! The owner retains canonical review and both native attempt clock bounds.
 //! This scheduling budget cannot create or extend either native deadline.
+use super::super::NativeOwnerIdentity;
 use super::*;
-use linura_core::{PrincipalId, RequestId};
+use linura_core::{BootId, PrincipalId, RequestId};
 use linura_provider_sdk::ComponentDigest;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -134,28 +135,101 @@ impl Call {
     }
 }
 impl NativeSessionChannel {
-    fn display_decision_call(
-        &self,
-        request: &NativeDisplayDecisionRequest,
-        call: Call,
-    ) -> Result<bool, String> {
+    pub fn bind_display_decision<'a>(
+        &'a self,
+        request: &'a NativeDisplayDecisionRequest,
+    ) -> Result<NativeDisplayDecisionBinding<'a>, String> {
         self.require_role(NativeSessionRole::Control)?;
-        if !call.cancellation() {
-            request.remaining()?;
-        }
+        request.remaining()?;
+        let started = Instant::now();
         let query = attempt::Query::new(
             &request.material,
             &request.transaction,
             &request.dispatch,
             request.deadline,
         )?;
-        let started = Instant::now();
         let owner = self.discover(query.material().lock().epoch().uid(), started)?;
-        if owner.invocation != *query.material().lock().security_owner_invocation()
-            || current_boot()? != *query.material().lock().epoch().boot()
-        {
-            return Err("native display decision owner/boot was replaced".into());
+        require_owner_scope(query.material().lock(), &owner, &current_boot()?)?;
+        request.remaining()?;
+        owner_reply_budget(started.elapsed())?;
+        Ok(NativeDisplayDecisionBinding {
+            channel: self,
+            request,
+            query,
+            owner,
+            started,
+        })
+    }
+}
+
+fn require_owner_scope(
+    lock: &SessionLockId,
+    owner: &NativeOwnerIdentity,
+    boot: &BootId,
+) -> Result<(), String> {
+    if owner.uid != lock.epoch().uid()
+        || &owner.invocation != lock.security_owner_invocation()
+        || boot != lock.epoch().boot()
+    {
+        return Err("native display decision owner/boot was replaced".into());
+    }
+    Ok(())
+}
+
+fn decision_reply(reply: &zbus::Message, owner: &NativeOwnerIdentity) -> Result<bool, String> {
+    if reply
+        .header()
+        .sender()
+        .is_none_or(|sender| sender.as_str() != owner.unique_name)
+        || reply.body().signature().to_string() != "b"
+    {
+        return Err("native display decision reply identity/shape mismatch".into());
+    }
+    let (accepted,): (bool,) = reply
+        .body()
+        .deserialize()
+        .map_err(|_| "native display decision result is malformed")?;
+    Ok(accepted)
+}
+
+/// A single protected decision retains its originally discovered connection.
+/// The connection identity is checked live around every exchange, including
+/// cancellation. No later discovery may attach the choice to a replacement.
+pub struct NativeDisplayDecisionBinding<'a> {
+    channel: &'a NativeSessionChannel,
+    request: &'a NativeDisplayDecisionRequest,
+    query: attempt::Query<'a>,
+    owner: NativeOwnerIdentity,
+    started: Instant,
+}
+
+impl std::fmt::Debug for NativeDisplayDecisionBinding<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("NativeDisplayDecisionBinding")
+            .finish_non_exhaustive()
+    }
+}
+
+impl NativeDisplayDecisionBinding<'_> {
+    fn require_current(&self, started: Instant) -> Result<(), String> {
+        require_owner_scope(self.query.material().lock(), &self.owner, &current_boot()?)?;
+        self.channel.revalidate(&self.owner, started)
+    }
+
+    fn call(&self, call: Call) -> Result<bool, String> {
+        self.channel.require_role(NativeSessionRole::Control)?;
+        let request = self.request;
+        if !call.cancellation() {
+            request.remaining()?;
         }
+        // Discovery and arm still share one probe. Subsequent exchanges retain
+        // the existing per-probe and absolute human-decision deadlines.
+        let started = match call {
+            Call::Arm => self.started,
+            _ => Instant::now(),
+        };
+        self.require_current(started)?;
         let budget = owner_reply_budget(started.elapsed())?;
         let budget = if call.cancellation() {
             budget
@@ -165,12 +239,12 @@ impl NativeSessionChannel {
         let wire = (
             request.material.as_str(),
             request.transaction.as_str(),
-            query.effect_digest().to_hex(),
+            self.query.effect_digest().to_hex(),
             request.dispatch.to_hex(),
             request.deadline,
         );
-        let reply = self.call_with_budget(
-            &owner.unique_name,
+        let reply = self.channel.call_with_budget(
+            &self.owner.unique_name,
             ENDPOINT,
             INTERFACE,
             call.method(),
@@ -183,53 +257,71 @@ impl NativeSessionChannel {
             ),
             budget,
         )?;
-        if reply
-            .header()
-            .sender()
-            .is_none_or(|sender| sender.as_str() != owner.unique_name)
-            || reply.body().signature().to_string() != "b"
-        {
-            return Err("native display decision reply identity/shape mismatch".into());
-        }
-        let (accepted,): (bool,) = reply
-            .body()
-            .deserialize()
-            .map_err(|_| "native display decision result is malformed")?;
-        self.revalidate(&owner, started)?;
+        let accepted = decision_reply(&reply, &self.owner)?;
+        self.require_current(started)?;
+        owner_reply_budget(started.elapsed())?;
         if !call.cancellation() {
             request.remaining()?;
         }
         Ok(accepted)
     }
-    pub fn arm_display_decision(
-        &self,
-        request: &NativeDisplayDecisionRequest,
-    ) -> Result<bool, String> {
-        self.display_decision_call(request, Call::Arm)
+    pub fn arm(&self) -> Result<bool, String> {
+        self.call(Call::Arm)
     }
-    pub fn display_decision_ready(
-        &self,
-        request: &NativeDisplayDecisionRequest,
-    ) -> Result<bool, String> {
-        self.display_decision_call(request, Call::Ready)
+    pub fn ready(&self) -> Result<bool, String> {
+        self.call(Call::Ready)
     }
-    pub fn consume_display_decision(
-        &self,
-        request: &NativeDisplayDecisionRequest,
-    ) -> Result<bool, String> {
-        self.display_decision_call(request, Call::Consume)
+    pub fn consume(&self) -> Result<bool, String> {
+        self.call(Call::Consume)
     }
-    pub fn cancel_display_decision(
-        &self,
-        request: &NativeDisplayDecisionRequest,
-    ) -> Result<bool, String> {
-        self.display_decision_call(request, Call::Cancel)
+    pub fn cancel(&self) -> Result<bool, String> {
+        self.call(Call::Cancel)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bound_decision_refuses_replacement_owner_and_replies_from_another_connection()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let request = fixture();
+        let query = attempt::Query::new(
+            &request.material,
+            &request.transaction,
+            &request.dispatch,
+            request.deadline,
+        )?;
+        let lock = query.material().lock();
+        let mut owner = NativeOwnerIdentity {
+            uid: lock.epoch().uid(),
+            pid: 400,
+            invocation: lock.security_owner_invocation().clone(),
+            unique_name: ":1.12".into(),
+        };
+        let boot = lock.epoch().boot();
+        assert!(require_owner_scope(lock, &owner, boot).is_ok());
+        let replacement_boot = BootId::new("44444444-4444-4444-8444-444444444444")?;
+        assert!(require_owner_scope(lock, &owner, &replacement_boot).is_err());
+        owner.uid += 1;
+        assert!(require_owner_scope(lock, &owner, boot).is_err());
+        owner.uid -= 1;
+        let call = zbus::Message::method_call(ENDPOINT, Call::Ready.method())?.build(&())?;
+        for (sender, matches_owner) in [(":1.99", false), (":1.12", true)] {
+            let reply = zbus::Message::method_return(&call.header())?
+                .sender(sender)?
+                .build(&(true,))?;
+            assert_eq!(
+                decision_reply(&reply, &owner).ok(),
+                matches_owner.then_some(true)
+            );
+        }
+        owner.invocation =
+            linura_core::SecurityOwnerInvocationId::new("55555555-5555-4555-8555-555555555555")?;
+        assert!(require_owner_scope(lock, &owner, boot).is_err());
+        Ok(())
+    }
     fn material() -> String {
         let topology = "display:topology:11111111-1111-4111-8111-111111111111:1000:c2:42:seat0:33333333-3333-4333-8333-333333333333:3";
         format!(
