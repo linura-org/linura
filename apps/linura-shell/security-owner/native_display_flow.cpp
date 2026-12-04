@@ -308,12 +308,14 @@ void NativeDisplayFlow::pulse()
         }
     } else if (authenticateSelected_ && !authenticationArmed_) {
         if (!revalidate_() || !window()) {
+            displayReadinessFailed("owner-auth-origin-refused");
             cancel();
             return;
         }
         const auto current = backend_.protectedDisplayStatus();
         if (!current || current->phase != NativeDisplayPromptStatus::Phase::Ready ||
             current->epoch != status->epoch || !backend_.protectedInputFocused() || !window()) {
+            displayReadinessFailed("owner-auth-frame-refused");
             cancel();
             return;
         }
@@ -324,6 +326,7 @@ void NativeDisplayFlow::pulse()
             cancel();
         } else if (!failed_) {
             authenticationArmed_ = true;
+            std::fputs("linura-s21-display: owner-authentication-ready\n", stderr);
         }
     }
 }
@@ -350,13 +353,16 @@ void NativeDisplayFlow::reviewed(std::size_t page, quint64 epoch, bool accepted)
         inputGeneration_ = backend_.protectedInputGeneration();
         return;
     }
-    if (page_ + 1 == pageCount_)
+    if (page_ + 1 == pageCount_) {
         authenticateSelected_ = true;
-    else
+        std::fputs("linura-s21-display: owner-review-complete\n", stderr);
+    } else
         ++page_;
     awaitingRevision_ = true;
-    if (!refreshPresentation() || !backend_.refreshProtectedDisplay(prompt_, epoch))
+    if (!refreshPresentation() || !backend_.refreshProtectedDisplay(prompt_, epoch)) {
+        displayReadinessFailed("owner-review-revision-refused");
         cancel();
+    }
 }
 
 bool NativeDisplayFlow::readyForPolkit(const NativeApprovalScope &scope)
@@ -378,14 +384,17 @@ void NativeDisplayFlow::presentPrompt(const NativeApprovalScope &scope, quint64 
         if (!matches(scope) || !authenticationArmed_ || consumed_ || pending_ || !window() ||
             !revalidate_() || !status || status->phase != NativeDisplayPromptStatus::Phase::Ready ||
             !presentation_.protectedEntry().preparedNativePromptMatches(token)) {
+            displayReadinessFailed("owner-prompt-scope-refused");
             completed(false);
             cancel();
             return;
         }
         pending_ = Pending{token, completed};
         awaitingRevision_ = true;
-        if (!refreshPresentation() || !backend_.refreshProtectedDisplay(prompt_, status->epoch))
+        if (!refreshPresentation() || !backend_.refreshProtectedDisplay(prompt_, status->epoch)) {
+            displayReadinessFailed("owner-pam-revision-refused");
             cancel();
+        }
     });
 }
 bool NativeDisplayFlow::consume(const NativeApprovalScope &scope)

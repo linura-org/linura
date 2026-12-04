@@ -163,6 +163,7 @@ SPECIALIZED = {
             "qualification/v010/session-security/s21_drm_connectors.py",
             "qualification/v010/session-security/qualify-s21-drm.sh",
             "qualification/v010/session-security/qualify-s21-layout.py",
+            "qualification/v010/session-security/filter-s21-progress.py",
             "qualification/v010/session-security/stage-s21-layout.py",
             "qualification/v010/session-security/verify-s21-layout-observations.py",
             "qualification/v010/session-security/replace-s21-protection.py",
@@ -1295,7 +1296,7 @@ REVIEWED_SHELL_EXECUTION = {
     # recorder paths and callback helpers. Here-doc data is conservatively
     # included in the scan; the digest also binds those opaque bodies.
     "scripts/prepare_qualification_storage.sh": "4967e7217aeb4644fb645f47e1f47c4983785e4a134c146ab1dbea770bd55546",
-    "qualification/v010/session-security/qualify-s21-drm.sh": "b4c3005c297dd4c5ac01d467c1acd048cda5dc104fc383614eb8d3df18c03e33",
+    "qualification/v010/session-security/qualify-s21-drm.sh": "bda363719528e273c9a60892f6c89a8328cb5d628b1f50976543b4a3c4a6ed55",
     "qualification/v010/shell-runtime/prepare-substrate.sh": "34d2eb1f7bca02a19bbc3683a94989d2385fd3f426feda4e01ca926693bb183f",
     "qualification/v010/shell-runtime/run-shell-runtime.sh": "69c489d06175c89840e38adbc80ecdbea7486d8ff6a955f3a68e1073c05d8755",
     "qualification/v010/shell-runtime/start-vm.sh": "09171a2fb4fdd53e289aa907a496493c2ec25f5630c2f995f2895f2c3799c3fe",
@@ -3735,7 +3736,10 @@ def check(root: Path = ROOT) -> list[str]:
                 'evidence="$LINURA_WORK_DIR/s21-unlocked-diagnostic"',
                 "case_id=unlocked-two-output-apply-keep",
                 "for attempt in 1 2 3; do",
-                'qualify-s21-drm.sh "$case_id" --diagnostic-unlocked',
+                'run_layout_case "$case_id-$attempt" "$case_id" --diagnostic-unlocked',
+                'qualify-s21-drm.sh "$@"',
+                '2>&1 > "$evidence/$name.json" | tee -- "$evidence/$name.stderr"',
+                "python3 -I -S qualification/v010/session-security/filter-s21-progress.py",
             )
         )
         and re.search(

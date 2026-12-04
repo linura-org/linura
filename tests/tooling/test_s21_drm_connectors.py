@@ -11,7 +11,9 @@ import io
 import json
 import os
 from pathlib import Path
+import selectors
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -26,6 +28,13 @@ spec = importlib.util.spec_from_file_location(
 assert spec and spec.loader
 drm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(drm)
+progress_spec = importlib.util.spec_from_file_location(
+    "s21_progress",
+    ROOT / "qualification/v010/session-security/filter-s21-progress.py",
+)
+assert progress_spec and progress_spec.loader
+progress = importlib.util.module_from_spec(progress_spec)
+progress_spec.loader.exec_module(progress)
 
 SOURCE_SHA = "a" * 40
 BOOT = b"11112222-1234-4567-89ab-0123456789ab\n"
@@ -36,6 +45,77 @@ ROWS = [
 
 
 class LayoutCaseTests(unittest.TestCase):
+    def test_live_progress_reaches_workflow_before_the_case_closes_stderr(self) -> None:
+        script = ROOT / "qualification/v010/session-security/filter-s21-progress.py"
+        expected = b"S21 native stage owner-authentication-ready\n"
+        with subprocess.Popen(
+            [sys.executable, "-I", "-S", str(script)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        ) as process:
+            assert process.stdin is not None and process.stdout is not None
+            try:
+                process.stdin.write(b"raw diagnostic text\n" + expected)
+                process.stdin.flush()
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    self.assertTrue(selector.select(timeout=5))
+                self.assertEqual(os.read(process.stdout.fileno(), 1024), expected)
+                self.assertIsNone(process.poll())
+                process.stdin.close()
+                self.assertEqual(process.wait(timeout=5), 0)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+    def test_live_progress_flushes_only_closed_complete_labels(self) -> None:
+        class Output(io.StringIO):
+            flushes = 0
+
+            def flush(self) -> None:
+                self.flushes += 1
+
+        # A long rejected line cannot expose a suffix that resembles a label.
+        long_line = b"x" * 1024 + b"S21 native stage compositor-review-ready\n"
+        safe = [
+            b"S21 starting disposable DRM guest",
+            b"S21 protected review page 3/5",
+            b"S21 native stage compositor-review-ready",
+            b"S21 qualification continuation retire-final",
+            b"S21 display failure stages owner-wire-denied,compositor-wire-status",
+        ]
+        reading = io.BytesIO(
+            b"\n".join(
+                [
+                    *safe,
+                    b"S21 native stage arbitrary-record",
+                    b"S21 qualification continuation ::error::private-data",
+                    b"S21 protected review page 6/5",
+                    b"S21 native stage compositor-review-ready\r::error::private-data",
+                    b"S21 display failure stages owner-wire-denied,response-private-data",
+                    b"owner password fixture output",
+                ]
+            )
+            + b"\n"
+            + long_line
+            + b"S21 baseline observation"  # An unterminated record is private.
+        )
+        result = Output()
+        progress.stream_progress(reading, result)
+        self.assertEqual(
+            result.getvalue().splitlines(), [line.decode() for line in safe]
+        )
+        self.assertEqual(result.flushes, len(safe))
+        self.assertEqual(reading.read(), b"")
+
+    def test_live_progress_drains_retained_stream_after_output_cap(self) -> None:
+        line = b"S21 native stage compositor-content-bound\n"
+        reading = io.BytesIO(line * 530 + b"additional retained diagnostic\n")
+        result = io.StringIO()
+        progress.stream_progress(reading, result)
+        self.assertEqual(result.getvalue(), line.decode() * 512)
+        self.assertEqual(reading.read(), b"")
+
     def test_diagnostic_keep_waits_for_current_one_page_choice_inside_original_window(
         self,
     ):

@@ -1749,14 +1749,31 @@ jobs:
           export PREPARED_IMAGE="$LINURA_VM_DIR/arch-v010-shell-prepared.qcow2"
           PREPARED_IMAGE_SHA256="$(cat "$LINURA_WORK_DIR/s21-layout-substrate.sha256")"
           export PREPARED_IMAGE_SHA256
+          run_layout_case() {
+            local name="$1"
+            shift
+            printf 'S21 [%s] starting\n' "$name"
+            if timeout --signal=TERM --kill-after=10s 1600s bash qualification/v010/session-security/qualify-s21-drm.sh "$@" \
+              2>&1 > "$evidence/$name.json" | tee -- "$evidence/$name.stderr" \
+              | python3 -I -S qualification/v010/session-security/filter-s21-progress.py; then
+              if test -s "$evidence/$name.json"; then
+                printf 'S21 [%s] retained case evidence for independent verification\n' "$name"
+                return 0
+              fi
+              printf 'S21 [%s] failed to produce case evidence\n' "$name"
+              return 1
+            else
+              local status="$?"
+              printf 'S21 [%s] failed (exit %s)\n' "$name" "$status"
+              return "$status"
+            fi
+          }
           if [[ "$S21_DIAGNOSTIC_UNLOCKED" == true ]]; then
             evidence="$LINURA_WORK_DIR/s21-unlocked-diagnostic"
             install -d -m 0700 "$evidence"
             case_id=unlocked-two-output-apply-keep
             for attempt in 1 2 3; do
-              timeout --signal=TERM --kill-after=10s 1600s bash qualification/v010/session-security/qualify-s21-drm.sh "$case_id" --diagnostic-unlocked \
-                > "$evidence/$case_id-$attempt.json" 2> "$evidence/$case_id-$attempt.stderr"
-              test -s "$evidence/$case_id-$attempt.json"
+              run_layout_case "$case_id-$attempt" "$case_id" --diagnostic-unlocked
             done
             exit 0
           fi
@@ -1771,9 +1788,7 @@ jobs:
             locked-display-power-and-focus-conflict
           )
           for case_id in "${cases[@]}"; do
-            timeout --signal=TERM --kill-after=10s 1600s bash qualification/v010/session-security/qualify-s21-drm.sh "$case_id" \
-              > "$evidence/$case_id.json" 2> "$evidence/$case_id.stderr" || result=1
-            test -s "$evidence/$case_id.json" || result=1
+            run_layout_case "$case_id" "$case_id" || result=1
           done
           exit "$result"
 

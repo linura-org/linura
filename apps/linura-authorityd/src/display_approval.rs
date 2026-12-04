@@ -2,6 +2,7 @@
 //! Public display execution remains unavailable until its complete recovery and
 //! native acceptance are qualified. Neither this proof nor Polkit is an executor
 //! credential; managed prepare and fresh pre-dispatch revalidation remain inward.
+use std::io::{self, Write};
 use std::thread;
 use std::time::Duration;
 
@@ -288,8 +289,12 @@ fn complete<P: Port>(
     // Only the native owner may report that the final physically acknowledged
     // page and fresh frame are ready. Control owns bounded scheduling; the
     // native adapter never polls, renews a deadline or supplies approval itself.
-    port.authenticate()
-        .map_err(|detail| format!("display protected approval authenticate: {detail}"))?;
+    let _ = writeln!(io::stderr(), "linura-s21-display: control-polkit-request");
+    port.authenticate().map_err(|detail| {
+        let _ = writeln!(io::stderr(), "linura-s21-display: control-polkit-refused");
+        format!("display protected approval authenticate: {detail}")
+    })?;
+    let _ = writeln!(io::stderr(), "linura-s21-display: control-polkit-approved");
     remaining()?;
     if !port
         .consume()

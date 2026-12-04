@@ -42,7 +42,16 @@ disks="$(mktemp -d "$LINURA_VM_DIR/s21-drm.XXXXXX")"
 scratch="$(mktemp -d /tmp/linura-s21-drm.XXXXXX)"
 vm_pid=""
 bus_pid=""
+progress_pid=""
+stop_progress() {
+    if [[ -n "$progress_pid" ]]; then
+        kill "$progress_pid" 2>/dev/null || true
+        wait "$progress_pid" 2>/dev/null || true
+        progress_pid=""
+    fi
+}
 cleanup() {
+    stop_progress
     if [[ -n "$vm_pid" ]]; then
         kill "$vm_pid" 2>/dev/null || true
         wait "$vm_pid" 2>/dev/null || true
@@ -101,6 +110,7 @@ if bundle:
         f'/opt/linura-source/{root}/native-auth-fixture.py set-response',
         f'/opt/linura-source/{root}/native-auth-fixture.py clear-response',
         f'/opt/linura-source/{root}/native-auth-fixture.py display-diagnostics',
+        f'/opt/linura-source/{root}/native-auth-fixture.py display-progress',
         f'/opt/linura-source/{root}/native-assistive-fixture.py locked',
         f'/opt/linura-source/{root}/native-assistive-fixture.py display-review',
         f'/opt/linura-source/{root}/native-assistive-fixture.py display-prompt',
@@ -178,6 +188,7 @@ until [[ -S "$scratch/display.sock" ]]; do
     sleep 0.01
 done
 chmod 0600 -- "$scratch/display.sock"
+echo 'S21 starting disposable DRM guest' >&2
 bash qualification/v010/shell-runtime/start-vm.sh --mode s21-display \
     --display dbus --acceleration kvm --image "$image" --seed "$seed" \
     --memory 6144 --cpus 4 --nic-mac "$QUALIFICATION_NIC_MAC" --ssh-port 2223 \
@@ -231,6 +242,7 @@ fi
 boot_id="$(timeout --kill-after=1s 5s "${guest_ssh[@]}" 'cat /proc/sys/kernel/random/boot_id')"
 [[ "$boot_id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
 if [[ -n "$bundle_sha" ]]; then
+    echo 'S21 staging exact-source native runtime' >&2
     timeout --kill-after=2s 120s "${guest_ssh[@]}" \
         'sudo -n /usr/bin/python3 -I -S /usr/local/libexec/linura-s21-stage.py' <"$S21_STAGE_BUNDLE" >&2
 fi
@@ -245,14 +257,20 @@ report="$(python3 -I -S qualification/v010/session-security/s21_drm_connectors.p
     --ssh-identity "$working/login" --known-hosts "$working/known-hosts" \
     --source-sha "$SOURCE_SHA" --boot-id "$boot_id")"
 if [[ -n "$bundle_sha" ]]; then
+    echo 'S21 provisioning native owner and compositor' >&2
     timeout --kill-after=5s 1100s "${guest_ssh[@]}" \
         'sudo -n /usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/provision-native-session.py --s21-display' >&2
     timeout --kill-after=5s 120s "${guest_ssh[@]}" \
         'sudo -n /usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/check-native-session.py' >"$working/bootstrap.json"
+    echo 'S21 exact-source native session ready' >&2
+    timeout --kill-after=1s 245s "${guest_ssh[@]}" \
+        'sudo -n /usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/native-auth-fixture.py display-progress' >&2 &
+    progress_pid=$!
     report="$(timeout --kill-after=5s 240s python3 -I -S qualification/v010/session-security/qualify-s21-layout.py \
         --case "$case_id" --display-bus-socket "$scratch/display.sock" --qmp-socket "$scratch/qmp.sock" \
         --qemu-pid "$vm_pid" --ssh-identity "$working/login" --known-hosts "$working/known-hosts" \
         --bootstrap "$working/bootstrap.json" --source-sha "$SOURCE_SHA" --boot-id "$boot_id" "${layout_scope[@]}")"
+    stop_progress
 fi
 printf '%s  %s\n' "$PREPARED_IMAGE_SHA256" "$PREPARED_IMAGE" | sha256sum --check --strict >&2
 python3 -I -S - "$PREPARED_IMAGE_SHA256" "$bundle_sha" "$report" <<'PY'

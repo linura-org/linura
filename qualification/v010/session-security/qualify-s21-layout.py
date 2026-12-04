@@ -2591,7 +2591,9 @@ def run(args: argparse.Namespace) -> dict:
                     or len(report) > 16
                     or any(
                         not isinstance(label, str)
-                        or re.fullmatch(r"(?:owner|compositor)-[a-z-]{1,24}", label)
+                        or re.fullmatch(
+                            r"(?:owner|compositor|control)-[a-z-]{1,24}", label
+                        )
                         is None
                         for label in report
                     )
