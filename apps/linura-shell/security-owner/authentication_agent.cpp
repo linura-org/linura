@@ -202,8 +202,11 @@ AuthenticationAgent::AuthenticationAgent(NativeLockIdentity identity,
         connect(entry_, &SecretEntry::identityPresentationRequested, this,
                 &AuthenticationAgent::prepareIdentityPresentation);
         connect(entry_, &SecretEntry::cancellationRequested, this, [this] {
-            if (identitySelection_)
+            if (identitySelection_) {
+                if (scope_ && scope_->isDisplay())
+                    std::fputs("linura-s21-display: owner-identity-input-retired\n", stderr);
                 cancelInteraction();
+            }
         });
     }
     eventTimer_.setInterval(10);
@@ -684,6 +687,7 @@ void AuthenticationAgent::identityPresented(const NativeApprovalScope &expected,
         finishNative(false);
         return;
     }
+    std::fputs("linura-s21-display: owner-identity-input-ready\n", stderr);
     Q_EMIT presentationChanged();
 }
 

@@ -221,6 +221,7 @@ class NativeWaylandLock::Impl final
     quint64 protectedReviewEpochUsed = 0;
     bool protectedPollPending = false, protectedConsumed = false;
     bool protectedRevisionPending = false;
+    static constexpr int ProtectedPollIntervalMs = 50;
     std::optional<NativeDisplayCorrelation> heldRestoration;
     std::optional<NativeDisplayCorrelation> keptAdoption;
     bool keptProtectionRetained = false;
@@ -309,7 +310,7 @@ class NativeWaylandLock::Impl final
             protectedRevisionEpoch = protectedReviewEpochUsed = 0;
         protectedLast = {};
     }
-    void pollProtected()
+    void pollProtected(bool onlyWhenDue = false)
     {
         if (!protectedInteraction)
             return;
@@ -321,7 +322,8 @@ class NativeWaylandLock::Impl final
             flush();
             return;
         }
-        if (!protectedPollPending) {
+        if (!protectedPollPending && (!onlyWhenDue || protectedLast.bootMs - protectedPollBootMs >=
+                                                          ProtectedPollIntervalMs)) {
             protectedPollPending = true;
             protectedPollBootMs = protectedLast.bootMs;
             linura_protected_display_interaction_v1_get_status(protectedInteraction);
@@ -438,7 +440,7 @@ class NativeWaylandLock::Impl final
         : owner(instance), display(connection), painter(std::move(paint)),
           displayConnection(std::make_unique<NativeDisplayConnection>(connection))
     {
-        protectedTimer.setInterval(50);
+        protectedTimer.setInterval(ProtectedPollIntervalMs);
         QObject::connect(&protectedTimer, &QTimer::timeout, &owner,
                          [this] { nativeCallback([&] { pollProtected(); }); });
         confirmationTimer.setInterval(100);
@@ -2487,8 +2489,12 @@ void NativeWaylandLock::progressNativeState()
 {
     if (thread() != QThread::currentThread() || !impl_->initialized)
         failClosed();
-    if (!impl_->pumping && !impl_->painting)
+    if (!impl_->pumping && !impl_->painting) {
         impl_->pump();
+        // A synchronous peer probe delays the Qt timer. Use its normal native
+        // poll cadence on this connection while progressing the same events.
+        impl_->pollProtected(true);
+    }
 }
 bool NativeWaylandLock::protectedInputAvailable() const noexcept
 {

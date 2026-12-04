@@ -44,6 +44,8 @@ DISPLAY_STAGES = (
     "owner-polkit-origin-refused",
     "owner-polkit-users-refused",
     "owner-polkit-request",
+    "owner-identity-input-ready",
+    "owner-identity-input-retired",
     "owner-pam-challenge",
     "owner-pam-prepare-refused",
     "owner-pam-frame-refused",
