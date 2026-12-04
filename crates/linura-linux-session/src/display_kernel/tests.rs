@@ -11,10 +11,9 @@ fn stream() -> Stream {
 
 #[test]
 fn driver_and_bus_ancestor_events_invalidate_only_the_bound_kernel_lifetimes() {
-    let (relative, ancestors) = card_path(std::path::Path::new(
-        "class/drm/../../devices/pci0000:00/0000:00:02.0/drm/card0",
-    ))
-    .unwrap_or_else(|e| unreachable!("{e}"));
+    let (relative, ancestors) =
+        card_path("../../devices/pci0000:00/0000:00:02.0/drm/card0", "card0")
+            .unwrap_or_else(|e| unreachable!("{e}"));
     assert_eq!(relative, "devices/pci0000:00/0000:00:02.0/drm/card0");
     for path in &ancestors {
         let mut stream = stream();
@@ -34,13 +33,42 @@ fn driver_and_bus_ancestor_events_invalidate_only_the_bound_kernel_lifetimes() {
         assert!(stream.accept(raw.as_bytes(), true).is_ok());
     }
     for raw in [
-        "/devices/pci/card0",
-        "../../devices/pci/card0",
-        "class/drm/../../../devices/pci/card0",
-        "class/card0",
+        "/devices/pci/drm/card0",
+        "../../../devices/pci/drm/card0",
+        "../../devices/pci/drm/card1",
+        "../../devices/pci/../other/drm/card0",
+        "../../devices//pci/drm/card0",
+        "../../devices/pci/./drm/card0",
+        "../../class/drm/card0",
     ] {
-        assert!(card_path(std::path::Path::new(raw)).is_err());
+        assert!(card_path(raw, "card0").is_err());
     }
+}
+
+#[test]
+fn sysfs_walk_keeps_the_held_mount_and_refuses_symlinks() {
+    let root = fs::open("/", READ | OFlags::DIRECTORY, Mode::empty())
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let sys = fs::open("/sys", READ | OFlags::DIRECTORY, Mode::empty())
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let mount = mount_id(&sys).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_ne!(
+        mount,
+        mount_id(&root).unwrap_or_else(|e| unreachable!("{e}"))
+    );
+    assert!(sys_directory(&root, "sys/kernel", mount_id(&root).unwrap_or(0)).is_err());
+    let kernel = sys_directory(&sys, "kernel", mount).unwrap_or_else(|e| unreachable!("{e}"));
+    let sequence =
+        attribute(&kernel, "uevent_seqnum", mount).unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(text(&sequence).and_then(|value| number(&value)).is_ok());
+    for path in ["", "/kernel", "kernel/..", "kernel/./", "kernel//"] {
+        assert!(sys_directory(&sys, path, mount).is_err());
+    }
+    let proc = fs::open("/proc", READ | OFlags::DIRECTORY, Mode::empty())
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let proc_mount = mount_id(&proc).unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(sys_directory(&proc, "self", proc_mount).is_err());
+    assert!(sys_directory(&sys, "kernel", proc_mount).is_err());
 }
 fn event(seq: u64, subsystem: &str) -> Vec<u8> {
     format!("change@/devices/test\0ACTION=change\0DEVPATH=/devices/test\0SUBSYSTEM={subsystem}\0SEQNUM={seq}\0").into_bytes()
@@ -239,6 +267,7 @@ fn unread_stream_watermark_and_bad_transport_are_permanently_fenced() {
                     .try_clone()
                     .unwrap_or_else(|e| unreachable!("{e}"))
                     .into(),
+                sys_mount: 0,
                 sequence: sequence
                     .try_clone()
                     .unwrap_or_else(|e| unreachable!("{e}"))
