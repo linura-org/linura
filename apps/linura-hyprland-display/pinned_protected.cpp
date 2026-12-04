@@ -159,7 +159,7 @@ bool renderOpaqueBuffer(Monitor::CMonitor *monitor, const SP<Aquamarine::IBuffer
         !Render::GL::g_pHyprOpenGL || g_pHyprRenderer->renderData().pMonitor)
         return false;
     if (!monitor->m_output->swapchain || !monitor->m_output->swapchain->contains(buffer) ||
-        buffer->lockedByBackend || buffer->backendPinCount() != 0)
+        buffer->locked() || buffer->lockedByBackend || buffer->backendPinCount() != 0)
         return false; // Never modify a client buffer or an existing scanout in place.
     const auto &state = monitor->m_output->state->state();
     const auto mode = state.mode ? state.mode : state.customMode;
@@ -2272,9 +2272,14 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor, bool init
             mode->refreshRate != static_cast<std::uint32_t>(target->mode.refreshMilliHz) ||
             std::ranges::find(monitor->m_output->modes, mode) == monitor->m_output->modes.end() ||
             pending.drmFormat == DRM_FORMAT_INVALID ||
-            pending.drmFormat != surface->initialDrmFormat ||
-            !renderOpaqueBuffer(monitor, buffer) || !data->refresh() || !ownedCommitAllowed())
+            pending.drmFormat != surface->initialDrmFormat) {
+            data->reportFailure("compositor-modeset-target-refused");
             return false;
+        }
+        if (!renderOpaqueBuffer(monitor, buffer) || !data->refresh() || !ownedCommitAllowed()) {
+            data->reportFailure("compositor-modeset-protection-refused");
+            return false;
+        }
         if (data->lastWrite == MutationProtection::Write::Apply &&
             (data->mutationFault || data->ownerLost ||
              data->mutationClock.unixMs >= data->bound.deadlineUnixMs ||
@@ -2283,7 +2288,12 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor, bool init
         surface->frame.invalidate();
         surface->renderedBuffer.reset();
         // endWrite schedules the subsequent per-output hardware evidence.
-        return monitor->m_output->commit();
+        if (!monitor->m_output->commit()) {
+            data->reportFailure("compositor-modeset-commit-refused");
+            return false;
+        }
+        std::fputs("linura-s21-display: compositor-modeset-committed\n", stderr);
+        return true;
     }
     if (data->nativeHandoffActive && !data->currentMode && surface->frame.queuedCommit() != 0)
         return false; // Freeze the immutable first buffer until durable completion.
