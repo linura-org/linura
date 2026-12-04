@@ -486,6 +486,11 @@ replacement ends the decision. Unrelated connections joining or leaving the
 bus after discovery cannot interrupt the decision through fresh enumeration.
 Discovery and arm share the original probe budget. The original decision
 deadline, protected human receipt and independent effect verification still apply.
+The synchronous Control decision also binds its native attempt, scanout and
+provider probes to that same live peer. Every probe still makes its own native
+call, timestamps its own result, and checks boot, lock, topology, freshness and
+postconditions. The binding is limited to the authenticated Control connection,
+principal and decision call, and is cleared when that call returns or unwinds.
 
 Post-dispatch lock and suspend-coverage verification distinguish a known native
 acquisition/release transition from unavailable or inconsistent evidence. The owner first authenticates

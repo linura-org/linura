@@ -1,5 +1,6 @@
 //! Root-supervised native owner discovery and bounded private transport only.
 //! Neither these identities nor successful calls mint policy/dispatch authority.
+mod decision_peer;
 mod display;
 pub use display::{
     KeptAdoptionPresentation, NativeDisplayApprovalBinding, NativeDisplayApprovalPurpose,
@@ -389,6 +390,10 @@ impl NativeSessionChannel {
     }
 
     fn discover(&self, uid: u32, started: Instant) -> Result<NativeOwnerIdentity, String> {
+        self.discover_for_display_decision(uid, started, || self.discover_unbound(uid, started))
+    }
+
+    fn discover_unbound(&self, uid: u32, started: Instant) -> Result<NativeOwnerIdentity, String> {
         let expected = self.supervised_owner(uid, started)?;
         complete_owner_discovery(
             uid,
