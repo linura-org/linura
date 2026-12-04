@@ -1,5 +1,6 @@
 #include "pinned_protected.h"
 #include "pinned_integration.h"
+#include "pinned_startup_output.h"
 #include "protected_wire.h"
 #include "original_finalization_intent.h"
 #include "original_finalization_grant.h"
@@ -36,6 +37,7 @@
 #include "src/render/pass/SurfacePassElement.hpp"
 #include "src/state/MonitorState.hpp"
 
+#include <aquamarine/backend/DRM.hpp>
 #include <aquamarine/input/Input.hpp>
 #include <libinput.h>
 #include <libudev.h>
@@ -1738,6 +1740,8 @@ class PinnedScene final : public ProtectedScene
             }
             if (!resource->m_mapped)
                 resource->map();
+            if (!surface.contentCommitted)
+                std::fputs("linura-s21-display: compositor-content-bound\n", stderr);
             surface.contentCommitted = true;
             live->damage();
         });
@@ -2113,18 +2117,47 @@ void protectedFrameRendered(Monitor::CMonitor *monitor, Aquamarine::IBuffer *buf
     surface->selectedOrdinaryFrame = false;
     surface->renderedBuffer = current;
 }
-std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor)
+std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor, bool initialConnect)
 {
     if (startupBlocksProtectedScene()) {
         if (!monitor || !monitor->m_output)
             return false;
-        const auto &state = monitor->m_output->state->state();
-        if (state.enabled && (!state.buffer || !renderOpaqueBuffer(monitor, state.buffer)))
+        const auto output = monitor->m_output;
+        const auto &state = output->state->state();
+        const auto buffer = state.buffer;
+        const auto mode = monitor->m_currentMode;
+        const auto format = monitor->m_drmFormat;
+        auto *drm = initialConnect ? dynamic_cast<Aquamarine::CDRMOutput *>(output.get()) : nullptr;
+        const bool initializing = initialConnect && drm && active.expired() && !mutationFence &&
+                                  startupInitializationPending() && state.enabled;
+        if (state.enabled && (!buffer || !renderOpaqueBuffer(monitor, buffer))) {
+            if (initializing)
+                std::fputs("linura-s21-display: compositor-startup-reject\n", stderr);
             return false;
+        }
+        if (initializing) {
+            // The very first KMS framebuffer needs a blocking native modeset.
+            // Revalidate the exact mode, owned buffer and startup before the
+            // write. No startup or interaction proof comes from this commit.
+            const auto stillInitializing = [&] {
+                return startupInitializationPending() && active.expired() && !mutationFence &&
+                       monitor->m_output == output && output->state->state().buffer == buffer &&
+                       monitor->m_currentMode == mode && monitor->m_drmFormat == format &&
+                       initialOpaqueModeset(*output, mode.get(), format) && ownedCommitAllowed();
+            };
+            if (!stillInitializing() ||
+                (drm->hasCursorPlane() && (!drm->setCursor(nullptr, {}) || drm->cursorVisible)) ||
+                !stillInitializing() || !output->commit()) {
+                std::fputs("linura-s21-display: compositor-startup-reject\n", stderr);
+                return false;
+            }
+            std::fputs("linura-s21-display: compositor-startup-opaque\n", stderr);
+            return true;
+        }
         // Every startup submission is independently initialized opaque. No
         // ordinary/stale/uninitialized buffer reaches KMS, even during initial
         // modeset before a renderer-produced frame. This is not terminal proof.
-        const auto submitted = monitor->m_output->commitAsync({});
+        const auto submitted = output->commitAsync({});
         return submitted.id != 0 && submitted.error == 0;
     }
     const auto activeData = active.lock();
@@ -2214,8 +2247,7 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor)
         surface->renderedBuffer.reset();
         data->damage();
         // The current requested frame was used for the opaque cursor clear.
-        // Hyprland coalesces already-dirty damage, so request the next native
-        // frame explicitly for the still-pending protected content.
+        // Request a native frame for the still-pending protected content.
         monitor->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_NEEDS_FRAME);
         std::fputs("linura-s21-display: compositor-cursor-applied\n", stderr);
         return true;

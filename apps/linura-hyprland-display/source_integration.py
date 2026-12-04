@@ -198,12 +198,23 @@ def patch_sources(inputs: dict[str, str], upstream_commit: str) -> dict[str, str
     outputs[lock] = include + text
 
     monitor = "src/output/Monitor.cpp"
+    monitor_header = "src/output/Monitor.hpp"
+    outputs[monitor_header] = replace_exact(
+        outputs[monitor_header],
+        "        bool commit();\n        bool test();",
+        "        bool commit(bool initialConnect = false);\n        bool test();",
+    )
     text = replace_exact(
         outputs[monitor],
         "bool CMonitorState::commit() {\n    if (!updateSwapchain())\n        return false;",
-        "bool CMonitorState::commit() {\n    if (!updateSwapchain()) {\n"
+        "bool CMonitorState::commit(bool initialConnect) {\n    if (!updateSwapchain()) {\n"
         "        Linura::HyprlandDisplay::commitObserved(m_owner, false);\n"
         "        return false;\n    }",
+    )
+    text = replace_exact(
+        text,
+        '    if (!m_state.commit())\n        Log::logger->log(Log::WARN, "state.commit() failed in CMonitor::onCommit");',
+        '    if (!m_state.commit(true))\n        Log::logger->log(Log::WARN, "state.commit() failed in CMonitor::onCommit");',
     )
     text = replace_exact(
         text,
@@ -254,7 +265,7 @@ def patch_sources(inputs: dict[str, str], upstream_commit: str) -> dict[str, str
     text = replace_exact(
         text,
         "    bool ret = m_owner->m_output->commit();",
-        "    const auto protectedCommit = Linura::HyprlandDisplay::commitProtectedDisplay(m_owner);\n"
+        "    const auto protectedCommit = Linura::HyprlandDisplay::commitProtectedDisplay(m_owner, initialConnect);\n"
         "    bool ret = protectedCommit ? *protectedCommit :\n"
         "        (Linura::HyprlandDisplay::ordinaryCommitAllowed() && m_owner->m_output->commit());",
     )

@@ -241,6 +241,16 @@ authenticates the supervised owner and grants no restoration or executor
 permission. It neither acquires nor releases S17 state. Component checks do not
 qualify the real first-frame and crash matrix; public mutations stay disabled.
 
+Before Root admission, the DRM output connection path may initialize scanout
+with the compositor's selected enumerated mode and format and a freshly cleared
+opaque swapchain buffer. The pinned DRM queue requires a prior native framebuffer
+commit, so this initial modeset uses the synchronous backend call. This path
+accepts only initialization, framebuffer and cursor-hide properties on the
+current output.
+It supplies no presentation receipt and leaves all startup and input fences in
+force. Protected review still requires a separate correlated hardware frame on
+every enabled output.
+
 First ordinary frames have a separate native tracker kind from protected owner
 review/PAM content and opaque safety frames. Neither protected kind can satisfy
 the ordinary-frame comparison. A comparison receipt retains the original wall
