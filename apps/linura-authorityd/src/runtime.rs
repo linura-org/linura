@@ -75,19 +75,24 @@ impl ManagedRuntime {
             channel: self.session_channel.clone(),
             principal: PrincipalId::new(context.principal.as_str()).map_err(|e| e.to_string())?,
         };
-        self.control
+        let mut control = self
+            .control
             .lock()
-            .map_err(|_| "managed Control state is poisoned")?
-            .decide_display_layout(
-                context.principal,
-                context.actor,
-                &request_id,
-                action,
-                &approval,
-                &mut self.session_executor,
-                &mut self.session_verifier,
-            )
-            .map_err(|e| e.to_string())
+            .map_err(|_| "managed Control state is poisoned")?;
+        self.session_channel
+            .with_display_decision_peer(&approval.principal, || {
+                control
+                    .decide_display_layout(
+                        context.principal,
+                        context.actor,
+                        &request_id,
+                        action,
+                        &approval,
+                        &mut self.session_executor,
+                        &mut self.session_verifier,
+                    )
+                    .map_err(|e| e.to_string())
+            })
     }
 
     pub(crate) fn open(
