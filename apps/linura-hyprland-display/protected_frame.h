@@ -5,6 +5,49 @@
 
 namespace Linura::HyprlandDisplay {
 
+// Review content and native scanout completion have separate lifetimes. An
+// owner can have sent its last review buffer before the compositor retires
+// that review and enters an opaque write. Dispatch can deliver that commit
+// afterwards. It can neither fault an opaque write nor bind new content.
+class ProtectedSurfaceContent final
+{
+  public:
+    enum class Commit { Retired, Invalid, First, Updated };
+
+    [[nodiscard]] bool acknowledge() noexcept
+    {
+        if (acknowledged_)
+            return false;
+        acknowledged_ = true;
+        return true;
+    }
+    [[nodiscard]] Commit commit(bool reviewActive, bool validBuffer) noexcept
+    {
+        if (!reviewActive)
+            return Commit::Retired;
+        if (!acknowledged_ || !validBuffer)
+            return Commit::Invalid;
+        const auto result = committed_ ? Commit::Updated : Commit::First;
+        committed_ = true;
+        return result;
+    }
+    [[nodiscard]] bool acknowledged() const noexcept
+    {
+        return acknowledged_;
+    }
+    [[nodiscard]] bool committed() const noexcept
+    {
+        return committed_;
+    }
+    void invalidate() noexcept
+    {
+        acknowledged_ = committed_ = false;
+    }
+
+  private:
+    bool acknowledged_ = false, committed_ = false;
+};
+
 // One actual native output, not wire assertions. A rendered safety frame may
 // hide the ordinary scene, but can NEVER attest the owner's review/PAM content.
 // The adapter supplies buffer identity, queued commit result and hardware event
