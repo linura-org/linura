@@ -118,6 +118,24 @@ For a missing local pin, first run `python3 tools/codex/doctor.py --profile core
 remains a blocked gate. It performs bounded, non-installing probes and emits
 only named check results and fixed remediation text. It always includes the core
 profile. Nonzero status means the selected readiness profile is incomplete.
+
+On an already provisioned host, refresh dependency inputs when switching to a
+checkout with a different lockfile or after cache eviction. Run this during
+environment maintenance with the same `CARGO_HOME` the task will use.
+
+```bash
+bash scripts/maintain_codex_environment.sh --cargo-inputs-only
+bash scripts/preflight_codex_environment.sh
+```
+
+An unset or empty `CARGO_HOME` selects `$HOME/.cargo`. A relative value is
+resolved from the workspace root. Maintenance uses Cargo's existing cache and
+verifies all locked inputs, including target-specific dependencies such as
+`sqlite-wasm-rs`. A complete warm cache passes offline. For a checksum failure,
+stop processes using that cache and remove only the reported archive and its
+matching extracted crate directory before rerunning maintenance. A lockfile
+resolution failure requires inspecting the manifests and lockfile.
+
 `--all` inventories all profiles, including editor, VM, visual and the separate
 Arch image-builder requirements; an ordinary coding container is not expected to
 satisfy all of them. The editor profile validates QML runtime imports and actually

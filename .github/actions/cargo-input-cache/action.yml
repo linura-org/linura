@@ -1,5 +1,5 @@
 name: Cache Cargo dependency inputs
-description: Restore immutable Cargo registry and git dependency inputs without caching Linura build outputs.
+description: Restore, provision, and verify exact Cargo dependency inputs.
 inputs:
   namespace:
     description: Stable repository-owned cache namespace.
@@ -26,6 +26,8 @@ runs:
         test -f Cargo.lock
         test -f rust-toolchain.toml
         test -f "$GITHUB_ACTION_PATH/action.yml"
+        test -f tools/codex/cargo_inputs.py
+        test "${CARGO_HOME:-$HOME/.cargo}" = "$HOME/.cargo"
 
     - id: cache
       name: Restore exact Cargo dependency inputs
@@ -35,4 +37,13 @@ runs:
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
           ~/.cargo/git/db
-        key: linura-${{ inputs.namespace }}-cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.rust-version }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.github/actions/cargo-input-cache/action.yml') }}
+        key: linura-${{ inputs.namespace }}-cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.rust-version }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml', '.github/actions/cargo-input-cache/action.yml', 'tools/codex/cargo_inputs.py') }}
+
+    - name: Provision and verify locked Cargo inputs
+      shell: bash
+      env:
+        LINURA_RUST_VERSION: ${{ inputs.rust-version }}
+      run: |
+        set -euo pipefail
+        export RUSTUP_TOOLCHAIN="$LINURA_RUST_VERSION"
+        python3 -I -S tools/codex/cargo_inputs.py provision

@@ -354,7 +354,22 @@ The machine-readable policy is `.github/actions/dependency-input-cache-policy.to
 
 The canonical CI job and step structure is also verified: conditional, skipped or failure-suppressed builds and checks cannot silently satisfy the policy. The QML source-build script has its own reviewed fingerprint; ordinary unrelated CI changes do not require re-pinning it. A fingerprint update requires a deliberate code and adversarial review, not automatic acceptance.
 
-Cache bytes are untrusted: the cache service does not sign the stored content. APT validates package integrity against signed repository metadata during normal installation, while Cargo continues to enforce the lockfile and crate checksums. Pull-request caches are scoped to their merge refs and do not automatically accelerate unrelated PRs; a trusted default-branch run can warm shared inputs.
+Cache bytes are untrusted. APT validates package integrity against signed
+repository metadata during normal installation. The existing Cargo input cache
+action, Codex setup, and dependency-only maintenance share the all-target locked
+metadata and archive verifier. It checks each registry archive SHA-256 against
+`Cargo.lock` in the registry selected by Cargo, including on a warm cache hit.
+An independent offline resolution must cover the entire external lockfile
+inventory. CI caches only the Cargo registry index, archives and Git object
+database, and extracts and builds dependencies on the exact checkout.
+Pull-request caches are scoped to their merge refs and do not automatically
+accelerate unrelated PRs. A trusted default-branch run can warm shared inputs.
+
+Dependency-input maintenance disables Cargo's automatic cleanup for its own
+invocation. The host retains its existing shared-cache cleanup policy. Run
+dependency-only maintenance after a lockfile change or before reusing a cache
+subject to eviction. An offline preflight fails if an input is missing or its
+archive checksum has changed.
 
 The routing report sets `qualification_evidence` to false. Qualified records
 must independently bind the exact source SHA, environment/image and toolchain,

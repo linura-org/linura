@@ -292,7 +292,7 @@ def hyprland_build_checks(env: dict[str, str]) -> list[Check]:
 def inventory(selected: set[str]) -> list[Check]:
     pins = versions()
     env = os.environ.copy()
-    cargo_home = Path(env.get("CARGO_HOME", str(Path.home() / ".cargo")))
+    cargo_home = ROOT / (env.get("CARGO_HOME") or Path.home() / ".cargo")
     tool_root = Path.home() / ".local/linura-tools"
     env["CARGO_HOME"] = str(cargo_home)
     env["PATH"] = f"{cargo_home}/bin:{Path.home()}/.local/bin:{env.get('PATH', '')}"
@@ -464,27 +464,22 @@ def inventory(selected: set[str]) -> list[Check]:
         ),
         "Run setup/maintenance to provision the digest-verified actionlint archive.",
     )
-    # Cargo metadata can emit megabytes of JSON. Its exit status establishes
-    # locked offline graph readiness; capturing that JSON is unnecessary.
     add(
         "core",
         "locked-offline-cargo-graph",
         probe_status(
             [
-                "rustup",
-                "run",
-                toolchain,
-                "cargo",
-                "metadata",
-                "--locked",
-                "--offline",
-                "--format-version",
-                "1",
+                sys.executable,
+                "-I",
+                "-S",
+                "tools/codex/cargo_inputs.py",
+                "verify",
             ],
-            env,
+            {**env, "RUSTUP_TOOLCHAIN": toolchain},
         ),
-        "Run maintenance at the selected checkout to warm its locked Cargo graph; "
-        "an offline failure cannot distinguish uncached dependencies from invalid metadata.",
+        "Run strict preflight for details. For missing inputs, run "
+        "bash scripts/maintain_codex_environment.sh --cargo-inputs-only "
+        "at the selected checkout during environment maintenance.",
         failure_status="unverified",
     )
 

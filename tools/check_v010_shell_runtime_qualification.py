@@ -551,8 +551,7 @@ def validate(root: Path) -> list[str]:
         "qualification/v010/shell-runtime/prepare-substrate.sh",
         "qualification/v010/shell-runtime/verify-substrate.py",
         "fail-on-cache-miss: true",
-        "Restore Cargo dependency cache",
-        "linura-cargo-deps-v1-",
+        "Restore Cargo dependency inputs",
         "RELEASE_TARGET: x86_64-unknown-linux-gnu",
         "Establish release-compatible Rust build envelope",
         "SOURCE_DATE_EPOCH=%s",
@@ -962,16 +961,26 @@ def validate(root: Path) -> list[str]:
             "- name: Verify roadmap, support and v0.10 qualification contracts",
         ),
     ):
-        if "- name: Restore Cargo dependency cache" in cache_workflow:
-            cache_block = cache_workflow.split(
-                "- name: Restore Cargo dependency cache", 1
-            )[1].split(build_marker, 1)[0]
-            if re.search(r"(?m)^\s+target/?\s*$", cache_block):
-                failures.append(
-                    f"shell runtime {label} Cargo cache must not contain Linura build outputs"
-                )
+        cache_step = (
+            "      - name: Restore Cargo dependency inputs\n"
+            "        uses: ./.github/actions/cargo-input-cache\n"
+            "        with:\n"
+            "          namespace: canonical-ci\n"
+            "          rust-version: ${{ env.RUST_VERSION }}\n\n"
+        )
+        before_build = cache_workflow.split(build_marker, 1)[0]
+        if (
+            cache_workflow.count("uses: ./.github/actions/cargo-input-cache") != 1
+            or cache_step not in before_build
+        ):
+            failures.append(
+                f"shell runtime {label} must use the reviewed Cargo input cache "
+                "before building, without Linura build outputs"
+            )
 
     parent_fragments = (
+        '".github/actions/cargo-input-cache/**"',
+        '"tools/codex/cargo_inputs.py"',
         '".github/workflows/v010-shell-runtime-qualification.yml"',
         '"contracts/v010-shell-runtime-qualification.toml"',
         '"contracts/v010-shell-runtime-substrate.toml"',
