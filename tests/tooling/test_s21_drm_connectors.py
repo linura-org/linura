@@ -84,6 +84,7 @@ class LayoutCaseTests(unittest.TestCase):
             b"S21 qualification continuation retire-final",
             b"S21 display failure stages owner-wire-denied,compositor-wire-status",
             b"S21 display failure stages control-display-consumed,root-checkpoint-witness,executor-owner-refused",
+            b"S21 display failure stages root-uevent-power,root-begin-kernel,executor-begin-call",
             b"S21 layout qualification refused: S21 display receipt phase refused (indeterminate)",
         ]
         reading = io.BytesIO(

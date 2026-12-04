@@ -1,6 +1,7 @@
 //! Fresh fixed-service attestation for the narrow prepared handoff. Correlation
 //! hashes alone are never permission to call the executor.
 use std::collections::HashMap;
+use std::io::{self, Write};
 use std::time::Duration;
 use std::time::Instant;
 
@@ -1660,32 +1661,47 @@ impl NativeSessionChannel {
         method: &str,
         body: &B,
     ) -> Result<(), String> {
-        self.require_role(NativeSessionRole::Executor)?;
+        let report_begin = |stage: &str| {
+            if method == "Begin" {
+                let _ = writeln!(io::stderr(), "linura-s21-display: {stage}");
+            }
+        };
+        self.require_role(NativeSessionRole::Executor)
+            .inspect_err(|_| report_begin("executor-begin-role"))?;
         let started = Instant::now();
-        let identity = self.trusted_service(NativeSessionRole::DisplayProtection, started)?;
-        let reply = self.call(
-            &identity.sender,
-            "/org/linura/DisplayProtection1",
-            "org.linura.DisplayProtection1",
-            method,
-            body,
-            started,
-        )?;
+        let identity = self
+            .trusted_service(NativeSessionRole::DisplayProtection, started)
+            .inspect_err(|_| report_begin("executor-begin-root-peer"))?;
+        let reply = self
+            .call(
+                &identity.sender,
+                "/org/linura/DisplayProtection1",
+                "org.linura.DisplayProtection1",
+                method,
+                body,
+                started,
+            )
+            .inspect_err(|_| report_begin("executor-begin-call"))?;
         if reply
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != identity.sender)
             || reply.body().signature().to_string() != "b"
         {
+            report_begin("executor-begin-reply");
             return Err("display protection peer or reply is unavailable".into());
         }
-        let (verified,): (bool,) = reply
-            .body()
-            .deserialize()
-            .map_err(|_| "display protection reply is malformed")?;
+        let (verified,): (bool,) = reply.body().deserialize().map_err(|_| {
+            report_begin("executor-begin-reply");
+            "display protection reply is malformed"
+        })?;
         if !verified
-            || self.trusted_service(NativeSessionRole::DisplayProtection, started)? != identity
+            || self
+                .trusted_service(NativeSessionRole::DisplayProtection, started)
+                .inspect_err(|_| report_begin("executor-begin-recheck"))?
+                != identity
         {
+            report_begin("executor-begin-recheck");
             return Err("original display protection is unavailable; no retry".into());
         }
         Ok(())

@@ -2300,22 +2300,34 @@ impl ProtectionPort for NativeProtection {
         Ok((OwnedFd::from(std::os::fd::OwnedFd::from(native)), ordinary))
     }
     fn begin(&self, sender: &str, digest: ComponentDigest) -> zbus::fdo::Result<bool> {
-        self.admit(sender)?;
-        let mut admission = self.admission.try_lock().map_err(|_| unavailable())?;
+        let refuse = |stage: &str| {
+            let _ = writeln!(std::io::stderr(), "linura-s21-display: {stage}");
+            unavailable()
+        };
+        self.admit(sender).inspect_err(|_| {
+            let _ = writeln!(std::io::stderr(), "linura-s21-display: root-begin-peer");
+        })?;
+        let mut admission = self
+            .admission
+            .try_lock()
+            .map_err(|_| refuse("root-begin-busy"))?;
         let pending = &mut admission.pending;
         // Only never-dispatched subscriptions expire. Persisted attempts,
         // inhibitors and original witnesses have no automatic TTL cleanup.
         pending.retain(|_, value| value.started.elapsed() < ORIGINAL_PROBE);
         let key = digest.to_hex();
         if pending.len() >= MAX_PENDING || pending.contains_key(&key) {
-            return Err(unavailable());
+            return Err(refuse("root-begin-reservation"));
         }
         let started = Instant::now();
-        let subscription = NativeDisplayKernelSubscription::begin().map_err(|_| unavailable())?;
+        let subscription =
+            NativeDisplayKernelSubscription::begin().map_err(|_| refuse("root-begin-kernel"))?;
         if started.elapsed() >= ORIGINAL_PROBE {
-            return Err(unavailable());
+            return Err(refuse("root-begin-deadline"));
         }
-        self.admit(sender)?;
+        self.admit(sender).inspect_err(|_| {
+            let _ = writeln!(std::io::stderr(), "linura-s21-display: root-begin-recheck");
+        })?;
         pending.insert(
             key,
             Pending {
