@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, IoSliceMut, Write};
 use std::os::fd::OwnedFd;
 
-use rustix::fs::{self, FileType, Mode, OFlags, ResolveFlags};
+use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, StatxFlags};
 use rustix::net::netlink::SocketAddrNetlink;
 use rustix::net::{self, RecvAncillaryBuffer, RecvFlags, ReturnFlags};
 
@@ -38,34 +38,57 @@ fn text(fd: &OwnedFd) -> Result<String, String> {
     let raw = std::str::from_utf8(&bytes[..len]).map_err(|_| unavailable())?;
     Ok(raw.strip_suffix('\n').ok_or_else(unavailable)?.to_owned())
 }
-fn attribute(directory: &OwnedFd, name: &str) -> Result<OwnedFd, String> {
-    let fd = fs::openat(directory, name, READ, Mode::empty()).map_err(|_| unavailable())?;
+fn mount_id(fd: &OwnedFd) -> Result<u64, String> {
+    let stat =
+        fs::statx(fd, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID).map_err(|_| unavailable())?;
+    if stat.stx_mask & StatxFlags::MNT_ID.bits() == 0 || stat.stx_mnt_id == 0 {
+        return Err(unavailable());
+    }
+    Ok(stat.stx_mnt_id)
+}
+
+fn sys_entry(
+    directory: &OwnedFd,
+    name: &str,
+    mount: u64,
+    kind: FileType,
+) -> Result<OwnedFd, String> {
+    if name.is_empty() || matches!(name, "." | "..") || name.contains('/') {
+        return Err(unavailable());
+    }
+    let flags = if kind == FileType::Directory {
+        READ | OFlags::DIRECTORY
+    } else {
+        READ | OFlags::NONBLOCK
+    };
+    let fd = fs::openat(directory, name, flags, Mode::empty()).map_err(|_| unavailable())?;
     let stat = fs::fstat(&fd).map_err(|_| unavailable())?;
-    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+    if FileType::from_raw_mode(stat.st_mode) != kind
         || stat.st_uid != 0
         || stat.st_mode & 0o022 != 0
-        || fs::fstatfs(&fd).map_err(|_| unavailable())?.f_type as u64 != SYSFS_MAGIC
+        || mount_id(&fd)? != mount
     {
         return Err(unavailable());
     }
     Ok(fd)
 }
-fn sys_directory(sys: &OwnedFd, relative: &str) -> Result<OwnedFd, String> {
-    // The kernel class symlink is expected. Resolve it ONLY beneath the held
-    // real sysfs mount; never follow a magic link or an escaping filesystem.
-    let fd = fs::openat2(
-        sys,
-        relative,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS | ResolveFlags::NO_XDEV,
-    )
-    .map_err(|_| unavailable())?;
-    let stat = fs::fstat(&fd).map_err(|_| unavailable())?;
-    if stat.st_uid != 0 || stat.st_mode & 0o022 != 0 {
-        return Err(unavailable());
+fn attribute(directory: &OwnedFd, name: &str, mount: u64) -> Result<OwnedFd, String> {
+    sys_entry(directory, name, mount, FileType::RegularFile)
+}
+fn sys_directory(sys: &OwnedFd, relative: &str, mount: u64) -> Result<OwnedFd, String> {
+    // RestrictSUIDSGID blocks openat2 in the packaged Root service. Walk
+    // descriptors without following links and require the original mount at
+    // every step, including bind mounts with the same device number.
+    let mut current = None;
+    for name in relative.split('/') {
+        current = Some(sys_entry(
+            current.as_ref().unwrap_or(sys),
+            name,
+            mount,
+            FileType::Directory,
+        )?);
     }
-    Ok(fd)
+    current.ok_or_else(unavailable)
 }
 
 #[derive(Debug)]
@@ -146,6 +169,7 @@ impl Stream {
 pub struct NativeDisplayKernelSubscription {
     began_boot_ms: u64,
     sys: OwnedFd,
+    sys_mount: u64,
     sequence: OwnedFd,
     socket: OwnedFd,
     stream: Stream,
@@ -158,10 +182,10 @@ struct PowerEpoch {
     expected: [u64; 2],
 }
 impl PowerEpoch {
-    fn capture(sys: &OwnedFd) -> Result<Self, String> {
-        let directory = sys_directory(sys, "power/suspend_stats")?;
-        let success = attribute(&directory, "success")?;
-        let fail = attribute(&directory, "fail")?;
+    fn capture(sys: &OwnedFd, mount: u64) -> Result<Self, String> {
+        let directory = sys_directory(sys, "power/suspend_stats", mount)?;
+        let success = attribute(&directory, "success", mount)?;
+        let fail = attribute(&directory, "fail", mount)?;
         let expected = [number(&text(&success)?)?, number(&text(&fail)?)?];
         let epoch = Self {
             success,
@@ -199,9 +223,11 @@ impl NativeDisplayKernelSubscription {
         {
             return Err(report("root-uevent-sysfs"));
         }
-        let kernel = sys_directory(&sys, "kernel").map_err(|_| report("root-uevent-sequence"))?;
-        let sequence =
-            attribute(&kernel, "uevent_seqnum").map_err(|_| report("root-uevent-sequence"))?;
+        let sys_mount = mount_id(&sys).map_err(|_| report("root-uevent-sysfs"))?;
+        let kernel =
+            sys_directory(&sys, "kernel", sys_mount).map_err(|_| report("root-uevent-sequence"))?;
+        let sequence = attribute(&kernel, "uevent_seqnum", sys_mount)
+            .map_err(|_| report("root-uevent-sequence"))?;
         let socket = net::socket_with(
             net::AddressFamily::NETLINK,
             net::SocketType::DGRAM,
@@ -216,10 +242,12 @@ impl NativeDisplayKernelSubscription {
         let initial = text(&sequence)
             .and_then(|value| number(&value))
             .map_err(|_| report("root-uevent-sequence"))?;
-        let power = PowerEpoch::capture(&sys).map_err(|_| report("root-uevent-power"))?;
+        let power =
+            PowerEpoch::capture(&sys, sys_mount).map_err(|_| report("root-uevent-power"))?;
         Ok(Self {
             began_boot_ms: crate::owner::boot_ms()?,
             sys,
+            sys_mount,
             sequence,
             socket,
             stream: Stream {
@@ -274,7 +302,7 @@ impl NativeDisplayKernelSubscription {
             if output[0] != 226 || output[1] > 63 || output[2] == 0 || !unique.insert(*output) {
                 return Err(unavailable());
             }
-            let (connector, ancestors) = Connector::capture(&self.sys, *output)?;
+            let (connector, ancestors) = Connector::capture(&self.sys, self.sys_mount, *output)?;
             self.stream.ancestors.extend(ancestors);
             connectors.push(connector);
         }
@@ -297,20 +325,17 @@ struct Connector {
     expected: [u32; 3],
 }
 impl Connector {
-    fn capture(sys: &OwnedFd, expected: [u32; 3]) -> Result<(Self, BTreeSet<String>), String> {
+    fn capture(
+        sys: &OwnedFd,
+        mount: u64,
+        expected: [u32; 3],
+    ) -> Result<(Self, BTreeSet<String>), String> {
         let card_name = format!("card{}", expected[1]);
-        let card = sys_directory(sys, &format!("class/drm/{card_name}"))?;
-        let link = fs::readlinkat(sys, format!("class/drm/{card_name}"), Vec::new())
-            .map_err(|_| unavailable())?;
-        let path =
-            std::path::Path::new("class/drm").join(link.to_str().map_err(|_| unavailable())?);
-        let (relative, ancestors) = card_path(&path)?;
-        let direct = sys_directory(sys, &relative)?;
-        let original = fs::fstat(&card).map_err(|_| unavailable())?;
-        let resolved = fs::fstat(&direct).map_err(|_| unavailable())?;
-        if (original.st_dev, original.st_ino) != (resolved.st_dev, resolved.st_ino) {
-            return Err(unavailable());
-        }
+        let class = sys_directory(sys, "class/drm", mount)?;
+        let link = fs::readlinkat(&class, &card_name, Vec::new()).map_err(|_| unavailable())?;
+        let (relative, ancestors) =
+            card_path(link.to_str().map_err(|_| unavailable())?, &card_name)?;
+        let card = sys_directory(sys, relative, mount)?;
         let mut found = None;
         let mut count = 0;
         for entry in fs::Dir::read_from(&card).map_err(|_| unavailable())? {
@@ -330,9 +355,8 @@ impl Connector {
             {
                 return Err(unavailable());
             }
-            let directory = fs::openat(&card, name, READ | OFlags::DIRECTORY, Mode::empty())
-                .map_err(|_| unavailable())?;
-            let id = attribute(&directory, "connector_id")?;
+            let directory = sys_entry(&card, name, mount, FileType::Directory)?;
+            let id = attribute(&directory, "connector_id", mount)?;
             if number(&text(&id)?)? != u64::from(expected[2]) {
                 continue;
             }
@@ -340,14 +364,17 @@ impl Connector {
                 return Err(unavailable());
             }
             found = Some(Self {
-                dev: attribute(&card, "dev")?,
+                dev: attribute(&card, "dev", mount)?,
                 id,
-                status: attribute(&directory, "status")?,
+                status: attribute(&directory, "status", mount)?,
                 expected,
             });
         }
         let connector = found.ok_or_else(unavailable)?;
         connector.verify()?;
+        if fs::readlinkat(&class, &card_name, Vec::new()).map_err(|_| unavailable())? != link {
+            return Err(unavailable());
+        }
         Ok((connector, ancestors))
     }
     fn verify(&self) -> Result<(), String> {
@@ -361,26 +388,24 @@ impl Connector {
     }
 }
 
-fn card_path(path: &std::path::Path) -> Result<(String, BTreeSet<String>), String> {
-    use std::path::Component;
-    let mut names = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(name) => {
-                let name = name.to_str().ok_or_else(unavailable)?;
-                if name.len() > 255 || name.bytes().any(|b| b.is_ascii_control()) {
-                    return Err(unavailable());
-                }
-                names.push(name);
-            }
-            Component::ParentDir if names.pop().is_some() => (),
-            _ => return Err(unavailable()),
-        }
-    }
-    if names.len() < 3 || names.len() > 64 || names[0] != "devices" {
+fn card_path<'a>(link: &'a str, card_name: &str) -> Result<(&'a str, BTreeSet<String>), String> {
+    // sysfs exposes this fixed class entry as a two-parent relative link into
+    // devices. Interpret its text without asking the kernel to follow it.
+    let relative = link.strip_prefix("../../").ok_or_else(unavailable)?;
+    let names = relative.split('/').collect::<Vec<_>>();
+    if names.len() < 4
+        || names.len() > 64
+        || names[0] != "devices"
+        || !names.ends_with(&["drm", card_name])
+        || names.iter().any(|name| {
+            name.is_empty()
+                || matches!(*name, "." | "..")
+                || name.len() > 255
+                || name.bytes().any(|b| b.is_ascii_control())
+        })
+    {
         return Err(unavailable());
     }
-    let relative = names.join("/");
     let mut ancestors = BTreeSet::new();
     for length in 2..=names.len() {
         ancestors.insert(format!("/{}", names[..length].join("/")));
