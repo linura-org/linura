@@ -102,7 +102,7 @@ class PinnedBackend final : public Backend
     {
         WP<Aquamarine::IOutput> output;
         std::shared_ptr<NativeOutputCommitHistory> history;
-        CHyprSignalListener result;
+        CHyprSignalListener result, commit;
     };
     std::map<OutputKey, std::unique_ptr<OutputCommitObserver>> outputCommitObservers;
     std::uint64_t generation = 1, securityEpoch = 1, nextHandle = 1;
@@ -162,8 +162,9 @@ class PinnedBackend final : public Backend
             if (!liveOutput || found->second->output.lock() != liveOutput ||
                 binding.monitor.lock() != monitorFor(head.key))
                 return std::nullopt;
-            const auto high = found->second->history->highWater();
-            if (!high)
+            const auto high = head.current.enabled ? found->second->history->highWater()
+                                                  : found->second->history->commitNotices();
+            if (!high || *high == 0)
                 return std::nullopt;
             result.push_back({head.key, *high});
         }
@@ -936,6 +937,11 @@ class PinnedBackend final : public Backend
             auto observer = std::make_unique<OutputCommitObserver>();
             observer->output = binding.output;
             observer->history = std::make_shared<NativeOutputCommitHistory>();
+            observer->commit = native->events.commit.listen(
+                [weak = std::weak_ptr<NativeOutputCommitHistory>(observer->history)] {
+                    if (const auto history = weak.lock())
+                        history->observeCommitNotice();
+                });
             observer->result = native->events.commitResult.listen(
                 [weak = std::weak_ptr<NativeOutputCommitHistory>(observer->history)](
                     const Aquamarine::IOutput::SCommitResult &event) {
@@ -1598,6 +1604,16 @@ Monitor::CMonitor *nativeOutputMonitor(OutputKey key)
 {
     const auto monitor = backend ? backend->monitorFor(key) : nullptr;
     return monitor.get();
+}
+std::optional<std::uint64_t> nativeOutputCommitNotices(OutputKey key, Monitor::CMonitor *monitor)
+{
+    if (!backend || !monitor || !monitor->m_output || nativeOutputMonitor(key) != monitor)
+        return std::nullopt;
+    const auto observer = backend->outputCommitObservers.find(key);
+    if (observer == backend->outputCommitObservers.end() ||
+        observer->second->output.lock() != monitor->m_output)
+        return std::nullopt;
+    return observer->second->history->commitNotices();
 }
 const std::string &compositorInstance()
 {

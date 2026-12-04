@@ -275,6 +275,16 @@ def patch_sources(inputs: dict[str, str], upstream_commit: str) -> dict[str, str
         "    if (!Linura::HyprlandDisplay::protectedDisplayActive())\n"
         "        Event::bus()->m_events.monitor.preCommit.emit(m_owner->m_self.lock());",
     )
+    text = replace_exact(
+        text,
+        "    const auto RULE = &pMonitorRule;\n\n    // if it's disabled, disable and ignore\n",
+        "    const auto RULE = &pMonitorRule;\n\n"
+        "    // A protected re-enable must test the actual enabled native mode.\n"
+        "    if (!RULE->m_disabled && Linura::HyprlandDisplay::ownedModesetInProgress() &&\n"
+        "        !m_output->state->state().enabled)\n"
+        "        m_output->state->setEnabled(true);\n\n"
+        "    // if it's disabled, disable and ignore\n",
+    )
     # A same-fourcc framebuffer from the previous mode is ineligible for a
     # protected write, even if ordinary Hyprland would retain it.
     text = replace_exact(
@@ -282,7 +292,8 @@ def patch_sources(inputs: dict[str, str], upstream_commit: str) -> dict[str, str
         "    ensureBufferPresent();\n",
         "    const auto& pending = m_owner->m_output->state->state();\n"
         "    if (Linura::HyprlandDisplay::ownedModesetInProgress() && pending.enabled &&\n"
-        "        (pending.committed & Aquamarine::COutputState::AQ_OUTPUT_STATE_MODE)) {\n"
+        "        (pending.committed & (Aquamarine::COutputState::AQ_OUTPUT_STATE_MODE |\n"
+        "                              Aquamarine::COutputState::AQ_OUTPUT_STATE_ENABLED))) {\n"
         "        if (!Linura::HyprlandDisplay::stageOwnedModesetBuffer(*m_owner->m_output)) {\n"
         '            std::fputs("linura-s21-display: compositor-modeset-buffer-refused\\n", stderr);\n'
         "            Linura::HyprlandDisplay::commitObserved(m_owner, false);\n"

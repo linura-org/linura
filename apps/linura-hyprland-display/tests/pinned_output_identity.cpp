@@ -155,6 +155,25 @@ TEST(LinuraProtectedModeset, ReplacesStaleSameFormatBufferAndSkipsUnavailableSca
     available->backendUnpin();
 }
 
+TEST(LinuraProtectedModeset, DisableAcceptsOnlyTheExactNativeProperties)
+{
+    Output output;
+    EXPECT_FALSE(stagedProtectedDisable(output, false));
+    output.state->setEnabled(false);
+    EXPECT_TRUE(stagedProtectedDisable(output, true));
+    EXPECT_TRUE(stagedProtectedDisable(output, false));
+    output.state->setAdaptiveSync(true);
+    EXPECT_FALSE(stagedProtectedDisable(output, false));
+    output.state->setAdaptiveSync(false);
+    EXPECT_TRUE(stagedProtectedDisable(output, false));
+    EXPECT_FALSE(stagedProtectedDisable(output, true));
+    output.state->setEnabled(true);
+    EXPECT_FALSE(stagedProtectedDisable(output, false));
+    output.state->setEnabled(false);
+    output.state->setGammaLut({100, 100, 100});
+    EXPECT_FALSE(stagedProtectedDisable(output, false));
+}
+
 void initialize(Output &output)
 {
     output.name = "DP-1";

@@ -13,17 +13,26 @@ int main()
     assert(!one.faulted());
     assert(!one.highWater());
     assert(!two.highWater());
+    assert(one.commitNotices() == std::optional<std::uint64_t>{0});
+    one.observeCommitNotice();
+    assert(one.commitNotices() == std::optional<std::uint64_t>{1});
+    assert(two.commitNotices() == std::optional<std::uint64_t>{0});
     assert(one.observe(7, true));
     assert(one.highWater() == std::optional<std::uint64_t>{7});
     assert(two.observe(4, true));
     assert(two.highWater() == std::optional<std::uint64_t>{4});
     assert(one.observe(8, true));
     assert(one.highWater() == std::optional<std::uint64_t>{8});
+    assert(one.commitNotices() == std::optional<std::uint64_t>{1});
+    one.observeCommitNotice();
+    assert(one.commitNotices() == std::optional<std::uint64_t>{2});
+    assert(one.highWater() == std::optional<std::uint64_t>{8});
     assert(two.highWater() == std::optional<std::uint64_t>{4});
     // A duplicate or out-of-order native result poisons only its own output.
     assert(!one.observe(8, true));
     assert(one.faulted());
     assert(!one.highWater());
+    assert(!one.commitNotices());
     assert(!one.observe(9, true));
     assert(two.observe(5, true));
     assert(two.highWater() == std::optional<std::uint64_t>{5});
@@ -59,6 +68,7 @@ int main()
     // A new history never borrows another native output's old commit counter.
     NativeOutputCommitHistory replaced;
     assert(!replaced.highWater());
+    assert(replaced.commitNotices() == std::optional<std::uint64_t>{0});
     assert(replaced.observe(2, true));
     assert(replaced.highWater() == std::optional<std::uint64_t>{2});
     return 0;
