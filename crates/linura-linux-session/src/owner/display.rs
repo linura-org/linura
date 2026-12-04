@@ -33,7 +33,7 @@ pub use approval::{
 mod continuation;
 mod decision;
 mod safety;
-pub use decision::NativeDisplayDecisionRequest;
+pub use decision::{NativeDisplayDecisionBinding, NativeDisplayDecisionRequest};
 pub use safety::NativeDisplaySafetyRequest;
 mod image;
 mod power;

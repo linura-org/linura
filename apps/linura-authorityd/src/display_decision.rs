@@ -2,7 +2,9 @@
 //! Original Apply approval/Polkit cannot substitute for this native receipt.
 use linura_control::{DisplayContinuationAction, DisplayDecisionChallenge, TrustedDisplayDecision};
 use linura_core::PrincipalId;
-use linura_linux_session::{NativeDisplayDecisionRequest, NativeSessionChannel};
+use linura_linux_session::{
+    NativeDisplayDecisionBinding, NativeDisplayDecisionRequest, NativeSessionChannel,
+};
 use std::thread;
 use std::time::Duration;
 
@@ -30,14 +32,8 @@ pub(crate) fn authorize(
         challenge.deadline_unix_ms(),
         challenge.action() == DisplayContinuationAction::Confirm,
     )?;
-    complete(
-        &Production {
-            channel,
-            request: &request,
-        },
-        &|| request.remaining(),
-        &thread::sleep,
-    )?;
+    let binding = channel.bind_display_decision(&request)?;
+    complete(&binding, &|| request.remaining(), &thread::sleep)?;
     Ok(TrustedDisplayDecision::from_protected_boundary(
         principal.clone(),
         challenge,
@@ -89,22 +85,18 @@ fn complete<P: Port>(
     pending.consumed = true;
     Ok(())
 }
-struct Production<'a> {
-    channel: &'a NativeSessionChannel,
-    request: &'a NativeDisplayDecisionRequest,
-}
-impl Port for Production<'_> {
+impl Port for NativeDisplayDecisionBinding<'_> {
     fn arm(&self) -> Result<bool, String> {
-        self.channel.arm_display_decision(self.request)
+        NativeDisplayDecisionBinding::arm(self)
     }
     fn ready(&self) -> Result<bool, String> {
-        self.channel.display_decision_ready(self.request)
+        NativeDisplayDecisionBinding::ready(self)
     }
     fn consume(&self) -> Result<bool, String> {
-        self.channel.consume_display_decision(self.request)
+        NativeDisplayDecisionBinding::consume(self)
     }
     fn cancel(&self) {
-        let _cancelled_or_unavailable = self.channel.cancel_display_decision(self.request);
+        let _cancelled_or_unavailable = NativeDisplayDecisionBinding::cancel(self);
     }
 }
 

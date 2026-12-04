@@ -3,10 +3,10 @@
 mod display;
 pub use display::{
     KeptAdoptionPresentation, NativeDisplayApprovalBinding, NativeDisplayApprovalPurpose,
-    NativeDisplayApprovalRequest, NativeDisplayContinuation, NativeDisplayDecisionRequest,
-    NativeDisplayPowerFence, NativeDisplayRecoveryCheckpoint, NativeDisplayRetiredPowerFence,
-    NativeDisplaySafetyRequest, NativeDisplayStartupPeer, NativeDisplayStartupRequest,
-    NativeKeptAdoptionCheckpoint,
+    NativeDisplayApprovalRequest, NativeDisplayContinuation, NativeDisplayDecisionBinding,
+    NativeDisplayDecisionRequest, NativeDisplayPowerFence, NativeDisplayRecoveryCheckpoint,
+    NativeDisplayRetiredPowerFence, NativeDisplaySafetyRequest, NativeDisplayStartupPeer,
+    NativeDisplayStartupRequest, NativeKeptAdoptionCheckpoint,
 };
 mod polkit;
 mod sleep_fence;
