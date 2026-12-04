@@ -271,9 +271,11 @@ class NativeWaylandLock::Impl final
                protectedLast.bootMs - protectedStatusBootMs <= 250 && !protectedOutputs.empty() &&
                std::all_of(protectedOutputs.begin(), protectedOutputs.end(), [](const auto &item) {
                    const auto &output = *item.second;
+                   // Ready already attests presentation of this configure. A
+                   // coalesced redraw of the same revision does not retire it.
+                   // A new configure clears Ready and requires a new ack.
                    return output.displayRole &&
-                          (output.dormantDisplay ||
-                           (output.configured && !output.needsAck && !output.pending));
+                          (output.dormantDisplay || (output.configured && !output.needsAck));
                });
     }
     void cancelProtected()

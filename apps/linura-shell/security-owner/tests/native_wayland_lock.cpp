@@ -46,6 +46,8 @@ using namespace Linura::SecurityOwner;
 using namespace std::chrono_literals;
 
 namespace {
+constexpr unsigned char HoldProtectedBuffers = 97;
+constexpr unsigned char ReleaseProtectedBuffers = 98;
 constexpr unsigned char PauseProtectedStatus = 105;
 constexpr unsigned char ResumeProtectedStatus = 106;
 enum class Case {
@@ -243,6 +245,7 @@ struct WireServer final
     wl_resource *deferredLock = nullptr;
     std::string mapText;
     bool focusSent = false;
+    bool holdDisplayBuffers = false;
     uint32_t altGrMask = 0;
 
     static WireServer &owner(wl_resource *resource)
@@ -355,7 +358,9 @@ struct WireServer final
                 self.initialOutput = nullptr;
             }
         }
-        if (self.scenario == Case::ResizePressure && count <= 4) {
+        if (self.holdDisplayBuffers) {
+            self.retained.push_back(surface.buffer);
+        } else if (self.scenario == Case::ResizePressure && count <= 4) {
             self.retained.push_back(surface.buffer);
             if (count == 4) {
                 auto &role = *surface.role;
@@ -587,8 +592,17 @@ struct WireServer final
             assert(send(commands, &value, 1, MSG_NOSIGNAL) == 1);
             return;
         }
-        if (scenario == Case::DisplayPrompt && value >= 99 && value <= 104) {
-            if (value == 103) {
+        if (scenario == Case::DisplayPrompt && value >= HoldProtectedBuffers && value <= 104) {
+            if (value == HoldProtectedBuffers) {
+                assert(!holdDisplayBuffers && retained.empty());
+                holdDisplayBuffers = true;
+            } else if (value == ReleaseProtectedBuffers) {
+                assert(holdDisplayBuffers && retained.size() == 4);
+                holdDisplayBuffers = false;
+                for (auto *buffer : retained)
+                    wl_buffer_send_release(buffer);
+                retained.clear();
+            } else if (value == 103) {
                 sendKey(28);
                 sendKey(28); // Held/repeat: no fresh edge.
             } else if (value == 104)
@@ -1429,6 +1443,18 @@ void client(Case scenario, int descriptor, int commands)
                     // configure and be mistaken for post-presentation input.
                     assert(waitForNativeWaylandReady(display, 1000ms));
                 };
+                sendCommand(HoldProtectedBuffers);
+                const auto beforeRedraws = paints;
+                const auto inputLifetime = backend.protectedInteractionGeneration();
+                for (int redraw = 0; redraw < 5; ++redraw)
+                    backend.repaint();
+                assert(paints == beforeRedraws + 4); // Every bounded slot is in use.
+                const auto whileCoalesced = backend.protectedDisplayStatus();
+                assert(whileCoalesced && whileCoalesced->epoch == status->epoch &&
+                       whileCoalesced->phase == NativeDisplayPromptStatus::Phase::Ready);
+                assert(backend.protectedInputFocused() && entry->acceptsInput());
+                assert(backend.protectedInteractionGeneration() == inputLifetime);
+                sendCommand(ReleaseProtectedBuffers);
                 sendCommand(99);
                 waitUntil([&] { return revision.has_value(); });
                 assert(*revision > *selection && entry->preparedNativePromptMatches(*revision));
