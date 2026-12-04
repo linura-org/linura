@@ -3,7 +3,7 @@
 //! loss. Any uncertainty irreversibly invalidates the witness. No DRM master,
 //! scanout operation, restoration command or authority is exposed here.
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::IoSliceMut;
+use std::io::{self, IoSliceMut, Write};
 use std::os::fd::OwnedFd;
 
 use rustix::fs::{self, FileType, Mode, OFlags, ResolveFlags};
@@ -186,25 +186,37 @@ impl NativeDisplayKernelSubscription {
         if !rustix::process::geteuid().is_root() {
             return Err(unavailable());
         }
-        let sys =
-            fs::open("/sys", READ | OFlags::DIRECTORY, Mode::empty()).map_err(|_| unavailable())?;
-        if fs::fstatfs(&sys).map_err(|_| unavailable())?.f_type as u64 != SYSFS_MAGIC {
-            return Err(unavailable());
+        let report = |stage: &str| {
+            let _ = writeln!(io::stderr(), "linura-s21-display: {stage}");
+            unavailable()
+        };
+        let sys = fs::open("/sys", READ | OFlags::DIRECTORY, Mode::empty())
+            .map_err(|_| report("root-uevent-sysfs"))?;
+        if fs::fstatfs(&sys)
+            .map_err(|_| report("root-uevent-sysfs"))?
+            .f_type as u64
+            != SYSFS_MAGIC
+        {
+            return Err(report("root-uevent-sysfs"));
         }
-        let kernel = sys_directory(&sys, "kernel")?;
-        let sequence = attribute(&kernel, "uevent_seqnum")?;
+        let kernel = sys_directory(&sys, "kernel").map_err(|_| report("root-uevent-sequence"))?;
+        let sequence =
+            attribute(&kernel, "uevent_seqnum").map_err(|_| report("root-uevent-sequence"))?;
         let socket = net::socket_with(
             net::AddressFamily::NETLINK,
             net::SocketType::DGRAM,
             net::SocketFlags::CLOEXEC | net::SocketFlags::NONBLOCK,
             Some(net::netlink::KOBJECT_UEVENT),
         )
-        .map_err(|_| unavailable())?;
+        .map_err(|_| report("root-uevent-socket"))?;
         net::sockopt::set_socket_recv_buffer_size(&socket, 256 * 1024)
-            .map_err(|_| unavailable())?;
-        net::bind(&socket, &SocketAddrNetlink::new(0, 1)).map_err(|_| unavailable())?;
-        let initial = number(&text(&sequence)?)?;
-        let power = PowerEpoch::capture(&sys)?;
+            .map_err(|_| report("root-uevent-buffer"))?;
+        net::bind(&socket, &SocketAddrNetlink::new(0, 1))
+            .map_err(|_| report("root-uevent-bind"))?;
+        let initial = text(&sequence)
+            .and_then(|value| number(&value))
+            .map_err(|_| report("root-uevent-sequence"))?;
+        let power = PowerEpoch::capture(&sys).map_err(|_| report("root-uevent-power"))?;
         Ok(Self {
             began_boot_ms: crate::owner::boot_ms()?,
             sys,
