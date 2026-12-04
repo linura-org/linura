@@ -19,6 +19,7 @@ pub use kept_adoption::{
 };
 use linura_core::DisplayLayoutMaterial;
 use linura_observation::{ObservationAuthority, ObservationEnvelope, ObservedValue};
+use std::io::{self, Write};
 
 /// One synchronous history-read scope after both durable stores passed their
 /// full checks. It holds no approval, permit or current-provider evidence and
@@ -1249,6 +1250,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             native_baseline_guard: checkpoint.native_guard,
             predecessor: successor.map(DisplaySuccessorContext::into_predecessor),
         };
+        let _ = writeln!(io::stderr(), "linura-s21-display: control-apply-dispatch");
         match port.dispatch_layout(application, &request, deadline) {
             Ok(outcome) if outcome.dispatch_digest.to_hex() != dispatch_digest => {
                 return Err(ManagedLifecycleError::Contract(
@@ -1256,6 +1258,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 ));
             }
             Ok(outcome) if outcome.disposition == ExecutionDisposition::RejectedBeforeDispatch => {
+                let _ = writeln!(io::stderr(), "linura-s21-display: control-apply-rejected");
                 // The dispatch reservation was retained before calling the port.
                 // Without a separately durable rejection record, the same
                 // request must remain indeterminate across a process restart.
@@ -1267,7 +1270,11 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                     &principal_id,
                 ));
             }
-            _ => {} // Lost transport never authorizes retry or optimistic success.
+            Err(_) => {
+                // Lost transport never authorizes retry or optimistic success.
+                let _ = writeln!(io::stderr(), "linura-s21-display: control-apply-no-reply");
+            }
+            Ok(_) => {}
         }
         self.display_layout_status(principal, actor, &request.request_id, port, verifier)
     }
@@ -1361,6 +1368,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         {
             Ok(observation) => observation,
             Err(_) => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "linura-s21-display: control-attempt-unavailable"
+                );
                 return Ok(receipt(
                     &request,
                     reserved.deadline_unix_ms,
@@ -1379,8 +1390,11 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             } else {
                 DisplayVerificationTarget::Desired
             };
-            matches!(verifier.verify_layout(&request, target, after), Ok(result) if result.disposition == VerificationDisposition::Satisfied)
-                && attempt_state(&observed, &request, &dispatched).is_ok()
+            let satisfied = matches!(verifier.verify_layout(&request, target, after), Ok(result) if result.disposition == VerificationDisposition::Satisfied);
+            if !satisfied {
+                let _ = writeln!(io::stderr(), "linura-s21-display: control-verifier-refused");
+            }
+            satisfied && attempt_state(&observed, &request, &dispatched).is_ok()
         };
         let state = match state.as_str() {
             "restored" if verified(verifier, true) => {

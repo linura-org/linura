@@ -2,6 +2,7 @@
 //! Narrow prepared session effector. No planner, policy, authority journal,
 //! generic command, authentication response or caller-selected principal.
 
+use std::io::{self, Write};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -208,15 +209,46 @@ impl SessionDispatch for NativeSessionDispatch {
         // subscription after compositor death cannot replace this lifetime.
         self.channel
             .begin_display_protection(&binding.dispatch_digest)?;
+        let _ = writeln!(
+            io::stderr(),
+            "linura-s21-display: executor-protection-begun"
+        );
         let result = self.channel.dispatch_prepared_display(
             material,
             binding,
             deadline_unix_ms,
             native_baseline_guard,
-            |record| self.channel.reserve_display_protection(record),
+            |record| {
+                let reservation = self.channel.reserve_display_protection(record);
+                let _ = writeln!(
+                    io::stderr(),
+                    "linura-s21-display: {}",
+                    if reservation.is_ok() {
+                        "executor-checkpoint-ready"
+                    } else {
+                        "executor-checkpoint-refused"
+                    }
+                );
+                reservation
+            },
+        );
+        let _ = writeln!(
+            io::stderr(),
+            "linura-s21-display: {}",
+            if result.is_ok() {
+                "executor-owner-replied"
+            } else {
+                "executor-owner-refused"
+            }
         );
         self.channel
-            .verify_display_protection(&binding.dispatch_digest)?;
+            .verify_display_protection(&binding.dispatch_digest)
+            .inspect_err(|_| {
+                let _ = writeln!(
+                    io::stderr(),
+                    "linura-s21-display: executor-protection-refused"
+                );
+            })?;
         result
     }
 }

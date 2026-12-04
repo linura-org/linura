@@ -2344,9 +2344,17 @@ impl ProtectionPort for NativeProtection {
             return Err(unavailable());
         }
         startup.live().map_err(|_| unavailable())?;
+        let _ = writeln!(
+            std::io::stderr(),
+            "linura-s21-display: root-checkpoint-startup"
+        );
         self.witnesses
             .reserve_stored(&digest, payload, subscription, &self.channel)
             .map_err(|_| unavailable())?;
+        let _ = writeln!(
+            std::io::stderr(),
+            "linura-s21-display: root-checkpoint-witness"
+        );
         self.admit(sender)?;
         Ok(true)
     }

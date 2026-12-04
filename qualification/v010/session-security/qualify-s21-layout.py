@@ -434,6 +434,17 @@ def receipt(
     return validate_receipt(native.fields(raw), operation, resource, state)
 
 
+DISPLAY_RECEIPT_STATES = frozenset(
+    (
+        "not-dispatched",
+        "indeterminate",
+        "awaiting-confirmation",
+        "confirmed",
+        "restored",
+    )
+)
+
+
 def validate_receipt(
     value: dict[str, str], operation: str, resource: str, state: str
 ) -> dict[str, str]:
@@ -451,14 +462,17 @@ def validate_receipt(
         or value["request_id"] != request
         or re.fullmatch(r"transaction:v1:[0-9a-f]{64}", value["transaction_id"]) is None
         or value["resource"] != resource
-        or value["display_layout_state"] != state
         or re.fullmatch(r"[0-9]{1,20}", value["confirmation_expires_at_unix_ms"])
         is None
         or value["current_native_layout"] != "not-queried"
     ):
-        raise RuntimeError(
-            "S21 display receipt differs from the exact request or phase"
+        raise RuntimeError("S21 display receipt identity or schema refused")
+    observed_state = value["display_layout_state"]
+    if observed_state != state:
+        category = (
+            observed_state if observed_state in DISPLAY_RECEIPT_STATES else "unknown"
         )
+        raise RuntimeError(f"S21 display receipt phase refused ({category})")
     return value
 
 
@@ -2592,7 +2606,8 @@ def run(args: argparse.Namespace) -> dict:
                     or any(
                         not isinstance(label, str)
                         or re.fullmatch(
-                            r"(?:owner|compositor|control)-[a-z-]{1,24}", label
+                            r"(?:owner|compositor|control|executor|root)-[a-z-]{1,24}",
+                            label,
                         )
                         is None
                         for label in report
