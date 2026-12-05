@@ -1176,8 +1176,6 @@ class PinnedScene final : public ProtectedScene
         if (!data->mutation || data->originalRestoration || data->currentMode || data->writing ||
             data->terminalActive || data->ownerLost || data->mutationFault || !data->postWriteEpoch)
             return refuse("compositor-ordinary-state");
-        if (data->interaction.phase() != ProtectedInteraction::Phase::Consumed)
-            return refuse("compositor-ordinary-consumed");
         if (scope.purpose != ProtectedInteraction::Purpose::OrdinaryRelease ||
             scope.digest == data->interaction.scope().digest)
             return refuse("compositor-ordinary-scope");
@@ -1188,13 +1186,25 @@ class PinnedScene final : public ProtectedScene
         const auto intent = OrdinaryReleaseCodec::decode(material);
         if (!intent)
             return refuse("compositor-ordinary-material");
-        const auto phase =
-            nativeTransactions() ? nativeTransactions()->status(data->bound) : std::nullopt;
-        const auto expected = intent->outcome == OrdinaryReleaseCodec::Outcome::Keep
-                                  ? CompositorDisplayService::Phase::Confirmed
-                                  : CompositorDisplayService::Phase::Restored;
-        if (phase != std::optional{expected})
+        const auto *transaction = nativeTransactions();
+        if (!transaction)
             return refuse("compositor-ordinary-phase");
+        using Outcome = OrdinaryReleaseCodec::Outcome;
+        using Cause = DisplayTransaction::RestorationCause;
+        if (intent->outcome == Outcome::Keep) {
+            if (transaction->status(data->bound) != CompositorDisplayService::Phase::Confirmed)
+                return refuse("compositor-ordinary-phase");
+            if (data->interaction.phase() != ProtectedInteraction::Phase::Consumed)
+                return refuse("compositor-ordinary-consumed");
+        } else {
+            // Restoration resets the old input focus. Before starting a
+            // separate review, require the exact live transaction to have
+            // completed the matching protected Revert or deadline rollback.
+            const auto cause = intent->outcome == Outcome::Revert ? Cause::ExplicitRevert
+                                                                 : Cause::ConfirmationExpired;
+            if (!transaction->restoredBy(data->bound, cause))
+                return refuse("compositor-ordinary-phase");
+        }
         if (!OrdinaryReleaseCodec::matchesHeld(*intent, data->bound, data->baseline, data->desired,
                                               data->stableInventory))
             return refuse("compositor-ordinary-source");
@@ -1202,6 +1212,9 @@ class PinnedScene final : public ProtectedScene
         const auto epoch = std::max(nextEpoch, data->interaction.epoch() + 1);
         if (!clock || epoch >= std::numeric_limits<std::uint64_t>::max() - 1)
             return refuse("compositor-ordinary-clock");
+        if (clock->unixMs < data->mutationClock.unixMs ||
+            clock->bootMs < data->mutationClock.bootMs || data->mutationFault || data->ownerLost)
+            return refuse("compositor-ordinary-current");
         auto review = ProtectedInteraction::start(scope, data->stableInventory, *clock, epoch);
         if (!review || !scopes.reserve(scope, *clock))
             return refuse("compositor-ordinary-review");

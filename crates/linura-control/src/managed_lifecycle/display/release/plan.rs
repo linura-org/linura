@@ -173,7 +173,11 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                     .map_err(|_| invalid_original())?,
                 resource: request.resource.clone(),
             })
-            .map_err(|_| invalid_original())?
+            .map_err(|_| {
+                ManagedLifecycleError::Verification(
+                    "ordinary release live layout is unavailable".into(),
+                )
+            })?
             .observation;
         let facts = DisplayObservationFacts::from_envelope(&display, layout.topology(), now_ms()?)
             .map_err(|_| invalid_original())?;
@@ -183,7 +187,9 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 .map_err(|_| invalid_original())?
                 != expected_guard
         {
-            return Err(invalid_original());
+            return Err(ManagedLifecycleError::Verification(
+                "ordinary release live layout or overlay ownership differs".into(),
+            ));
         }
         let eligibility = inspection.eligibility();
         let guard = expected_guard.to_hex();

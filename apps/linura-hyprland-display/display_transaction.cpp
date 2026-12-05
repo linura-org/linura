@@ -296,11 +296,16 @@ bool DisplayTransaction::confirmExact(const Correlation &correlation, ClockSampl
 }
 void DisplayTransaction::restore()
 {
+    restore(RestorationCause::SafetyCompensation);
+}
+void DisplayTransaction::restore(RestorationCause cause)
+{
     if (phase_ != Phase::Pending)
         return;
     // Reservation precedes the first possible compensation, including a native
     // partial failure or exception. Subsequent queries never repeat the write.
     phase_ = Phase::Restoring;
+    restorationCause_ = cause;
     try {
         const auto sample = backend_.snapshot();
         if (!sample || !scopeMatches(*sample) || !validLayout(baseline_, *sample) ||
@@ -335,7 +340,7 @@ bool DisplayTransaction::requestRestore(const Correlation &bound, ClockSample no
         const auto consumed = backend_.clock();
         if (!consumed || expired(*consumed))
             return false;
-        restore();
+        restore(RestorationCause::ExplicitRevert);
         return true;
     } catch (...) {
         return false;
@@ -366,14 +371,21 @@ void DisplayTransaction::tick(std::optional<ClockSample> now)
     } catch (...) {
         // A failed scene query is cancellation, never native authority.
     }
-    if (phase_ == Phase::Pending && (!now || expired(*now) || !healthy))
-        restore();
-    else
+    if (phase_ == Phase::Pending && (!now || expired(*now) || !healthy)) {
+        const bool expiredNormally = healthy && now && now->unixMs >= armed_.unixMs &&
+                                     now->bootMs >= armed_.bootMs;
+        restore(expiredNormally ? RestorationCause::ConfirmationExpired
+                                : RestorationCause::SafetyCompensation);
+    } else
         verifyRestoration();
 }
 DisplayTransaction::Phase DisplayTransaction::phase() const noexcept
 {
     return phase_;
+}
+bool DisplayTransaction::restoredBy(RestorationCause cause) const noexcept
+{
+    return phase_ == Phase::Restored && restorationCause_ == cause;
 }
 bool DisplayTransaction::fenced() const noexcept
 {

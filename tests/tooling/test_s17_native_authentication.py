@@ -1349,6 +1349,37 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 runner.Guest(identity)
 
+    def test_denial_mismatch_keeps_only_the_closed_reason(self):
+        with tempfile.TemporaryDirectory() as directory:
+            identity = Path(directory) / "component-identity"
+            identity.touch(mode=0o600)
+            guest = runner.Guest(identity)
+            guest.ssh = [
+                sys.executable,
+                "-c",
+                "import sys; sys.stderr.write("
+                "'native display restoration readiness expired: private-wire-marker'); "
+                "raise SystemExit(1)",
+            ]
+            with self.assertRaises(RuntimeError) as caught:
+                guest.run(
+                    "component-only",
+                    expect_failure=True,
+                    expected_failure_text=b"native owner refused the scoped interaction",
+                )
+            self.assertIn(
+                "categories=display-restoration-readiness-expired",
+                str(caught.exception),
+            )
+            self.assertNotIn("private-wire-marker", str(caught.exception))
+            self.assertEqual(
+                runner.failure_categories(
+                    b"independent verification failed: "
+                    b"ordinary release evidence expired during durable preparation"
+                ),
+                "verification,ordinary-release-prepare-evidence-expired",
+            )
+
     def test_completion_requires_exact_managed_identity_stages_and_freshly_verified_result(
         self,
     ):

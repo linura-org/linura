@@ -138,7 +138,9 @@ void deadlinesAndOneCompensation()
          {std::optional<ClockSample>({115'000, 50'100}),
           std::optional<ClockSample>({100'100, 65'000}),
           std::optional<ClockSample>({99'999, 50'100}),
-          std::optional<ClockSample>({100'100, 49'999}), std::optional<ClockSample>{}}) {
+          std::optional<ClockSample>({100'100, 49'999}),
+          std::optional<ClockSample>({115'000, 49'999}),
+          std::optional<ClockSample>({99'999, 65'000}), std::optional<ClockSample>{}}) {
         Fixture native;
         const auto baseline = native.baseline();
         auto attempt =
@@ -148,13 +150,24 @@ void deadlinesAndOneCompensation()
         attempt->tick(clock);
         assert(native.writes == 2 && attempt->fenced());
         assert(attempt->phase() == DisplayTransaction::Phase::Restoring);
+        using Cause = DisplayTransaction::RestorationCause;
+        assert(!attempt->restoredBy(Cause::ConfirmationExpired));
         assert(native.baseline() == baseline);
         assert(!attempt->confirm(Bound, {100'100, 50'100}));
         attempt->tick(std::nullopt);
         assert(attempt->phase() == DisplayTransaction::Phase::Restored && attempt->fenced());
+        const bool expiredNormally = clock && clock->unixMs >= Start.unixMs &&
+                                     clock->bootMs >= Start.bootMs;
+        assert(attempt->restoredBy(expiredNormally ? Cause::ConfirmationExpired
+                                                   : Cause::SafetyCompensation));
+        assert(!attempt->restoredBy(expiredNormally ? Cause::SafetyCompensation
+                                                    : Cause::ConfirmationExpired));
+        assert(!attempt->restoredBy(Cause::ExplicitRevert));
         attempt->restore();
         attempt->tick(std::nullopt);
         assert(native.writes == 2);
+        assert(attempt->restoredBy(expiredNormally ? Cause::ConfirmationExpired
+                                                   : Cause::SafetyCompensation));
     }
 }
 
@@ -461,6 +474,9 @@ void numericBaselineCannotSubstituteForRestoredOwnership()
     native.ownedStateRestored = true;
     attempt->tick(Start);
     assert(attempt->phase() == DisplayTransaction::Phase::Restored && native.inhibited);
+    attempt->tick(ClockSample{115'000, 65'000});
+    assert(attempt->restoredBy(DisplayTransaction::RestorationCause::SafetyCompensation));
+    assert(!attempt->restoredBy(DisplayTransaction::RestorationCause::ConfirmationExpired));
     assert(native.restores == 1 && native.writes == 2);
 }
 void overlayCheckpointCannotBeReplacedOrRetargeted()
@@ -613,6 +629,8 @@ void protectedMultiOutputChangesRequireIndependentRetirement()
             protection->restorePresented = true;
             attempt->tick(ClockSample{100'200, 50'200});
             assert(attempt->phase() == DisplayTransaction::Phase::Restored);
+            assert(attempt->restoredBy(DisplayTransaction::RestorationCause::ExplicitRevert));
+            assert(!attempt->restoredBy(DisplayTransaction::RestorationCause::ConfirmationExpired));
             assert(attempt->fenced() && native.inhibited && protection->releases == 0);
             assert(native.writes == 2 && native.restores == 1);
             assert(!attempt->confirm(Bound, {100'200, 50'200}));

@@ -39,6 +39,7 @@ class CompositorDisplayService final
                               const Snapshot &capturedSnapshot, ClockSample captured,
                               std::shared_ptr<MutationProtection>);
     [[nodiscard]] std::optional<Phase> status(const Correlation &) const;
+    [[nodiscard]] bool restoredBy(const Correlation &, DisplayTransaction::RestorationCause) const;
     [[nodiscard]] bool confirm(const Correlation &);
     [[nodiscard]] bool confirmKeptAdoption(const Correlation &);
     [[nodiscard]] bool retireKeptPredecessor(const Correlation &, std::string_view,

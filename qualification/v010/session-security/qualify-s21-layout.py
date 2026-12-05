@@ -1296,12 +1296,15 @@ def observe_concurrent_scanout(observe, guest, protected_input) -> dict:
     def request_refusal(purpose: str) -> str:
         command = POWER_COMMANDS[purpose]
         refusal = POWER_REFUSALS[purpose]
-        wire = guest.run(
-            f"{CLIENT}{command} {secrets.token_hex(32)} S21-display-power-conflict",
-            expect_failure=True,
-            expected_failure_text=refusal.encode("ascii"),
-            budget=12,
-        )
+        try:
+            wire = guest.run(
+                f"{CLIENT}{command} {secrets.token_hex(32)} S21-display-power-conflict",
+                expect_failure=True,
+                expected_failure_text=refusal.encode("ascii"),
+                budget=12,
+            )
+        except RuntimeError as error:
+            raise RuntimeError(f"S21 concurrent {purpose} failed: {error}") from None
         if wire:
             raise RuntimeError(
                 "S21 blocked lock or power transition returned a payload"

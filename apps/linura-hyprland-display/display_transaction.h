@@ -142,6 +142,7 @@ class DisplayTransaction final
 {
   public:
     enum class Phase { Pending, Restoring, Confirmed, Restored, RecoveryFailed };
+    enum class RestorationCause { SafetyCompensation, ExplicitRevert, ConfirmationExpired };
     static constexpr std::uint64_t WindowMs = 15'000;
     static constexpr std::size_t MaxHeads = 16, MaxModes = 128;
 
@@ -162,6 +163,7 @@ class DisplayTransaction final
     void restore();
     void tick(std::optional<ClockSample> now);
     [[nodiscard]] Phase phase() const noexcept;
+    [[nodiscard]] bool restoredBy(RestorationCause cause) const noexcept;
     [[nodiscard]] bool fenced() const noexcept;
     [[nodiscard]] const Correlation &correlation() const noexcept;
     [[nodiscard]] static bool validLayout(const Layout &, const Snapshot &);
@@ -174,6 +176,7 @@ class DisplayTransaction final
     [[nodiscard]] bool confirmExact(const Correlation &, ClockSample now, bool adoption);
     [[nodiscard]] bool expired(ClockSample now) const;
     [[nodiscard]] bool matches(const Layout &, const Snapshot &) const;
+    void restore(RestorationCause);
     void verifyRestoration();
     Backend &backend_;
     std::shared_ptr<MutationProtection> protection_;
@@ -183,6 +186,7 @@ class DisplayTransaction final
     ClockSample armed_;
     std::uint64_t deadlineBootMs_ = 0;
     Phase phase_ = Phase::Pending;
+    RestorationCause restorationCause_ = RestorationCause::SafetyCompensation;
     bool secureSeen_ = false;
 };
 
