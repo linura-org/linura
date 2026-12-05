@@ -518,11 +518,13 @@ class ProtectedWireEndpoint::Impl final
                 current ? SealedNativeMaterial::read<OrdinaryReleaseCodec::MaxMaterial>(
                               std::move(owned))
                         : std::nullopt;
-            if (!digest(scope) || !material || !current ||
-                !state->scene->beginOrdinaryRelease({scope,
+            const bool valid = digest(scope) && material && current;
+            if (!valid || !state->scene->beginOrdinaryRelease({scope,
                                                      ProtectedInteraction::Purpose::OrdinaryRelease,
                                                      joined(high, low), joined(bootHigh, bootLow)},
                                                     *material)) {
+                if (!valid)
+                    std::fputs("linura-s21-display: compositor-ordinary-wire\n", stderr);
                 if (state)
                     state->close();
                 linura_protected_display_interaction_v1_send_denied(resource);

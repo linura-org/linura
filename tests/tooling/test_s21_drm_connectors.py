@@ -199,6 +199,86 @@ class LayoutCaseTests(unittest.TestCase):
                         keyboard.key.assert_not_called()
                 guest.run.assert_called_once_with("observe display-review", budget=4.0)
 
+    def test_revert_waits_only_for_bound_status_inside_the_original_window(self):
+        wait = progress.LAYOUT["wait_for_revert_completion"]
+        pending = {
+            "request_id": "request:v010:display-layout:s21",
+            "transaction_id": "transaction:v1:" + "a" * 64,
+            "resource": "display:topology:fixture",
+            "display_layout_state": "awaiting-confirmation",
+            "confirmation_expires_at_unix_ms": "123",
+            "current_native_layout": "not-queried",
+        }
+        intermediate = dict(pending, display_layout_state="indeterminate")
+        restored = dict(pending, display_layout_state="restored")
+        for reply, observed_at, accepted in (
+            (restored, 4.0, True),
+            (restored, 5.0, False),
+            (dict(restored, confirmation_expires_at_unix_ms="124"), 4.0, False),
+            (dict(restored, transaction_id="transaction:v1:" + "b" * 64), 4.0, False),
+            (dict(restored, display_layout_state="confirmed"), 4.0, False),
+        ):
+            with self.subTest(reply=reply, observed_at=observed_at):
+                guest, native = Mock(), Mock()
+                native.fields.side_effect = [intermediate, reply]
+                guest.run.return_value = b"terminal"
+                clock = progress.LAYOUT["time"]
+                with (
+                    patch.object(
+                        clock, "monotonic", side_effect=[1.0, 2.0, observed_at]
+                    ),
+                    patch.object(clock, "sleep"),
+                ):
+                    if accepted:
+                        self.assertEqual(
+                            wait(guest, native, b"pending", pending, "s21", 5.0),
+                            b"terminal",
+                        )
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            wait(guest, native, b"pending", pending, "s21", 5.0)
+                guest.run.assert_called_once_with(
+                    progress.LAYOUT["CLIENT"]
+                    + "display-layout-status "
+                    + pending["request_id"],
+                    budget=3.0,
+                )
+
+    def test_power_sample_admits_exact_pinned_logind_checkpoint_mask(self):
+        reason = "Display recovery checkpoint " + "a" * 64
+        for kind, mode, uid, accepted in (
+            ("shutdown:sleep", "block", 0, True),
+            ("sleep:shutdown", "block", 0, False),
+            ("shutdown:sleep:idle", "block", 0, False),
+            ("shutdown:sleep", "block-weak", 0, False),
+            ("shutdown:sleep", "block", 1000, False),
+        ):
+            with self.subTest(kind=kind, mode=mode, uid=uid):
+                guest, native = Mock(), Mock()
+                native.unique_object = dict
+                guest.run.side_effect = [
+                    json.dumps(
+                        {
+                            "type": "a(ssssuu)",
+                            "data": [[[kind, "Linura", reason, mode, uid, 51]]],
+                        }
+                    ),
+                    b"0\n",
+                ]
+                clock = progress.LAYOUT["time"]
+                sample = progress.LAYOUT["power_sample"]
+                with patch.object(clock, "monotonic", side_effect=[1.0, 1.0, 1.3, 1.6]):
+                    if accepted:
+                        self.assertEqual(
+                            sample(guest, native),
+                            {"cycles": 0, "fences": [{"scope": "a" * 64, "pid": 51}]},
+                        )
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "another scope"):
+                            sample(guest, native)
+                self.assertEqual(guest.run.call_args_list[0].kwargs["budget"], 2.0)
+                self.assertEqual(guest.run.call_args_list[1].kwargs["budget"], 1.7)
+
     def test_protected_review_never_repeats_a_press_on_an_unchanged_page(self):
         layout_spec = importlib.util.spec_from_file_location(
             "qualify_s21_layout",

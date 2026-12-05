@@ -99,6 +99,7 @@ void commitObserved(Monitor::CMonitor *, bool success);
 // Comparison with the compositor-thread owned write, never an admission API.
 // Protected buffer initialization must not assist an unrelated IPC modeset.
 [[nodiscard]] bool ownedModesetInProgress();
+[[nodiscard]] std::optional<Target> nativeOwnedTarget(Monitor::CMonitor *);
 [[nodiscard]] bool ownsMonitor(Monitor::CMonitor *);
 [[nodiscard]] Config::CMonitorRule overlayRule(Monitor::CMonitor *, Config::CMonitorRule);
 // Read-only capture at the actual native selection point, before wlr applies.

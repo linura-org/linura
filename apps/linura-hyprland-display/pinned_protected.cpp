@@ -1169,37 +1169,49 @@ class PinnedScene final : public ProtectedScene
     bool beginOrdinaryRelease(const ProtectedInteraction::Scope &scope,
                               const std::string &material) override
     {
-        if (!data->mutation || data->originalRestoration || data->currentMode || data->writing ||
-            data->terminalActive || data->ownerLost || data->mutationFault ||
-            data->interaction.phase() != ProtectedInteraction::Phase::Consumed ||
-            scope.purpose != ProtectedInteraction::Purpose::OrdinaryRelease ||
-            scope.digest == data->interaction.scope().digest || !data->postWriteEpoch ||
-            heldInput().any || !data->refresh())
+        const auto refuse = [&](const char *stage) {
+            data->reportFailure(stage);
             return false;
+        };
+        if (!data->mutation || data->originalRestoration || data->currentMode || data->writing ||
+            data->terminalActive || data->ownerLost || data->mutationFault || !data->postWriteEpoch)
+            return refuse("compositor-ordinary-state");
+        if (data->interaction.phase() != ProtectedInteraction::Phase::Consumed)
+            return refuse("compositor-ordinary-consumed");
+        if (scope.purpose != ProtectedInteraction::Purpose::OrdinaryRelease ||
+            scope.digest == data->interaction.scope().digest)
+            return refuse("compositor-ordinary-scope");
+        if (heldInput().any)
+            return refuse("compositor-ordinary-input");
+        if (!data->refresh())
+            return refuse("compositor-ordinary-current");
         const auto intent = OrdinaryReleaseCodec::decode(material);
+        if (!intent)
+            return refuse("compositor-ordinary-material");
         const auto phase =
             nativeTransactions() ? nativeTransactions()->status(data->bound) : std::nullopt;
-        const auto expected = intent && intent->outcome == OrdinaryReleaseCodec::Outcome::Keep
+        const auto expected = intent->outcome == OrdinaryReleaseCodec::Outcome::Keep
                                   ? CompositorDisplayService::Phase::Confirmed
                                   : CompositorDisplayService::Phase::Restored;
-        if (!intent || phase != std::optional{expected} ||
-            !OrdinaryReleaseCodec::matchesHeld(*intent, data->bound, data->baseline, data->desired,
-                                               data->stableInventory))
-            return false;
+        if (phase != std::optional{expected})
+            return refuse("compositor-ordinary-phase");
+        if (!OrdinaryReleaseCodec::matchesHeld(*intent, data->bound, data->baseline, data->desired,
+                                              data->stableInventory))
+            return refuse("compositor-ordinary-source");
         const auto clock = compositorClock();
         const auto epoch = std::max(nextEpoch, data->interaction.epoch() + 1);
         if (!clock || epoch >= std::numeric_limits<std::uint64_t>::max() - 1)
-            return false;
+            return refuse("compositor-ordinary-clock");
         auto review = ProtectedInteraction::start(scope, data->stableInventory, *clock, epoch);
         if (!review || !scopes.reserve(scope, *clock))
-            return false;
+            return refuse("compositor-ordinary-review");
         nextEpoch = epoch + 1;
         data->interaction = std::move(*review);
         data->decisionActive = false;
         data->ordinaryRelease = data->terminalActive = true;
         data->terminalMaterial = material;
         data->invalidateFrames();
-        return reconfigureReview();
+        return reconfigureReview() || refuse("compositor-ordinary-configure");
     }
     bool beginKeptPredecessorRetirement(ProtectedInteraction::Scope scope,
                                         std::string_view adoption,
@@ -2305,10 +2317,22 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor, bool init
             OutputState::AQ_OUTPUT_STATE_DAMAGE | OutputState::AQ_OUTPUT_STATE_EXPLICIT_IN_FENCE;
         const auto &targets =
             data->lastWrite == MutationProtection::Write::Apply ? data->desired : data->baseline;
-        const auto target = std::ranges::find(targets, surface->output, &Target::output);
+        const auto final = std::ranges::find(targets, surface->output, &Target::output);
+        const Target *target = final == targets.end() ? nullptr : &*final;
+        // Establish an independently powered root before disabling another
+        // head. Its first-stage overlay retains that head's original scanout.
+        // The intermediate write may carry only that exact pre-write target;
+        // no requested or fallback enabled mode can substitute for the disable.
+        if (target && !target->enabled) {
+            const auto prior = std::ranges::find(data->stableInventory.heads, surface->output,
+                                                 &Head::key);
+            if (prior != data->stableInventory.heads.end() && prior->current.enabled &&
+                nativeOwnedTarget(monitor) == std::optional{prior->current})
+                target = &prior->current;
+        }
         const auto mode = pending.mode.lock();
         if (!data->mutation || !data->writing || !ownedModesetInProgress() ||
-            (committed & ~modeWrite) != 0 || target == targets.end() || !target->enabled || !mode ||
+            (committed & ~modeWrite) != 0 || !target || !target->enabled || !mode ||
             pending.customMode || target->mode.refreshMilliHz <= 0 ||
             mode->pixelSize.x != target->mode.width || mode->pixelSize.y != target->mode.height ||
             mode->refreshRate != static_cast<std::uint32_t>(target->mode.refreshMilliHz) ||
@@ -2318,7 +2342,11 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor, bool init
             data->reportFailure("compositor-modeset-target-refused");
             return false;
         }
-        if (!renderOpaqueBuffer(monitor, buffer) || !data->refresh() || !ownedCommitAllowed()) {
+        if (!renderOpaqueBuffer(monitor, buffer)) {
+            data->reportFailure("compositor-modeset-opaque-refused");
+            return false;
+        }
+        if (!data->refresh() || !ownedCommitAllowed()) {
             data->reportFailure("compositor-modeset-protection-refused");
             return false;
         }
