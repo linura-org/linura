@@ -54,6 +54,9 @@ class ProtectedInteraction final
     ProtectedInteraction(ProtectedInteraction &&) noexcept;
     ProtectedInteraction &operator=(ProtectedInteraction &&) noexcept;
 
+    // Shared by native admission and the replay ledger. This checks only
+    // scope shape and its original clocks. It grants no review or effect.
+    [[nodiscard]] static bool validScope(const Scope &, ClockSample);
     [[nodiscard]] static std::optional<ProtectedInteraction>
     start(Scope, const Snapshot &, ClockSample, std::uint64_t epoch);
     [[nodiscard]] const Scope &scope() const noexcept;

@@ -283,6 +283,14 @@ def verify_stale_boot_denial(layout, drm, native, args, item: dict) -> str:
     return boot
 
 
+def expected_claim(args: argparse.Namespace) -> str:
+    if args.diagnostic_unlocked:
+        return "s21-unlocked-apply-keep-diagnostic-only"
+    if args.diagnostic_ordinary_release:
+        return "s21-ordinary-release-diagnostic-only"
+    return "s21-two-output-layout-case-with-independent-kms"
+
+
 def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
     if case == layout.BOOT_REPLACEMENT_CASE:
         return verify_stale_boot_denial(layout, drm, native, args, item)
@@ -324,12 +332,7 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
         or item["source_sha"] != args.source_sha
         or item["prepared_substrate_sha256"] != args.substrate_sha256
         or item["runtime_bundle_sha256"] != args.bundle_sha256
-        or item["claim"]
-        != (
-            "s21-unlocked-apply-keep-diagnostic-only"
-            if args.diagnostic_unlocked
-            else "s21-two-output-layout-case-with-independent-kms"
-        )
+        or item["claim"] != expected_claim(args)
         or not isinstance(item["boot_id"], str)
         or re.fullmatch(layout.BOOT, item["boot_id"]) is None
     ):
@@ -780,6 +783,7 @@ def main() -> None:
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--require-level-a", action="store_true")
     scope.add_argument("--diagnostic-unlocked", action="store_true")
+    scope.add_argument("--diagnostic-ordinary-release", action="store_true")
     bindings = (
         "substrate",
         "bundle",
@@ -809,11 +813,12 @@ def main() -> None:
         evidence = {}
         boots = set()
         diagnostic_case = "unlocked-two-output-apply-keep"
-        entries = (
-            tuple(f"{diagnostic_case}-{attempt}" for attempt in range(1, 4))
-            if args.diagnostic_unlocked
-            else layout.CASES
-        )
+        if args.diagnostic_unlocked:
+            entries = tuple(f"{diagnostic_case}-{attempt}" for attempt in range(1, 4))
+        elif args.diagnostic_ordinary_release:
+            entries = (diagnostic_case,)
+        else:
+            entries = layout.CASES
         directory_fd = os.open(
             args.observations,
             os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW,
@@ -848,11 +853,11 @@ def main() -> None:
                 )
         finally:
             os.close(directory_fd)
-        if args.diagnostic_unlocked:
+        if args.diagnostic_unlocked or args.diagnostic_ordinary_release:
             print(
                 json.dumps(
                     {
-                        "claim": "s21-unlocked-apply-keep-diagnostic-only",
+                        "claim": expected_claim(args),
                         "source_sha": args.source_sha,
                         "bindings": {
                             name: getattr(args, f"{name}_sha256") for name in bindings

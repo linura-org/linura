@@ -28,22 +28,7 @@ class ProtectedScopeHistory final
             // begin may reconstruct a fresh window from the other clock.
             return now.unixMs >= entry.second.unixMs && now.bootMs >= entry.second.bootMs;
         });
-        const auto maximum = (scope.purpose == ProtectedInteraction::Purpose::Apply ||
-                              scope.purpose == ProtectedInteraction::Purpose::Recovery ||
-                              scope.purpose == ProtectedInteraction::Purpose::Finalization)
-                                 ? ProtectedInteraction::MaximumWindowMs
-                                 : ProtectedInteraction::DecisionWindowMs;
-        if ((scope.purpose != ProtectedInteraction::Purpose::Apply &&
-             scope.purpose != ProtectedInteraction::Purpose::Keep &&
-             scope.purpose != ProtectedInteraction::Purpose::Revert &&
-             scope.purpose != ProtectedInteraction::Purpose::Recovery &&
-             scope.purpose != ProtectedInteraction::Purpose::Finalization) ||
-            scope.digest.size() != 64 || scope.digest == std::string(64, '0') ||
-            !std::all_of(scope.digest.begin(), scope.digest.end(),
-                         [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }) ||
-            scope.deadlineUnixMs <= now.unixMs || scope.deadlineUnixMs - now.unixMs > maximum ||
-            scope.deadlineBootMs <= now.bootMs || scope.deadlineBootMs - now.bootMs > maximum ||
-            entries_.size() >= Capacity)
+        if (!ProtectedInteraction::validScope(scope, now) || entries_.size() >= Capacity)
             return false;
         return entries_
             .emplace(scope.digest, ClockSample{scope.deadlineUnixMs, scope.deadlineBootMs})
