@@ -1486,6 +1486,15 @@ bool ownedModesetInProgress()
 {
     return backend && backend->writing && backend->powerInhibitor.held();
 }
+std::optional<Target> nativeOwnedTarget(Monitor::CMonitor *monitor)
+{
+    if (!ownedModesetInProgress() || !monitor)
+        return std::nullopt;
+    const auto target = backend->overlay.find(monitor);
+    if (target == backend->overlay.end() || backend->monitorFor(target->second.output).get() != monitor)
+        return std::nullopt;
+    return target->second;
+}
 bool ordinaryCommitAllowed()
 {
     return !protectedDisplayActive() && ownedCommitAllowed();

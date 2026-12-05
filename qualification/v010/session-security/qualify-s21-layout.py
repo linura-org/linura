@@ -32,6 +32,10 @@ ROOT_REPLACEMENT_CASE = "root-only-kept-adoption"
 ARCHIVE_CAPACITY_CASE = "archive-storage-full-refusal"
 COMPOSITOR_KEPT_CASE = "compositor-replacement-kept-adoption"
 HOTPLUG_CASE = "pending-secondary-hotplug"
+HOTPLUG_KEEP_REFUSAL = (
+    "independent verification failed: native session call failed: "
+    "class=native-unavailable; stage=mechanism"
+)
 ORIGINAL_RESTORATION_CASE = "compositor-loss-original-restoration"
 RESTORATION_RESTART_CASE = "control-loss-during-original-restoration"
 CURRENT_COMMIT_RESTART_CASE = "control-loss-after-ordinary-current-commit"
@@ -394,8 +398,11 @@ def verify_pending_hotplug(
         "reconnect",
         "reconnected",
         "reconnected_status",
+        "keep_refusal",
     }:
         raise RuntimeError("S21 pending hotplug lacks the two connector transitions")
+    if evidence["keep_refusal"] != HOTPLUG_KEEP_REFUSAL:
+        raise RuntimeError("S21 pending hotplug lacks the native Keep refusal")
     source, boot = applied["source_sha"], applied["boot_id"]
     previous = applied
     for action, old, new, scanout in (
@@ -690,6 +697,45 @@ def approve_layout_decision(
             "S21 decision did not present its protected choice within the original window"
         )
     protected_input.key("ret")
+
+
+def wait_for_revert_completion(
+    guest,
+    native,
+    reply: bytes,
+    pending: dict[str, str],
+    operation: str,
+    deadline: float,
+) -> bytes:
+    # A Revert request can return while its compensating modeset is waiting for
+    # new hardware presentation. Only status may follow it. Under no condition
+    # does the runner repeat the native decision or extend the original window.
+    while True:
+        value = native.fields(reply)
+        state = (
+            "restored"
+            if value.get("display_layout_state") == "restored"
+            else "indeterminate"
+        )
+        validate_receipt(value, operation, pending["resource"], state)
+        if (
+            value["transaction_id"] != pending["transaction_id"]
+            or value["confirmation_expires_at_unix_ms"]
+            != pending["confirmation_expires_at_unix_ms"]
+        ):
+            raise RuntimeError("S21 revert status changed the original attempt binding")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("S21 revert did not settle inside its original window")
+        if state == "restored":
+            return reply
+        time.sleep(min(0.05, remaining))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("S21 revert did not settle inside its original window")
+        reply = guest.run(
+            CLIENT + "display-layout-status " + pending["request_id"], budget=remaining
+        )
 
 
 def qualification_step(
@@ -1143,11 +1189,15 @@ def power_sample(guest, native) -> dict:
     observation = json.loads(
         guest.run(
             "/usr/bin/busctl --system --auto-start=no --timeout=2s --json=short call "
-            "org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListInhibitors"
+            "org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListInhibitors",
+            budget=deadline - time.monotonic(),
         ),
         object_pairs_hook=native.unique_object,
     )
-    cycles = guest.run("/usr/bin/cat /sys/power/suspend_stats/success")
+    cycles = guest.run(
+        "/usr/bin/cat /sys/power/suspend_stats/success",
+        budget=deadline - time.monotonic(),
+    )
     if (
         observation.get("type") != "a(ssssuu)"
         or not isinstance(observation.get("data"), list)
@@ -1168,7 +1218,9 @@ def power_sample(guest, native) -> dict:
         ):
             scope = reason.removeprefix("Display recovery checkpoint ")
             if (
-                (kind, who, mode, uid) != ("sleep:shutdown", "Linura", "block", 0)
+                # The pinned logind serializes the inhibition mask in its own
+                # order, independently of the original Inhibit arguments.
+                (kind, who, mode, uid) != ("shutdown:sleep", "Linura", "block", 0)
                 or type(uid) is not int
                 or type(pid) is not int
                 or not 1 < pid < 2**31
@@ -2310,8 +2362,18 @@ def run(args: argparse.Namespace) -> dict:
                 )
                 # Attempt the real Keep endpoint while the output is absent.
                 # Supply no new protected input to an invalidated attempt.
+                refused = guest.run(
+                    CLIENT + "confirm-display-layout " + pending["request_id"],
+                    expect_failure=True,
+                    expected_failure_text=HOTPLUG_KEEP_REFUSAL.encode("ascii"),
+                )
+                if refused:
+                    raise RuntimeError(
+                        "S21 hotplug refusal unexpectedly returned a payload"
+                    )
+                hotplug["keep_refusal"] = HOTPLUG_KEEP_REFUSAL
                 observed = guest.run(
-                    CLIENT + "confirm-display-layout " + pending["request_id"]
+                    CLIENT + "display-layout-status " + pending["request_id"]
                 )
                 terminal = observe()
                 hotplug["reconnect"] = drm.qualification_connector_transition(
@@ -2406,6 +2468,7 @@ def run(args: argparse.Namespace) -> dict:
                 )
             else:
                 decision = "confirm-display-layout" if keep else "revert-display-layout"
+                decision_deadline = apply_sample_started + remaining_ns / 1_000_000_000
                 print(f"S21 protected decision {decision}", file=sys.stderr, flush=True)
                 observed = guest.run(
                     CLIENT + decision + " " + pending["request_id"],
@@ -2414,10 +2477,16 @@ def run(args: argparse.Namespace) -> dict:
                         native,
                         lock_resource,
                         protected_input,
-                        apply_sample_started + remaining_ns / 1_000_000_000,
+                        decision_deadline,
                     ),
                 )
-                terminal = observe()
+                if keep:
+                    terminal = observe()
+                else:
+                    observed = wait_for_revert_completion(
+                        guest, native, observed, pending, operation, decision_deadline
+                    )
+                    terminal = observe(decision_deadline)
             finished = (
                 None
                 if observed is None
