@@ -16,28 +16,42 @@ bool validDigest(const std::string &value)
 }
 } // namespace
 
+bool ProtectedInteraction::validScope(const Scope &scope, ClockSample clock)
+{
+    const bool replacement = scope.purpose == Purpose::KeptAdoption ||
+                             scope.purpose == Purpose::KeptPredecessorRetirement;
+    std::uint64_t maximum;
+    switch (scope.purpose) {
+    case Purpose::Keep:
+    case Purpose::Revert:
+        maximum = DecisionWindowMs;
+        break;
+    case Purpose::Apply:
+    case Purpose::Recovery:
+    case Purpose::Finalization:
+    case Purpose::OrdinaryRelease:
+    case Purpose::KeptAdoption:
+    case Purpose::KeptPredecessorRetirement:
+        maximum = MaximumWindowMs;
+        break;
+    default:
+        return false;
+    }
+    return replacement == scope.keptAdoption.has_value() &&
+           (!scope.keptAdoption || validDigest(scope.keptAdoption->materialDigest)) &&
+           validDigest(scope.digest) && clock.unixMs != 0 && clock.bootMs != 0 &&
+           scope.deadlineUnixMs > clock.unixMs && scope.deadlineUnixMs - clock.unixMs <= maximum &&
+           scope.deadlineBootMs > clock.bootMs && scope.deadlineBootMs - clock.bootMs <= maximum;
+}
+
 std::optional<ProtectedInteraction> ProtectedInteraction::start(Scope scope, const Snapshot &sample,
                                                                 ClockSample clock,
                                                                 std::uint64_t epoch)
 {
-    const bool replacement = scope.purpose == Purpose::KeptAdoption ||
-                             scope.purpose == Purpose::KeptPredecessorRetirement;
-    const auto maximum = (scope.purpose == Purpose::Apply || scope.purpose == Purpose::Recovery ||
-                          scope.purpose == Purpose::Finalization ||
-                          scope.purpose == Purpose::OrdinaryRelease || replacement)
-                             ? MaximumWindowMs
-                             : DecisionWindowMs;
-    if ((scope.purpose != Purpose::Apply && scope.purpose != Purpose::Keep &&
-         scope.purpose != Purpose::Revert && scope.purpose != Purpose::Recovery &&
-         scope.purpose != Purpose::Finalization && scope.purpose != Purpose::OrdinaryRelease &&
-         !replacement) ||
-        replacement != scope.keptAdoption.has_value() ||
-        (scope.keptAdoption && (scope.keptAdoption->securityEpoch != sample.securityEpoch ||
-                                !validDigest(scope.keptAdoption->materialDigest))) ||
-        !validDigest(scope.digest) || clock.unixMs == 0 || clock.bootMs == 0 || epoch == 0 ||
+    if (!validScope(scope, clock) ||
+        (scope.keptAdoption && scope.keptAdoption->securityEpoch != sample.securityEpoch) ||
+        epoch == 0 ||
         epoch >= std::numeric_limits<std::uint64_t>::max() - 1 ||
-        scope.deadlineUnixMs <= clock.unixMs || scope.deadlineUnixMs - clock.unixMs > maximum ||
-        scope.deadlineBootMs <= clock.bootMs || scope.deadlineBootMs - clock.bootMs > maximum ||
         sample.generation == 0 || sample.generation == std::numeric_limits<std::uint64_t>::max() ||
         sample.securityEpoch == 0 ||
         sample.securityEpoch == std::numeric_limits<std::uint64_t>::max() || sample.heads.empty() ||

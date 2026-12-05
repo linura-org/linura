@@ -736,6 +736,71 @@ class LayoutCaseTests(unittest.TestCase):
             ):
                 verifier.main()
 
+    def test_ordinary_release_diagnostic_requires_one_case_and_cannot_satisfy_level_a(
+        self,
+    ):
+        script = importlib.util.spec_from_file_location(
+            "s21_verify",
+            ROOT
+            / "qualification/v010/session-security/verify-s21-layout-observations.py",
+        )
+        assert script and script.loader
+        verifier = importlib.util.module_from_spec(script)
+        script.loader.exec_module(verifier)
+        args = ["verify", "--source-sha", SOURCE_SHA]
+        for binding in (
+            "substrate",
+            "bundle",
+            "compositor",
+            "integration",
+            "authority",
+            "executor",
+        ):
+            args.extend((f"--{binding}-sha256", "a" * 64))
+        with tempfile.TemporaryDirectory() as work:
+            args.extend(("--observations", work))
+            case = "unlocked-two-output-apply-keep"
+            path = Path(work) / f"{case}.json"
+            path.write_text("{}", encoding="ascii")
+            path.chmod(0o600)
+            output = io.StringIO()
+            diagnostic = args + ["--diagnostic-ordinary-release"]
+            with (
+                patch.object(sys, "argv", diagnostic),
+                patch.object(sys, "stdout", output),
+                patch.object(
+                    verifier, "validate_case", return_value="boot"
+                ) as validate,
+                patch.object(verifier, "level_a_coverage") as acceptance,
+            ):
+                verifier.main()
+                acceptance.assert_not_called()
+                validate.assert_called_once()
+                scope = validate.call_args.args[3]
+                self.assertTrue(scope.diagnostic_ordinary_release)
+                self.assertFalse(scope.diagnostic_unlocked)
+                self.assertEqual(validate.call_args.args[4], case)
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["claim"], "s21-ordinary-release-diagnostic-only")
+            self.assertEqual(set(report["diagnostic_repetitions"]), {case})
+            with (
+                patch.object(sys, "argv", args + ["--require-level-a"]),
+                self.assertRaisesRegex(SystemExit, "exact case inventory"),
+            ):
+                verifier.main()
+            with (
+                patch.object(sys, "argv", diagnostic + ["--require-level-a"]),
+                patch.object(sys, "stderr", io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                verifier.main()
+            path.rename(Path(work) / "locked-two-output-apply-keep.json")
+            with (
+                patch.object(sys, "argv", diagnostic),
+                self.assertRaisesRegex(SystemExit, "unknown entry"),
+            ):
+                verifier.main()
+
     def test_archive_reader_rejects_malformed_predecessor_bytes(self):
         spec = importlib.util.spec_from_file_location(
             "observe_s21_archive",

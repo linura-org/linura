@@ -1298,7 +1298,7 @@ REVIEWED_SHELL_EXECUTION = {
     # recorder paths and callback helpers. Here-doc data is conservatively
     # included in the scan; the digest also binds those opaque bodies.
     "scripts/prepare_qualification_storage.sh": "4967e7217aeb4644fb645f47e1f47c4983785e4a134c146ab1dbea770bd55546",
-    "qualification/v010/session-security/qualify-s21-drm.sh": "bda363719528e273c9a60892f6c89a8328cb5d628b1f50976543b4a3c4a6ed55",
+    "qualification/v010/session-security/qualify-s21-drm.sh": "f591bc893934359abf367ec36e5ee9200bc01cf2e7892d6ae151bce6f17c385b",
     "qualification/v010/shell-runtime/prepare-substrate.sh": "34d2eb1f7bca02a19bbc3683a94989d2385fd3f426feda4e01ca926693bb183f",
     "qualification/v010/shell-runtime/run-shell-runtime.sh": "69c489d06175c89840e38adbc80ecdbea7486d8ff6a955f3a68e1073c05d8755",
     "qualification/v010/shell-runtime/start-vm.sh": "09171a2fb4fdd53e289aa907a496493c2ec25f5630c2f995f2895f2c3799c3fe",
@@ -2077,6 +2077,7 @@ TOOLCHAIN_DATA_ENV_KEYS = frozenset(
         "SHARD_ID",
         "SHARD_ROOT",
         "SOURCE_SHA",
+        "S21_DIAGNOSTIC_ORDINARY_RELEASE",
         "S21_DIAGNOSTIC_UNLOCKED",
         "S21_EXPLICIT_SOURCE",
         "S21_KERNEL_HOTPLUG",
@@ -3617,6 +3618,10 @@ def check(root: Path = ROOT) -> list[str]:
         and re.search(r"(?m)^[ \t]*defaults\s*:", reusable) is None,
         "v0.10 shell-runtime: exact-source environment must not be overridden",
     )
+    runtime_job_condition = (
+        "${{ github.event_name != 'workflow_dispatch' || "
+        "(!inputs.s21_diagnostic_unlocked && !inputs.s21_diagnostic_ordinary_release) }}"
+    )
     for job_name, assertion in (
         ("substrate", "Assert exact source and substrate contract"),
         ("runtime", "Assert exact source and runtime contract"),
@@ -3638,13 +3643,7 @@ def check(root: Path = ROOT) -> list[str]:
             and re.search(r"(?m)^    (?:continue-on-error|defaults):", body or "")
             is None
             and re.findall(r"(?m)^    if: (.+)$", body or "")
-            == (
-                [
-                    "${{ github.event_name != 'workflow_dispatch' || !inputs.s21_diagnostic_unlocked }}"
-                ]
-                if job_name == "runtime"
-                else []
-            )
+            == ([runtime_job_condition] if job_name == "runtime" else [])
             and specialized_exact_source_checkout(
                 body or "", 4, "ref: ${{ inputs.source_sha || github.sha }}"
             )
@@ -3706,7 +3705,9 @@ def check(root: Path = ROOT) -> list[str]:
     require(
         re.findall(r"(?m)^    if: (.+)$", layout_cases)
         == [
-            "${{ github.event_name == 'workflow_dispatch' && (inputs.s21_native_layout || inputs.s21_require_level_a || inputs.s21_diagnostic_unlocked) }}"
+            "${{ github.event_name == 'workflow_dispatch' && "
+            "(inputs.s21_native_layout || inputs.s21_require_level_a || "
+            "inputs.s21_diagnostic_unlocked || inputs.s21_diagnostic_ordinary_release) }}"
         ]
         and re.findall(r"(?m)^    needs: (.+)$", layout_cases)
         == ["[substrate, display-build]"]
@@ -3727,6 +3728,8 @@ def check(root: Path = ROOT) -> list[str]:
         and all(
             command in (line.strip() for line in executable_run_block(layout_source, 4))
             for command in (
+                'if [[ "$S21_DIAGNOSTIC_UNLOCKED" == true || "$S21_DIAGNOSTIC_ORDINARY_RELEASE" == true ]]; then',
+                'test "$S21_DIAGNOSTIC_UNLOCKED/$S21_DIAGNOSTIC_ORDINARY_RELEASE" != true/true',
                 'test "$S21_EXPLICIT_SOURCE" = "$SOURCE_SHA"',
                 'test "$S21_NATIVE_LAYOUT/$S21_REQUIRE_LEVEL_A/$S21_KERNEL_HOTPLUG" = false/false/false',
             )
@@ -3735,10 +3738,13 @@ def check(root: Path = ROOT) -> list[str]:
             flag in (layout_run or "")
             for flag in (
                 "S21_DIAGNOSTIC_UNLOCKED: ${{ inputs.s21_diagnostic_unlocked }}",
+                "S21_DIAGNOSTIC_ORDINARY_RELEASE: ${{ inputs.s21_diagnostic_ordinary_release }}",
                 'evidence="$LINURA_WORK_DIR/s21-unlocked-diagnostic"',
+                'evidence="$LINURA_WORK_DIR/s21-ordinary-release-diagnostic"',
                 "case_id=unlocked-two-output-apply-keep",
                 "for attempt in 1 2 3; do",
                 'run_layout_case "$case_id-$attempt" "$case_id" --diagnostic-unlocked',
+                'run_layout_case "$case_id" "$case_id" --diagnostic-ordinary-release',
                 'qualify-s21-drm.sh "$@"',
                 '2>&1 > "$evidence/$name.json" | tee -- "$evidence/$name.stderr"',
                 "python3 -I -S qualification/v010/session-security/filter-s21-progress.py",
@@ -3757,8 +3763,10 @@ def check(root: Path = ROOT) -> list[str]:
             for flag in (
                 "S21_REQUIRE_LEVEL_A: ${{ inputs.s21_require_level_a }}",
                 "S21_DIAGNOSTIC_UNLOCKED: ${{ inputs.s21_diagnostic_unlocked }}",
+                "S21_DIAGNOSTIC_ORDINARY_RELEASE: ${{ inputs.s21_diagnostic_ordinary_release }}",
                 "acceptance+=(--require-level-a)",
                 "acceptance+=(--diagnostic-unlocked)",
+                "acceptance+=(--diagnostic-ordinary-release)",
                 '"${acceptance[@]}"',
                 "--authority-sha256",
                 "--executor-sha256",
@@ -3771,9 +3779,7 @@ def check(root: Path = ROOT) -> list[str]:
         re.findall(r"(?m)^    needs: (.+)$", native_runtime)
         == ["[substrate, display-build]"]
         and re.findall(r"(?m)^    if: (.+)$", native_runtime)
-        == [
-            "${{ github.event_name != 'workflow_dispatch' || !inputs.s21_diagnostic_unlocked }}"
-        ],
+        == [runtime_job_condition],
         "v0.10 native runtime: exact-source compositor build must be a required dependency",
     )
     candidate_name = (

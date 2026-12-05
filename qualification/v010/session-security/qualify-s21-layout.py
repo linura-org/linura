@@ -2176,11 +2176,22 @@ def stale_boot_denial(
     }
 
 
+def evidence_claim(args: argparse.Namespace) -> str:
+    if args.diagnostic_unlocked:
+        return "s21-unlocked-apply-keep-diagnostic-only"
+    if args.diagnostic_ordinary_release:
+        return "s21-ordinary-release-diagnostic-only"
+    return "s21-two-output-layout-case-with-independent-kms"
+
+
 def run(args: argparse.Namespace) -> dict:
     if (
         re.fullmatch(SOURCE, args.source_sha) is None
         or re.fullmatch(BOOT, args.boot_id) is None
-        or (args.diagnostic_unlocked and args.case != "unlocked-two-output-apply-keep")
+        or (
+            (args.diagnostic_unlocked or args.diagnostic_ordinary_release)
+            and args.case != "unlocked-two-output-apply-keep"
+        )
     ):
         raise RuntimeError(
             "S21 layout case requires canonical exact source and boot identities"
@@ -2687,9 +2698,7 @@ def run(args: argparse.Namespace) -> dict:
             guest.run(native.FIXTURE_COMMAND + "clear-response")
     return dict(
         schema=1,
-        claim="s21-unlocked-apply-keep-diagnostic-only"
-        if args.diagnostic_unlocked
-        else "s21-two-output-layout-case-with-independent-kms",
+        claim=evidence_claim(args),
         case=args.case,
         source_sha=args.source_sha,
         boot_id=args.boot_id,
@@ -2735,7 +2744,9 @@ def main() -> None:
     parser.add_argument("--qemu-pid", type=int, required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--boot-id", required=True)
-    parser.add_argument("--diagnostic-unlocked", action="store_true")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--diagnostic-unlocked", action="store_true")
+    scope.add_argument("--diagnostic-ordinary-release", action="store_true")
     try:
         print(json.dumps(run(parser.parse_args()), sort_keys=True))
     except (OSError, ValueError, RuntimeError) as error:

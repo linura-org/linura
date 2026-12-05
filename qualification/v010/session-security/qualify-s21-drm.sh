@@ -7,8 +7,9 @@ umask 077
 : "${LINURA_VM_DIR:?}" "${LINURA_WORK_DIR:?}" "${QUALIFICATION_NIC_MAC:?}"
 case_id="${1:-kernel-connector}"
 layout_scope=()
-if [[ $# == 2 && "$case_id" == unlocked-two-output-apply-keep && "$2" == --diagnostic-unlocked ]]; then
-    layout_scope+=(--diagnostic-unlocked)
+if [[ $# == 2 && "$case_id" == unlocked-two-output-apply-keep &&
+    ( "$2" == --diagnostic-unlocked || "$2" == --diagnostic-ordinary-release ) ]]; then
+    layout_scope+=("$2")
 else
     [[ $# -le 1 ]]
 fi

@@ -1,6 +1,7 @@
 // Native lifetime tests only. This does not simulate PAM, physical presentation,
 // a trusted session, a protected compositor or executable authority into evidence.
 #include "protected_interaction.h"
+#include "protected_scope_history.h"
 
 #include <array>
 #include <cassert>
@@ -80,6 +81,47 @@ void backendCommitIdsCannotBeReused()
     assert(value.configure(One, 3));
     assert(!value.commit(One, 3, 20));
     assert(value.phase() == ProtectedInteraction::Phase::Cancelled);
+}
+void continuationPurposesCanEnterTheReplayLedgerExactlyOnce()
+{
+    using Purpose = ProtectedInteraction::Purpose;
+    constexpr ClockSample now{10'000, 1000};
+    const auto sample = inventory();
+    for (const auto purpose : {Purpose::OrdinaryRelease, Purpose::KeptAdoption,
+                               Purpose::KeptPredecessorRetirement}) {
+        auto bound = scope(purpose);
+        bound.deadlineUnixMs = now.unixMs + ProtectedInteraction::MaximumWindowMs;
+        bound.deadlineBootMs = now.bootMs + ProtectedInteraction::MaximumWindowMs;
+        if (purpose != Purpose::OrdinaryRelease)
+            bound.keptAdoption = KeptAdoptionReviewProtection{
+                KeptAdoptionReviewProtection::Basis::ReplacementRecovery,
+                "11111111-1111-4111-8111-111111111111", sample.securityEpoch, std::string(64, 'b')};
+        auto scene = ProtectedInteraction::start(bound, sample, now, 6);
+        ProtectedScopeHistory history;
+        assert(scene && history.reserve(bound, now));
+        assert(!history.reserve(bound, now));
+        ready(*scene);
+        assert(scene->consume(bound, scene->epoch(), sample, {10'001, 1001}));
+
+        auto otherPurpose = scope(Purpose::Apply);
+        assert(!history.reserve(otherPurpose, {10'001, 1001}));
+        ProtectedScopeHistory invalid;
+        assert(!invalid.reserve(bound, {bound.deadlineUnixMs, now.bootMs}));
+        ProtectedScopeHistory overBudget;
+        auto longer = bound;
+        ++longer.deadlineBootMs;
+        assert(!ProtectedInteraction::start(longer, sample, now, 6));
+        assert(!overBudget.reserve(longer, now));
+        auto wrongProtection = bound;
+        if (bound.keptAdoption)
+            wrongProtection.keptAdoption.reset();
+        else
+            wrongProtection.keptAdoption = KeptAdoptionReviewProtection{
+                KeptAdoptionReviewProtection::Basis::ReplacementRecovery,
+                "11111111-1111-4111-8111-111111111111", sample.securityEpoch, std::string(64, 'b')};
+        assert(!ProtectedInteraction::start(wrongProtection, sample, now, 6));
+        assert(!overBudget.reserve(wrongProtection, now));
+    }
 }
 void refreshReportsTheFirstRejectedInvariant()
 {
@@ -373,6 +415,7 @@ int main()
     assert(moved.eligible(epoch, inventory(), {10'000, 1000}));
     everyOutputNeedsCorrelatedPresentation();
     backendCommitIdsCannotBeReused();
+    continuationPurposesCanEnterTheReplayLedgerExactlyOnce();
     refreshReportsTheFirstRejectedInvariant();
     opaqueSafetyCannotPreserveOrRearmInteractionProof();
     originalBootBoundCannotBeRenewedFromWallTime();
