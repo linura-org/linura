@@ -414,7 +414,11 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         prepared
             .display_checkpoint_observation()
             .require_current(now_ms()?)
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| {
+                ManagedLifecycleError::Verification(
+                    "ordinary release evidence expired during durable preparation".into(),
+                )
+            })?;
         self.display_reviews.insert(
             dispatched.transaction_id.clone(),
             RetainedDisplayReview {

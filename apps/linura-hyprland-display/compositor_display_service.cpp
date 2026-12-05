@@ -141,6 +141,11 @@ CompositorDisplayService::status(const Correlation &correlation) const
         return std::nullopt;
     return retained->second.phase;
 }
+bool CompositorDisplayService::restoredBy(const Correlation &correlation,
+                                          DisplayTransaction::RestorationCause cause) const
+{
+    return active_ && active_->correlation() == correlation && active_->restoredBy(cause);
+}
 bool CompositorDisplayService::confirm(const Correlation &correlation)
 {
     const auto now = compositorClock();

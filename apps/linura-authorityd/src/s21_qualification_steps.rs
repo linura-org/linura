@@ -356,21 +356,25 @@ impl ManagedRuntime {
                     requirement_ids: vec![],
                     capability_ids: vec![],
                 };
-                let receipt = control
-                    .begin_ordinary_display_release(
-                        principal,
-                        actor,
-                        linura_control::OrdinaryDisplayReleaseRequest {
-                            operation_id: operation,
-                            original_request: request,
-                            reason,
-                        },
-                        &approval,
-                        &mut self.session_executor,
-                        &mut self.session_verifier,
-                        &mut native,
-                    )
-                    .map_err(|e| e.to_string())?;
+                let receipt =
+                    self.session_channel
+                        .with_display_decision_peer(&approval.principal, || {
+                            control
+                                .begin_ordinary_display_release(
+                                    principal,
+                                    actor,
+                                    linura_control::OrdinaryDisplayReleaseRequest {
+                                        operation_id: operation,
+                                        original_request: request,
+                                        reason,
+                                    },
+                                    &approval,
+                                    &mut self.session_executor,
+                                    &mut self.session_verifier,
+                                    &mut native,
+                                )
+                                .map_err(|error| error.to_string())
+                        })?;
                 result_id = receipt.request_id.as_str().into();
             }
             S21QualificationStep::CompleteOrdinary => {

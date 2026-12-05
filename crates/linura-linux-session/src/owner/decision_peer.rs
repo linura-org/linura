@@ -78,9 +78,9 @@ fn select_peer(
 }
 
 impl NativeSessionChannel {
-    /// Keep all probes of one synchronous Control Keep/Revert operation on the
-    /// same attested peer. Original discovery, live per-call attestation and
-    /// provider evidence checks continue to apply.
+    /// Keep the native probes of one synchronous protected display decision
+    /// on the same attested peer. Original discovery, live per-call
+    /// attestation and provider evidence checks continue to apply.
     pub fn with_display_decision_peer<T>(
         &self,
         principal: &PrincipalId,

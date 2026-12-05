@@ -363,6 +363,38 @@ FAILURE_MARKERS = (
     ("execution-rejected", b"effect was rejected before dispatch"),
     ("verification", b"independent verification failed"),
     (
+        "ordinary-release-layout-unavailable",
+        b"ordinary release live layout is unavailable",
+    ),
+    (
+        "ordinary-release-layout-changed",
+        b"ordinary release live layout or overlay ownership differs",
+    ),
+    (
+        "ordinary-release-prepare-evidence-expired",
+        b"ordinary release evidence expired during durable preparation",
+    ),
+    (
+        "ordinary-release-terminal-observation",
+        b"ordinary display release has no fresh terminal native observation",
+    ),
+    (
+        "ordinary-release-independent-layout",
+        b"ordinary display release failed independent layout verification",
+    ),
+    (
+        "ordinary-release-native-bracket",
+        b"ordinary display release changed during independent verification",
+    ),
+    (
+        "ordinary-release-history-evidence-expired",
+        b"ordinary display release observation expired during durable readback",
+    ),
+    (
+        "display-restoration-readiness-expired",
+        b"native display restoration readiness expired",
+    ),
+    (
         "native-suspend-sample-changed",
         b"native suspend state changed during observation",
     ),
@@ -944,7 +976,8 @@ class Guest:
                     and expected_failure_text not in diagnostics
                 ):
                     raise RuntimeError(
-                        "native action did not return the required authoritative denial"
+                        "native action did not return the required authoritative denial: "
+                        f"categories={failure_categories(diagnostics)}"
                     )
                 return bytes(wire)
             except (OSError, subprocess.SubprocessError):

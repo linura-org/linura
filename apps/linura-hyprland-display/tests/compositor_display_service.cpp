@@ -115,12 +115,16 @@ void independentTimerAfterClientDeath()
             assert(wl_event_loop_dispatch(loop, 100) == 0);
         assert(service.fenced() && native.writes == 2 && native.current == baseline[0]);
         assert(service.status(correlation) == CompositorDisplayService::Phase::Restored);
+        using Cause = DisplayTransaction::RestorationCause;
+        assert(service.restoredBy(correlation, Cause::ConfirmationExpired));
+        assert(!service.restoredBy(correlation, Cause::ExplicitRevert));
         assert(begin(service, native, correlation, baseline, desired) ==
                CompositorDisplayService::Begin::Existing);
         assert(native.writes == 2);
         auto substitute = correlation;
         substitute.dispatchDigest[0] = 'c';
         assert(!service.status(substitute));
+        assert(!service.restoredBy(substitute, Cause::ConfirmationExpired));
         assert(!service.confirm(substitute));
         assert(!service.restore(substitute));
         assert(begin(service, native, substitute, baseline, desired) ==
