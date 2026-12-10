@@ -28,6 +28,7 @@ FIXED = frozenset(
         b"S21 baseline observation",
         b"S21 protected display Apply",
         b"S21 protected response prompt present",
+        b"S21 Polkit uevent diagnostic unavailable",
         b"S21 pending display connector disconnect",
         b"S21 pending display compositor SIGKILL",
         b"S21 pending display cold journal fault",
@@ -57,6 +58,10 @@ FIXED = frozenset(
     )
 )
 PAGE = re.compile(rb"S21 protected review page ([1-9][0-9]?)/([1-9][0-9]?)")
+POLKIT_UEVENT = re.compile(
+    rb"S21 Polkit uevent diagnostic (?:apply|ordinary-release) helpers=([0-9]{1,2}) "
+    rb"global=([0-9]{1,4}) visible=([0-9]{1,4}) missing=([0-9]{1,4})"
+)
 FAILURE = b"S21 display failure stages "
 
 
@@ -65,6 +70,9 @@ def visible(line: bytes) -> bool:
         return True
     if page := PAGE.fullmatch(line):
         return int(page[1]) <= int(page[2])
+    if report := POLKIT_UEVENT.fullmatch(line):
+        helpers, advance, visible, missing = (int(value) for value in report.groups())
+        return helpers < 16 and advance <= 1024 and visible + missing == advance
     if line.startswith(FAILURE):
         stages = line.removeprefix(FAILURE).split(b",")
         return len(stages) <= 16 and all(stage in NATIVE for stage in stages)
