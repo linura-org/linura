@@ -11,6 +11,7 @@ use rustix::net::netlink::SocketAddrNetlink;
 use rustix::net::{self, RecvAncillaryBuffer, RecvFlags, ReturnFlags};
 
 const MAX_EVENTS: usize = 1024;
+const MAX_SEQUENCE_CHECKS: usize = 3;
 const MAX_EVENT_BYTES: usize = 8192;
 const SYSFS_MAGIC: u64 = 0x6265_6572;
 const READ: OFlags = OFlags::RDONLY
@@ -99,6 +100,28 @@ struct Stream {
     ancestors: BTreeSet<String>,
 }
 impl Stream {
+    fn verify_complete(
+        &mut self,
+        mut watermark: u64,
+        mut sample: impl FnMut(&mut Self, &mut usize) -> Result<u64, String>,
+    ) -> Result<(), String> {
+        let mut remaining = MAX_EVENTS;
+        // A kernel event can advance sysfs between the nonblocking drain and
+        // the counter read. Only an authenticated, complete stream through a
+        // new counter sample can close that race, within the same event budget.
+        for _ in 0..MAX_SEQUENCE_CHECKS {
+            let latest = sample(self, &mut remaining)?;
+            if latest < watermark || latest < self.last {
+                break;
+            }
+            if latest == self.last {
+                return Ok(());
+            }
+            watermark = latest;
+        }
+        Err(report_continuity_refusal("root-uevent-sequence-race"))
+    }
+
     fn accept(&mut self, bytes: &[u8], kernel: bool) -> Result<(), String> {
         let result = self.parse(bytes, kernel);
         if result.is_err() {
@@ -261,7 +284,16 @@ impl NativeDisplayKernelSubscription {
     }
 
     fn drain(&mut self) -> Result<(), String> {
-        for _ in 0..MAX_EVENTS {
+        let mut remaining = MAX_EVENTS;
+        Self::drain_stream(&self.socket, &mut self.stream, &mut remaining)
+    }
+
+    fn drain_stream(
+        socket: &OwnedFd,
+        stream: &mut Stream,
+        remaining: &mut usize,
+    ) -> Result<(), String> {
+        while *remaining != 0 {
             let mut bytes = [0; MAX_EVENT_BYTES];
             // Do not enable SO_PASSCRED: rustix 1.1 represents SCM_CREDENTIALS
             // pid as NonZero, whereas genuine kernel uevents have pid zero.
@@ -271,7 +303,7 @@ impl NativeDisplayKernelSubscription {
             // authority here and cannot revive a poisoned witness.
             let mut ancillary = RecvAncillaryBuffer::default();
             let msg = match net::recvmsg(
-                &self.socket,
+                socket,
                 &mut [IoSliceMut::new(&mut bytes)],
                 &mut ancillary,
                 RecvFlags::DONTWAIT,
@@ -287,7 +319,8 @@ impl NativeDisplayKernelSubscription {
                 && !msg
                     .flags
                     .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC);
-            self.stream.accept(&bytes[..msg.bytes], kernel)?;
+            *remaining -= 1;
+            stream.accept(&bytes[..msg.bytes], kernel)?;
         }
         Err(unavailable()) // A busy or unreadable stream cannot widen budgets.
     }
@@ -446,14 +479,18 @@ impl NativeDisplayKernelWitness {
                     .map_err(|_| report_continuity_refusal("root-uevent-connector"))?;
             }
             let seq = number(&text(&self.subscription.sequence)?)?;
-            self.subscription.drain()?;
-            self.subscription.power.verify()?;
-            if self.subscription.stream.last < seq
-                || number(&text(&self.subscription.sequence)?)? != self.subscription.stream.last
-            {
-                return Err(report_continuity_refusal("root-uevent-sequence-race"));
-            }
-            Ok(())
+            let subscription = &mut self.subscription;
+            subscription
+                .stream
+                .verify_complete(seq, |stream, remaining| {
+                    NativeDisplayKernelSubscription::drain_stream(
+                        &subscription.socket,
+                        stream,
+                        remaining,
+                    )?;
+                    subscription.power.verify()?;
+                    number(&text(&subscription.sequence)?)
+                })
         })();
         if result.is_err() {
             self.subscription.stream.valid = false;
