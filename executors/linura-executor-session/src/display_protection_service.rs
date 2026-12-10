@@ -953,8 +953,20 @@ impl NativeProtection {
         let payload = self
             .witnesses
             .read_original(&dispatch, &self.channel)
-            .map_err(|_| unavailable())?;
-        self.ordinary_startup_for_original(admission, scope, &payload)?;
+            .map_err(|_| {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "linura-s21-display: root-ordinary-witness"
+                );
+                unavailable()
+            })?;
+        self.ordinary_startup_for_original(admission, scope, &payload)
+            .inspect_err(|_| {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "linura-s21-display: root-ordinary-startup"
+                );
+            })?;
         Ok(payload)
     }
     fn ordinary_startup_for_original(
@@ -2103,13 +2115,28 @@ impl ProtectionPort for NativeProtection {
         sender: &str,
         scope: linura_core::DisplayOrdinaryReleaseScope,
     ) -> zbus::fdo::Result<Vec<u8>> {
-        self.admit_control(sender)?;
+        let report = |stage: &'static str| {
+            move |error| {
+                let _ = writeln!(std::io::stderr(), "linura-s21-display: {stage}");
+                error
+            }
+        };
+        self.admit_control(sender)
+            .map_err(report("root-ordinary-control"))?;
         let admission =
             super::protection_lock::acquire(&self.admission, super::protection_lock::BUDGET)
-                .map_err(|_| unavailable())?;
-        let payload = self.ordinary_original_for_scope(&admission, &scope)?;
-        self.admit_control(sender)?;
-        if self.ordinary_original_for_scope(&admission, &scope)? != payload {
+                .map_err(|_| unavailable())
+                .map_err(report("root-ordinary-admission"))?;
+        let payload = self
+            .ordinary_original_for_scope(&admission, &scope)
+            .map_err(report("root-ordinary-original-before"))?;
+        self.admit_control(sender)
+            .map_err(report("root-ordinary-control-recheck"))?;
+        if self
+            .ordinary_original_for_scope(&admission, &scope)
+            .map_err(report("root-ordinary-original-after"))?
+            != payload
+        {
             return Err(unavailable());
         }
         Ok(payload)

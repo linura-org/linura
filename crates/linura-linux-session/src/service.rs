@@ -744,22 +744,31 @@ impl NativeSessionChannel {
         use linura_observation::DisplayOrdinaryOriginalFacts;
         self.require_role(NativeSessionRole::Control)?;
         let invalid = || "original completion lifetime unavailable; no reconstruction".to_owned();
+        let report = |stage: &'static str| {
+            move |_: &String| {
+                let _ = writeln!(io::stderr(), "linura-s21-display: {stage}");
+            }
+        };
         if sequence == 0 || crate::owner::current_boot()? != *scope.topology().session().boot() {
             return Err(invalid());
         }
         let started = Instant::now();
         let began_boot = crate::owner::boot_ms()?;
         let began_wall = crate::owner::unix_ms()?;
-        let identity = self.trusted_service(NativeSessionRole::DisplayProtection, started)?;
+        let identity = self
+            .trusted_service(NativeSessionRole::DisplayProtection, started)
+            .inspect_err(report("control-ordinary-root-peer"))?;
         let resource = scope.resource_id().map_err(|_| invalid())?;
-        let reply = self.call(
-            &identity.sender,
-            "/org/linura/DisplayProtection1",
-            "org.linura.DisplayProtection1",
-            "ReadOrdinaryOriginal",
-            &(resource.as_str(),),
-            started,
-        )?;
+        let reply = self
+            .call(
+                &identity.sender,
+                "/org/linura/DisplayProtection1",
+                "org.linura.DisplayProtection1",
+                "ReadOrdinaryOriginal",
+                &(resource.as_str(),),
+                started,
+            )
+            .inspect_err(report("control-ordinary-root-call"))?;
         if reply
             .header()
             .sender()
@@ -770,10 +779,18 @@ impl NativeSessionChannel {
             return Err(invalid());
         }
         let (bytes,): (Vec<u8>,) = reply.body().deserialize().map_err(|_| invalid())?;
-        let facts = crate::NativeDisplayRecoveryCheckpoint::ordinary_original_facts(&bytes, scope)?;
-        if self.trusted_service(NativeSessionRole::DisplayProtection, started)? != identity
+        let facts = crate::NativeDisplayRecoveryCheckpoint::ordinary_original_facts(&bytes, scope)
+            .inspect_err(report("control-ordinary-root-checkpoint"))?;
+        if self
+            .trusted_service(NativeSessionRole::DisplayProtection, started)
+            .inspect_err(report("control-ordinary-root-recheck"))?
+            != identity
             || crate::owner::current_boot()? != *scope.topology().session().boot()
         {
+            let _ = writeln!(
+                io::stderr(),
+                "linura-s21-display: control-ordinary-root-identity"
+            );
             return Err(invalid());
         }
         let end_boot = crate::owner::boot_ms()?;
@@ -786,6 +803,10 @@ impl NativeSessionChannel {
             || now.checked_sub(began_wall).is_none_or(|age| age >= 2000)
             || started.elapsed() >= Duration::from_secs(2)
         {
+            let _ = writeln!(
+                io::stderr(),
+                "linura-s21-display: control-ordinary-root-budget"
+            );
             return Err(invalid());
         }
         let observation = linura_observation::ObservationEnvelope {

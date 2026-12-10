@@ -2,6 +2,7 @@
 //! cannot repopulate this map after restart. Control alone owns recovery policy,
 //! phase transitions and eventual qualified retirement.
 use std::collections::BTreeMap;
+use std::io::{self, Write};
 use std::sync::Mutex;
 
 use linura_linux_session::{
@@ -73,7 +74,7 @@ impl Witnesses {
         super::display_checkpoint::reserve_stored(dispatch, payload)?;
         // Retain even failed post-sync protection alongside its durable record.
         // Neither uncertainty nor a failed native call permits replacing it.
-        let verified = witness.verify(channel);
+        let verified = witness.verify(channel).map(drop);
         witnesses.insert(key, witness);
         verified
     }
@@ -82,7 +83,7 @@ impl Witnesses {
         dispatch: &ComponentDigest,
         channel: &NativeSessionChannel,
     ) -> Result<(), String> {
-        self.with_witness(dispatch, |protection| protection.verify(channel))
+        self.with_witness(dispatch, |protection| protection.verify(channel).map(drop))
     }
     /// Fresh observation of retained original protection. Exact historical
     /// bytes are returned only while the same live witnesses still verify;
@@ -97,12 +98,13 @@ impl Witnesses {
                 return Err("original power is no longer in the held phase".into());
             }
             let result = (|| {
-                protection.verify(channel)?;
-                let payload = super::display_checkpoint::read_original(
-                    dispatch,
-                    &protection.checkpoint_digest,
-                )?;
-                protection.verify(channel)?;
+                let payload = protection.verify(channel)?;
+                // Compare two authenticated reads, each followed by fresh
+                // kernel and power verification. A separate third copy of
+                // the same checkpoint contributes no independent sample.
+                if protection.verify(channel)? != payload {
+                    return Err("original display checkpoint changed during readback".into());
+                }
                 Ok(payload)
             })();
             if result.is_err() {
@@ -269,22 +271,34 @@ fn history_empty<T>(history: &Mutex<BTreeMap<String, T>>) -> Result<bool, String
 }
 
 impl Protection {
-    fn verify(&mut self, channel: &NativeSessionChannel) -> Result<(), String> {
+    fn verify(&mut self, channel: &NativeSessionChannel) -> Result<Vec<u8>, String> {
         if !matches!(self.power, PowerWitness::Held(_)) {
             return Err("original power is no longer in the held phase".into());
         }
         let result = (|| {
             if !self.valid {
-                return Err("original display protection was lost; no continuation".into());
+                return Err(report(
+                    "root-ordinary-witness-poisoned",
+                    "original display protection was lost; no continuation".into(),
+                ));
             }
-            super::display_checkpoint::validate(&self.dispatch, &self.checkpoint_digest)?;
-            self.kernel.verify()?;
+            let payload =
+                super::display_checkpoint::read_original(&self.dispatch, &self.checkpoint_digest)
+                    .map_err(|error| report("root-ordinary-checkpoint", error))?;
+            self.kernel
+                .verify()
+                .map_err(|error| report("root-ordinary-kernel-before", error))?;
             let PowerWitness::Held(original) = &mut self.power else {
                 return Err("original power unavailable".into());
             };
-            channel.verify_display_recovery_power_fence(original)?;
+            channel
+                .verify_display_recovery_power_fence(original)
+                .map_err(|error| report("root-ordinary-power", error))?;
             // Bus probes consume time while kernel changes can queue independently.
-            self.kernel.verify()
+            self.kernel
+                .verify()
+                .map_err(|error| report("root-ordinary-kernel-after", error))?;
+            Ok(payload)
         })();
         if result.is_err() {
             self.valid = false;
@@ -354,6 +368,10 @@ impl Protection {
         }
         result
     }
+}
+fn report(stage: &'static str, error: String) -> String {
+    let _ = writeln!(io::stderr(), "linura-s21-display: {stage}");
+    error
 }
 
 #[cfg(test)]
