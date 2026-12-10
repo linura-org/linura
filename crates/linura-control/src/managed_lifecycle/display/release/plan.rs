@@ -1,5 +1,6 @@
 //! Separate canonical managed release purpose, derived entirely by Control.
 //! Planning performs no approval, durable prepare or native/Root effect.
+use super::original::ordinary_verification;
 use super::*;
 use linura_core::{
     CapabilityId, DisplayOrdinaryReleaseLineage, DisplayOrdinaryReleaseMaterial,
@@ -180,7 +181,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             })?
             .observation;
         let facts = DisplayObservationFacts::from_envelope(&display, layout.topology(), now_ms()?)
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| ordinary_verification("live-layout-evidence"))?;
         if facts.layout() != target
             || facts.recovery_metadata() != Some(&expected)
             || linura_provider_sdk::display_baseline_guard(&facts)
@@ -303,7 +304,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .as_str()
                 != eligibility.terminal_record_digest()
         {
-            return Err(invalid_original());
+            return Err(ordinary_verification("durable-original-lineage"));
         }
         Ok(())
     }

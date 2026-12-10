@@ -43,6 +43,10 @@ pub(in crate::managed_lifecycle::display) fn invalid_original() -> ManagedLifecy
     )
 }
 
+pub(super) fn ordinary_verification(check: &'static str) -> ManagedLifecycleError {
+    ManagedLifecycleError::Verification(format!("ordinary release refused at {check}"))
+}
+
 /// Common current-scanout ancestry without asserting that a retired Root power
 /// witness is still held. This internal comparison cannot authorize an effect.
 pub(super) struct OrdinaryCurrentOriginal {
@@ -201,18 +205,18 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         let before = self
             .previews
             .observe(&query)
-            .map_err(|_| invalid_original())?
+            .map_err(|_| ordinary_verification("root-before-read"))?
             .observation;
         let root = DisplayOrdinaryOriginalFacts::from_envelope(&before, &scope, now_ms()?)
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| ordinary_verification("root-before-evidence"))?;
         let pending = self.compare_ordinary_release_native(&history, port, verifier)?;
         let after = self
             .previews
             .observe(&query)
-            .map_err(|_| invalid_original())?
+            .map_err(|_| ordinary_verification("root-after-read"))?
             .observation;
         let again = DisplayOrdinaryOriginalFacts::from_envelope(&after, &scope, now_ms()?)
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| ordinary_verification("root-after-evidence"))?;
         let comparison = root.comparison();
         let dispatched = history
             .history
@@ -226,7 +230,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             || comparison.native_guard != history.checkpoint.native_guard.to_hex()
             || comparison.original_deadline_unix_ms != dispatched.deadline_unix_ms
         {
-            return Err(invalid_original());
+            return Err(ordinary_verification("root-lineage"));
         }
         let checked = self.checked_display_history()?;
         let eligibility =
@@ -236,12 +240,12 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             || eligibility.terminal_record_digest() != history.terminal_digest.as_str()
             || eligibility.durable_binding_digest() != history.snapshot.binding_digest.as_str()
         {
-            return Err(invalid_original());
+            return Err(ordinary_verification("terminal-lineage"));
         }
         let now = now_ms()?;
         let mut observation = before;
         crate::plan_preview::restrict_session_validity(&mut observation, &after, now)
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| ordinary_verification("root-bracket-freshness"))?;
         let expiry = observation
             .observed_at_unix_ms
             .checked_add(observation.valid_for_ms)
@@ -277,7 +281,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         }
         observation
             .require_current(now_ms()?)
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| ordinary_verification("terminal-source-freshness"))?;
         Ok(OrdinaryDisplayOriginalInspection {
             eligibility,
             root,

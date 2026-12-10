@@ -489,7 +489,8 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
         )
     if hotplug_case or restoration_case or owner_loss:
         if (
-            finished["confirmation_expires_at_unix_ms"]
+            finished is None
+            or finished["confirmation_expires_at_unix_ms"]
             != pending["confirmation_expires_at_unix_ms"]
         ):
             raise ValueError("S21 interruption changed the original deadline")
@@ -569,10 +570,14 @@ def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
                 raise ValueError("S21 ordinary release continuation scope differs")
             drm.verify_scanout(entry["after"], args.source_sha, boot)
             layout.require_same_routed_modes(previous, entry["after"])
-            recovery_check = {
-                ("commit-current", "verify-current"): "current_commit_sha256",
-                ("retire-final", "complete-released"): "final_retirement_sha256",
-            }.get((restart_at, expected_stage))
+            recovery_check = (
+                {
+                    ("commit-current", "verify-current"): "current_commit_sha256",
+                    ("retire-final", "complete-released"): "final_retirement_sha256",
+                }.get((restart_at, expected_stage))
+                if restart_at is not None
+                else None
+            )
             if recovery_check is not None:
                 layout.verify_control_restart(
                     drm, control, previous, entry["after"], recovery_check

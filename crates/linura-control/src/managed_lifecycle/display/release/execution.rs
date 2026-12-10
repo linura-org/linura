@@ -1,5 +1,6 @@
 //! Fresh ordinary-purpose review and durable, one-use managed dispatch.
 //! Dispatch correlation never proves a physical handoff or releases a fence.
+use super::original::ordinary_verification;
 use super::*;
 use crate::display_ordinary_release_intent::OrdinaryReleaseIntent;
 use linura_core::DisplayOrdinaryReleaseMaterial;
@@ -251,7 +252,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .authorize_ordinary_release(&challenge)
             .map_err(ManagedLifecycleError::ApprovalBoundary)?;
         if !approval.matches_challenge(challenge.managed()) {
-            return Err(invalid_original());
+            return Err(ordinary_verification("approved-challenge"));
         }
         let approved_at_unix_seconds = now_unix_seconds()?;
         let approver = PolicyAuthenticatedApprover::new(
@@ -268,7 +269,9 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         let intent = OrdinaryReleaseIntent::capture(&request, &material)?;
         {
             let journal = self.request_journal.as_mut().ok_or_else(invalid_original)?;
-            journal.retain(&retained).map_err(|_| invalid_original())?;
+            journal
+                .retain(&retained)
+                .map_err(|_| ordinary_verification("retain-approved-request"))?;
             intent.append(journal.as_mut(), principal_id.clone(), &request)?;
         }
         let (fresh, fresh_request, fresh_source) = self.ordinary_display_release_input(
@@ -289,7 +292,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             let _scope = self
                 .previews
                 .enter_ordinary_display_release_context(fresh_source, &request)
-                .map_err(|_| invalid_original())?;
+                .map_err(|_| ordinary_verification("refresh-planning-context"))?;
             self.refresh_candidate_after_approval(
                 &candidate,
                 principal.clone(),
@@ -319,12 +322,12 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         if self
             .display_journal()?
             .load(&principal_id, &request_id)
-            .map_err(|_| invalid_original())?
+            .map_err(|_| ordinary_verification("read-approved-request"))?
             != retained
             || OrdinaryReleaseIntent::load(self.display_journal()?, &principal_id, &request)?
                 != intent
         {
-            return Err(invalid_original());
+            return Err(ordinary_verification("prepared-intent"));
         }
         intent.require_claim(self.display_journal()?, &principal_id, &request)?;
         let mut prepared = self
@@ -361,7 +364,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .as_ref()
                 != Some(&reserved)
             {
-                return Err(invalid_original());
+                return Err(ordinary_verification("reserved-record"));
             }
             self.require_ordinary_terminal_history_checked(
                 &checked,
@@ -397,11 +400,11 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .as_ref()
                 != Some(&dispatched)
             {
-                return Err(invalid_original());
+                return Err(ordinary_verification("dispatched-record"));
             }
             intent.require_claim(checked.journal, &principal_id, &request)?;
             if OrdinaryReleaseIntent::load(checked.journal, &principal_id, &request)? != intent {
-                return Err(invalid_original());
+                return Err(ordinary_verification("dispatched-intent"));
             }
             self.require_ordinary_terminal_history_checked(
                 &checked,
@@ -442,7 +445,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             }) {
                 Ok(outcome) if outcome.dispatch_digest.to_hex() != dispatch => {
                     self.display_reviews.remove(&dispatched.transaction_id);
-                    return Err(invalid_original());
+                    return Err(ordinary_verification("root-dispatch-correlation"));
                 }
                 Ok(outcome) if outcome.disposition == ExecutionDisposition::Dispatched => (),
                 // A read-only receipt can reconcile ambiguous history, but it
