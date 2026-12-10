@@ -1394,6 +1394,47 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
                 "verification",
             )
 
+    def test_polkit_uevent_probe_correlates_only_bounded_pid_one_activations(self):
+        helper = {
+            "UNIT": "polkit-agent-helper@01-test.service",
+            "_PID": "1",
+            "__MONOTONIC_TIMESTAMP": "11",
+        }
+        raw = json.dumps(helper).encode("ascii")
+        self.assertEqual(fixture.helper_starts(raw, 10, 12), 1)
+        self.assertEqual(fixture.helper_starts(raw, 12, 14), 0)
+        for invalid in (
+            raw + b"\n" + raw,
+            json.dumps(dict(helper, _PID="91")).encode("ascii"),
+            json.dumps(dict(helper, UNIT="other.service")).encode("ascii"),
+        ):
+            with self.assertRaises(RuntimeError):
+                fixture.helper_starts(invalid, 10, 12)
+
+        listener = Mock()
+        listener.recvmsg.side_effect = [
+            BlockingIOError,
+            (b"SEQNUM=102\0", [], 0, (0, 1)),
+            BlockingIOError,
+        ]
+        observer = fixture.PolkitUeventProgress(listener)
+        with (
+            patch.object(fixture, "kernel_watermark", side_effect=[100, 103]),
+            patch.object(fixture.time, "monotonic_ns", side_effect=[10_000, 12_000]),
+            patch.object(
+                fixture.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, raw),
+            ),
+            patch("builtins.print") as output,
+        ):
+            observer.step("control-polkit-request")
+            observer.step("control-display-consumed")
+        output.assert_called_once_with(
+            "S21 Polkit uevent diagnostic apply helpers=1 global=3 visible=1 missing=2",
+            flush=True,
+        )
+
     def test_completion_requires_exact_managed_identity_stages_and_freshly_verified_result(
         self,
     ):

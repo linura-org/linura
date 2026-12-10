@@ -78,7 +78,12 @@ ssh-keygen -q -t ed25519 -N '' -f "$working/login"
 ssh-keygen -q -t ed25519 -N '' -f "$working/host"
 printf '[127.0.0.1]:2223 %s\n' "$(cat "$working/host.pub")" >"$working/known-hosts"
 
-python3 -I -S - "$working" "$SOURCE_SHA" "$bundle_sha" "$case_id" <<'PY'
+progress_action=display-progress
+if [[ "${layout_scope[0]-}" == --diagnostic-ordinary-release ]]; then
+    progress_action=display-polkit-progress
+fi
+
+python3 -I -S - "$working" "$SOURCE_SHA" "$bundle_sha" "$case_id" "$progress_action" <<'PY'
 import base64
 import json
 import subprocess
@@ -111,7 +116,7 @@ if bundle:
         f'/opt/linura-source/{root}/native-auth-fixture.py set-response',
         f'/opt/linura-source/{root}/native-auth-fixture.py clear-response',
         f'/opt/linura-source/{root}/native-auth-fixture.py display-diagnostics',
-        f'/opt/linura-source/{root}/native-auth-fixture.py display-progress',
+        f'/opt/linura-source/{root}/native-auth-fixture.py {sys.argv[5]}',
         f'/opt/linura-source/{root}/native-assistive-fixture.py locked',
         f'/opt/linura-source/{root}/native-assistive-fixture.py display-review',
         f'/opt/linura-source/{root}/native-assistive-fixture.py display-prompt',
@@ -265,7 +270,7 @@ if [[ -n "$bundle_sha" ]]; then
         'sudo -n /usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/check-native-session.py' >"$working/bootstrap.json"
     echo 'S21 exact-source native session ready' >&2
     timeout --kill-after=1s 245s "${guest_ssh[@]}" \
-        'sudo -n /usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/native-auth-fixture.py display-progress' >&2 &
+        "sudo -n /usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/native-auth-fixture.py $progress_action" >&2 &
     progress_pid=$!
     report="$(timeout --kill-after=5s 240s python3 -I -S qualification/v010/session-security/qualify-s21-layout.py \
         --case "$case_id" --display-bus-socket "$scratch/display.sock" --qmp-socket "$scratch/qmp.sock" \

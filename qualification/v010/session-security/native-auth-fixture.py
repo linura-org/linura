@@ -14,13 +14,18 @@ import os
 from pathlib import Path
 import pwd
 import re
+import socket
 import stat
 import subprocess
 import sys
+import time
 
 ROOT = Path("/opt/linura-source/qualification/v010/session-security")
 ENVIRONMENT = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 DISPLAY_PREFIX = "linura-s21-display: "
+UEVENT_COUNTER = Path("/sys/kernel/uevent_seqnum")
+UEVENT_LIMIT = 1024
+HELPER_START = "7d4958e842da4a758f6c1cdc7b36dcc5"
 DISPLAY_STAGES = (
     "owner-window",
     "owner-wire-status",
@@ -328,7 +333,125 @@ def display_diagnostics() -> None:
     print(json.dumps(labels))
 
 
-def display_progress() -> None:
+def kernel_watermark() -> int:
+    with UEVENT_COUNTER.open("rb") as counter:
+        raw = counter.read(24)
+    if re.fullmatch(rb"[1-9][0-9]{0,19}\n", raw) is None:
+        raise RuntimeError("native uevent watermark is unavailable")
+    value = int(raw)
+    if value >= 2**64 - 1:
+        raise RuntimeError("native uevent watermark is out of bounds")
+    return value
+
+
+def kernel_sequences(listener: socket.socket) -> set[int]:
+    sequences: set[int] = set()
+    for _ in range(UEVENT_LIMIT):
+        try:
+            data, _, flags, sender = listener.recvmsg(8192)
+        except BlockingIOError:
+            return sequences
+        fields = [
+            field.removeprefix(b"SEQNUM=")
+            for field in data.split(b"\0")
+            if field.startswith(b"SEQNUM=")
+        ]
+        if (
+            sender != (0, 1)
+            or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)
+            or not data.endswith(b"\0")
+            or len(fields) != 1
+            or re.fullmatch(rb"[1-9][0-9]{0,19}", fields[0]) is None
+        ):
+            raise RuntimeError("native uevent diagnostic rejected a datagram")
+        sequence = int(fields[0])
+        if sequence >= 2**64 - 1 or sequence in sequences:
+            raise RuntimeError("native uevent diagnostic had ambiguous sequence data")
+        sequences.add(sequence)
+    raise RuntimeError("native uevent diagnostic exceeded its observation bound")
+
+
+def helper_starts(raw: bytes, opened_us: int, closed_us: int) -> int:
+    rows = raw.splitlines()
+    if len(raw) > 16 * 1024 or len(rows) >= 16:
+        raise RuntimeError("native Polkit helper diagnostic reached its bound")
+    instances: set[str] = set()
+    for line in rows:
+        item = json.loads(line)
+        if not isinstance(item, dict):
+            raise RuntimeError("native Polkit helper diagnostic record is unsupported")
+        unit = item.get("UNIT")
+        timestamp = item.get("__MONOTONIC_TIMESTAMP")
+        if (
+            item.get("_PID") != "1"
+            or not isinstance(unit, str)
+            or re.fullmatch(
+                r"polkit-agent-helper@[-a-zA-Z0-9_:.\\]{1,190}\.service", unit
+            )
+            is None
+            or not isinstance(timestamp, str)
+            or re.fullmatch(r"[1-9][0-9]{0,19}", timestamp) is None
+        ):
+            raise RuntimeError("native Polkit helper diagnostic record is unsupported")
+        if opened_us <= int(timestamp) <= closed_us:
+            if unit in instances:
+                raise RuntimeError("native Polkit helper diagnostic is ambiguous")
+            instances.add(unit)
+    return len(instances)
+
+
+class PolkitUeventProgress:
+    def __init__(self, listener: socket.socket) -> None:
+        self.listener = listener
+        self.started: tuple[int, int] | None = None
+        self.completed = 0
+
+    def step(self, label: str) -> None:
+        if label == "control-polkit-request":
+            kernel_sequences(self.listener)
+            self.started = (kernel_watermark(), time.monotonic_ns() // 1000)
+        elif label == "control-display-consumed" and self.started is not None:
+            initial, opened = self.started
+            self.started = None
+            self.completed += 1
+            final = kernel_watermark()
+            closed = time.monotonic_ns() // 1000
+            visible = sum(
+                initial < seq <= final for seq in kernel_sequences(self.listener)
+            )
+            advance = final - initial
+            if not 0 <= visible <= advance <= UEVENT_LIMIT:
+                raise RuntimeError("native uevent diagnostic sample is inconsistent")
+            journal = subprocess.run(
+                [
+                    "/usr/bin/journalctl",
+                    "--boot=0",
+                    "--no-pager",
+                    "--quiet",
+                    "--lines=16",
+                    "--output=json",
+                    "--output-fields=UNIT,_PID",
+                    "--unit=polkit-agent-helper@*.service",
+                    "_PID=1",
+                    "MESSAGE_ID=" + HELPER_START,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=ENVIRONMENT,
+                timeout=3,
+                check=True,
+            )
+            helpers = helper_starts(journal.stdout, opened, closed)
+            phase = ("apply", "ordinary-release")[self.completed - 1]
+            print(
+                f"S21 Polkit uevent diagnostic {phase} helpers={helpers} "
+                f"global={advance} visible={visible} missing={advance - visible}",
+                flush=True,
+            )
+
+
+def display_progress(polkit: PolkitUeventProgress | None = None) -> None:
     # One read-only journal subscription for the case. Its own limit also
     # applies if SSH or the host runner disappears during a quiet interval.
     stages = {
@@ -351,6 +474,19 @@ def display_progress() -> None:
                     break
                 if not continuing and (label := stages.get(line)):
                     print("S21 native stage " + label, flush=True)
+                    if polkit is not None and polkit.completed < 2:
+                        try:
+                            polkit.step(label)
+                        except (
+                            OSError,
+                            ValueError,
+                            RuntimeError,
+                            subprocess.SubprocessError,
+                        ):
+                            print(
+                                "S21 Polkit uevent diagnostic unavailable", flush=True
+                            )
+                            polkit = None
                 continuing = not line.endswith(b"\n")
         finally:
             if journal.poll() is None:
@@ -366,6 +502,7 @@ def main() -> None:
             "clear-response",
             "display-diagnostics",
             "display-progress",
+            "display-polkit-progress",
         ),
     )
     args = parser.parse_args()
@@ -376,6 +513,14 @@ def main() -> None:
         return
     if args.action == "display-progress":
         display_progress()
+        return
+    if args.action == "display-polkit-progress":
+        # KOBJECT_UEVENT is Linux netlink protocol 15. The observer never sends.
+        with socket.socket(
+            socket.AF_NETLINK, socket.SOCK_DGRAM | socket.SOCK_NONBLOCK, 15
+        ) as listener:
+            listener.bind((0, 1))
+            display_progress(PolkitUeventProgress(listener))
         return
     operate(
         args.action,

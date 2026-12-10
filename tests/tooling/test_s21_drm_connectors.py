@@ -85,6 +85,7 @@ class LayoutCaseTests(unittest.TestCase):
             b"S21 display failure stages owner-wire-denied,compositor-wire-status",
             b"S21 display failure stages control-display-consumed,root-checkpoint-witness,executor-owner-refused",
             b"S21 display failure stages root-uevent-power,root-begin-kernel,executor-begin-call",
+            b"S21 Polkit uevent diagnostic ordinary-release helpers=1 global=3 visible=0 missing=3",
             b"S21 layout qualification refused: S21 display receipt phase refused (indeterminate)",
         ]
         reading = io.BytesIO(
@@ -92,6 +93,9 @@ class LayoutCaseTests(unittest.TestCase):
                 [
                     *safe,
                     b"S21 native stage arbitrary-record",
+                    b"S21 Polkit uevent diagnostic ordinary-release helpers=1 global=3 visible=0 missing=2",
+                    b"S21 Polkit uevent diagnostic apply helpers=16 global=3 visible=0 missing=3",
+                    b"S21 Polkit uevent diagnostic apply helpers=1 global=3 visible=0 missing=3 secret",
                     b"S21 qualification continuation ::error::private-data",
                     b"S21 protected review page 6/5",
                     b"S21 native stage compositor-review-ready\r::error::private-data",
