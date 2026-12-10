@@ -152,11 +152,11 @@ impl Stream {
         if seq <= self.initial && self.last == self.initial {
             return Ok(());
         }
-        if self.last.checked_add(1) != Some(seq)
-            || subsystem == "drm"
-            || self.ancestors.contains(path)
-        {
-            return Err(unavailable());
+        if self.last.checked_add(1) != Some(seq) {
+            return Err(report_continuity_refusal("root-uevent-sequence-gap"));
+        }
+        if subsystem == "drm" || self.ancestors.contains(path) {
+            return Err(report_continuity_refusal("root-uevent-device-change"));
         }
         self.last = seq;
         Ok(())
@@ -420,6 +420,11 @@ pub struct NativeDisplayKernelWitness {
     subscription: NativeDisplayKernelSubscription,
     connectors: Vec<Connector>,
 }
+fn report_continuity_refusal(stage: &'static str) -> String {
+    let _ = writeln!(io::stderr(), "linura-s21-display: {stage}");
+    unavailable()
+}
+
 impl NativeDisplayKernelWitness {
     /// Bounded synchronous revalidation; no polling worker or hidden retries.
     /// A failed check permanently poisons this original witness.
@@ -428,10 +433,17 @@ impl NativeDisplayKernelWitness {
             if !self.subscription.stream.valid {
                 return Err(unavailable());
             }
-            self.subscription.drain()?;
-            self.subscription.power.verify()?;
+            self.subscription
+                .drain()
+                .map_err(|_| report_continuity_refusal("root-uevent-drain"))?;
+            self.subscription
+                .power
+                .verify()
+                .map_err(|_| report_continuity_refusal("root-uevent-power"))?;
             for connector in &self.connectors {
-                connector.verify()?;
+                connector
+                    .verify()
+                    .map_err(|_| report_continuity_refusal("root-uevent-connector"))?;
             }
             let seq = number(&text(&self.subscription.sequence)?)?;
             self.subscription.drain()?;
@@ -439,7 +451,7 @@ impl NativeDisplayKernelWitness {
             if self.subscription.stream.last < seq
                 || number(&text(&self.subscription.sequence)?)? != self.subscription.stream.last
             {
-                return Err(unavailable());
+                return Err(report_continuity_refusal("root-uevent-sequence-race"));
             }
             Ok(())
         })();
