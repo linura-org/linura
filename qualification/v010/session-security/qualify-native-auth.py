@@ -362,6 +362,33 @@ FAILURE_MARKERS = (
     ("executor", b"privileged executor failed"),
     ("execution-rejected", b"effect was rejected before dispatch"),
     ("verification", b"independent verification failed"),
+    *(
+        (
+            "ordinary-release-" + check,
+            ("ordinary release refused at " + check).encode("ascii"),
+        )
+        for check in (
+            "approved-challenge",
+            "retain-approved-request",
+            "root-before-read",
+            "root-before-evidence",
+            "root-after-read",
+            "root-after-evidence",
+            "root-lineage",
+            "terminal-lineage",
+            "root-bracket-freshness",
+            "terminal-source-freshness",
+            "live-layout-evidence",
+            "refresh-planning-context",
+            "durable-original-lineage",
+            "read-approved-request",
+            "prepared-intent",
+            "reserved-record",
+            "dispatched-record",
+            "dispatched-intent",
+            "root-dispatch-correlation",
+        )
+    ),
     (
         "ordinary-release-layout-unavailable",
         b"ordinary release live layout is unavailable",
@@ -393,6 +420,10 @@ FAILURE_MARKERS = (
     (
         "display-restoration-readiness-expired",
         b"native display restoration readiness expired",
+    ),
+    (
+        "native-power-inhibited",
+        b"deterministic planning failed: native power operation is inhibited",
     ),
     (
         "native-suspend-sample-changed",

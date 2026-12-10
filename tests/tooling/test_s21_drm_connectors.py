@@ -444,6 +444,16 @@ class LayoutCaseTests(unittest.TestCase):
                 layout.verify_concurrent_scanout(
                     verifier, invalid, scanout(10), scanout(40)
                 )
+        for denial in (
+            "native display restoration readiness expired",
+            "deterministic planning failed: unsupported native session",
+        ):
+            invalid = deepcopy(interval)
+            invalid["actions"]["suspend"]["value"] = denial
+            with self.subTest(denial=denial), self.assertRaises(RuntimeError):
+                layout.verify_concurrent_scanout(
+                    verifier, invalid, scanout(10), scanout(40)
+                )
 
     def test_terminal_commit_restart_requires_the_same_durable_root_spend(self):
         layout_spec = importlib.util.spec_from_file_location(

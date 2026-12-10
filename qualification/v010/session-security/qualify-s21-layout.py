@@ -54,7 +54,9 @@ OWNER_LOSS_CASE = "native-owner-loss-during-apply"
 POWER_CONFLICT_CASE = "locked-display-power-and-focus-conflict"
 POWER_REFUSALS = {
     "unlock": "native owner refused the scoped interaction",
-    "suspend": "native display restoration readiness expired",
+    # The pending Root sleep inhibitor must stop Suspend while Control
+    # evaluates native conditions, before any approval or executor handoff.
+    "suspend": "deterministic planning failed: native power operation is inhibited",
 }
 POWER_COMMANDS = {"unlock": "unlock-session", "suspend": "transition-session suspend"}
 CASES = (

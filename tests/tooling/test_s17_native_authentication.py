@@ -1379,6 +1379,20 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
                 ),
                 "verification,ordinary-release-prepare-evidence-expired",
             )
+            self.assertEqual(
+                runner.failure_categories(
+                    b"independent verification failed: "
+                    b"ordinary release refused at root-after-evidence private-wire-marker"
+                ),
+                "verification,ordinary-release-root-after-evidence",
+            )
+            self.assertEqual(
+                runner.failure_categories(
+                    b"independent verification failed: "
+                    b"ordinary release refused at private-wire-marker"
+                ),
+                "verification",
+            )
 
     def test_completion_requires_exact_managed_identity_stages_and_freshly_verified_result(
         self,
