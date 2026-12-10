@@ -87,6 +87,69 @@ fn kernel_events_are_ordered_and_do_not_revive_after_fault() {
 }
 
 #[test]
+fn counter_advances_require_every_event_through_the_final_sample() {
+    let mut witness = stream();
+    let mut samples = [
+        (41, None),
+        (42, Some(event(41, "input"))),
+        (42, Some(event(42, "block"))),
+    ]
+    .into_iter();
+    let mut expected_remaining = MAX_EVENTS;
+    assert!(
+        witness
+            .verify_complete(40, |stream, remaining| {
+                let (counter, next) = samples.next().unwrap_or_else(|| unreachable!());
+                assert_eq!(*remaining, expected_remaining);
+                if let Some(raw) = next {
+                    *remaining -= 1;
+                    expected_remaining -= 1;
+                    stream.accept(&raw, true)?;
+                }
+                Ok(counter)
+            })
+            .is_ok()
+    );
+    assert_eq!(witness.last, 42);
+    assert!(samples.next().is_none());
+}
+
+#[test]
+fn sequence_catch_up_never_accepts_gaps_device_changes_or_counter_rewind() {
+    for (counter, next) in [
+        (41, None),
+        (42, Some(event(42, "input"))),
+        (41, Some(event(41, "drm"))),
+        (39, None),
+    ] {
+        let mut witness = stream();
+        let mut next = next;
+        let mut samples = 0;
+        assert!(
+            witness
+                .verify_complete(40, |stream, remaining| {
+                    samples += 1;
+                    if let Some(raw) = next.take() {
+                        *remaining -= 1;
+                        stream.accept(&raw, true)?;
+                    }
+                    Ok(counter)
+                })
+                .is_err()
+        );
+        assert_eq!(witness.last, 40);
+        assert_eq!(
+            samples,
+            if counter == 41 && witness.valid {
+                MAX_SEQUENCE_CHECKS
+            } else {
+                1
+            }
+        );
+    }
+}
+
+#[test]
 fn hotplug_and_even_identical_returned_geometry_cannot_restore_continuity() {
     for action in [
         "add", "remove", "change", "move", "online", "offline", "bind", "unbind",
