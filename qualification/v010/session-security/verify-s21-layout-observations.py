@@ -227,6 +227,7 @@ def verify_stale_boot_denial(layout, drm, native, args, item: dict) -> str:
             "intent",
             "marker_sha256",
             "replacement_authority",
+            "replacement_kernel",
             "reset",
             "pre_reset",
             "pre_denial",
@@ -260,6 +261,7 @@ def verify_stale_boot_denial(layout, drm, native, args, item: dict) -> str:
     bootstrap, services = verify_bootstrap_binding(
         layout, native, args, boot, item["native_bootstrap"]
     )
+    verify_kernel_binding(item["replacement_kernel"], args.kernel_build_id)
     authority = item["replacement_authority"]
     if (
         not isinstance(authority, dict)
@@ -823,6 +825,8 @@ def main() -> None:
     drm = layout.sibling("s21_drm_connectors")
     native = layout.sibling("qualify-native-auth")
     try:
+        if args.require_level_a and args.kernel_build_id is None:
+            raise ValueError("Level A requires the exact running kernel build identity")
         if (
             re.fullmatch(layout.SOURCE, args.source_sha) is None
             or any(

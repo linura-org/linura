@@ -756,6 +756,7 @@ paths = [
   "tools/qualification_evidence_verifiers.py",
   "tests/tooling/test_qualification_evidence.py",
   ".github/workflows/v010-shell-runtime-qualification.yml",
+  ".github/workflows/v010-s21-kernel-build.yml",
   "contracts/v010-shell-runtime-qualification.toml",
   "contracts/v010-shell-runtime-substrate.toml",
   "contracts/v010-workstation-acceptance.toml",
@@ -765,6 +766,7 @@ paths = [
   "contracts/hyprland-display-integration.toml",
   "tools/hyprland_display_source.py",
   "contracts/s21-hyprland-build-environment.toml",
+  "contracts/s21-display-kernel-build-environment.toml",
   "tools/hyprland_display_environment.py",
   "tools/arch_qualification_package_inputs.py",
   "tests/tooling/test_arch_qualification_package_inputs.py",
@@ -796,6 +798,10 @@ paths = [
   "qualification/v010/session-security/display_console.py",
   "qualification/v010/session-security/s21_drm_connectors.py",
   "qualification/v010/session-security/qualify-s21-drm.sh",
+  "qualification/v010/session-security/kernel/arch-v7.2.6-display-uevent-observation.patch",
+  "qualification/v010/session-security/kernel/build.sh",
+  "qualification/v010/session-security/kernel/install.py",
+  "qualification/v010/session-security/kernel/stage-runtime.sh",
   "qualification/v010/session-security/qualify-s21-layout.py",
   "qualification/v010/session-security/filter-s21-progress.py",
   "qualification/v010/session-security/stage-s21-layout.py",
@@ -1468,6 +1474,10 @@ gates = ["control1-plan-preview","v06-managed-lifecycle","v09-qualification"]
 
 [[contract]]
 path = "contracts/s21-hyprland-build-environment.toml"
+gates = ["v010-workstation"]
+
+[[contract]]
+path = "contracts/s21-display-kernel-build-environment.toml"
 gates = ["v010-workstation"]
 
 [[contract]]

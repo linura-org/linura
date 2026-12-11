@@ -140,6 +140,7 @@ SPECIALIZED = {
             "contracts/hyprland-display-integration.toml",
             "tools/hyprland_display_source.py",
             "contracts/s21-hyprland-build-environment.toml",
+            "contracts/s21-display-kernel-build-environment.toml",
             "tools/hyprland_display_environment.py",
             "tools/arch_qualification_package_inputs.py",
             "tests/tooling/test_arch_qualification_package_inputs.py",
@@ -164,6 +165,10 @@ SPECIALIZED = {
             "qualification/v010/session-security/display_console.py",
             "qualification/v010/session-security/s21_drm_connectors.py",
             "qualification/v010/session-security/qualify-s21-drm.sh",
+            "qualification/v010/session-security/kernel/arch-v7.2.6-display-uevent-observation.patch",
+            "qualification/v010/session-security/kernel/build.sh",
+            "qualification/v010/session-security/kernel/install.py",
+            "qualification/v010/session-security/kernel/stage-runtime.sh",
             "qualification/v010/session-security/qualify-s21-layout.py",
             "qualification/v010/session-security/filter-s21-progress.py",
             "qualification/v010/session-security/stage-s21-layout.py",
@@ -173,6 +178,7 @@ SPECIALIZED = {
             "tests/tooling/test_s21_display_console.py",
             "tests/tooling/test_s21_drm_connectors.py",
             ".github/workflows/v010-shell-runtime-qualification.yml",
+            ".github/workflows/v010-s21-kernel-build.yml",
             "tools/qualification_guest_identity.py",
             "tools/development_workspace.py",
             "tools/development_storage.py",
@@ -1299,7 +1305,8 @@ REVIEWED_SHELL_EXECUTION = {
     # recorder paths and callback helpers. Here-doc data is conservatively
     # included in the scan; the digest also binds those opaque bodies.
     "scripts/prepare_qualification_storage.sh": "4967e7217aeb4644fb645f47e1f47c4983785e4a134c146ab1dbea770bd55546",
-    "qualification/v010/session-security/qualify-s21-drm.sh": "53c333e9733ba9e874f61f5a430970f119693d59ca3edac57584838ca6d604f4",
+    "qualification/v010/session-security/qualify-s21-drm.sh": "f4ba4ef6b3ba622c6272fb56db400452fda36675b615e34faaefa8fc9714c440",
+    "qualification/v010/session-security/kernel/stage-runtime.sh": "b2b07f953ce4ee1a7176302ef9689bfadd48862fffc596386b73fe2adc6c4602",
     "qualification/v010/shell-runtime/prepare-substrate.sh": "34d2eb1f7bca02a19bbc3683a94989d2385fd3f426feda4e01ca926693bb183f",
     "qualification/v010/shell-runtime/run-shell-runtime.sh": "69c489d06175c89840e38adbc80ecdbea7486d8ff6a955f3a68e1073c05d8755",
     "qualification/v010/shell-runtime/start-vm.sh": "09171a2fb4fdd53e289aa907a496493c2ec25f5630c2f995f2895f2c3799c3fe",
@@ -3697,6 +3704,12 @@ def check(root: Path = ROOT) -> list[str]:
     layout_bundle = workflow_step(
         layout_cases, 4, "name", "Stage the exact-source S21 disposable display bundle"
     )
+    layout_kernel = workflow_step(
+        layout_cases, 4, "name", "Bind the S21 runtime image to this attempt's kernel"
+    )
+    layout_kernel_artifact = workflow_step(
+        layout_cases, 4, "name", "Download this attempt's exact-source kernel candidate"
+    )
     layout_run = workflow_step(
         layout_cases, 4, "name", "Run real S21 two-output cases in fresh KVM guests"
     )
@@ -3714,7 +3727,7 @@ def check(root: Path = ROOT) -> list[str]:
             "inputs.s21_diagnostic_unlocked || inputs.s21_diagnostic_ordinary_release) }}"
         ]
         and re.findall(r"(?m)^    needs: (.+)$", layout_cases)
-        == ["[substrate, display-build]"]
+        == ["[substrate, display-build, kernel-build]"]
         and specialized_exact_source_checkout(
             layout_cases, 4, "ref: ${{ inputs.source_sha || github.sha }}"
         )
@@ -3728,6 +3741,26 @@ def check(root: Path = ROOT) -> list[str]:
         and '"$LINURA_WORK_DIR/s21-candidate" --source-sha "$SOURCE_SHA"'
         in layout_cases
         and step_is_unconditional(layout_bundle, 4)
+        and step_is_unconditional(layout_kernel, 4)
+        and step_is_unconditional(layout_kernel_artifact, 4)
+        and "linura-s21-kernel-${{ inputs.source_sha || github.sha }}-attempt-${{ github.run_attempt }}-unqualified-candidate"
+        in (layout_kernel_artifact or "")
+        and "path: ${{ env.LINURA_WORK_DIR }}/s21-kernel-candidate/"
+        in (layout_kernel_artifact or "")
+        and executable_run_block(layout_kernel, 4)
+        == (
+            "set -euo pipefail",
+            "umask 077",
+            'export PREPARED_IMAGE="$LINURA_VM_DIR/arch-v010-shell-prepared.qcow2"',
+            'PREPARED_IMAGE_SHA256="$(cat "$LINURA_WORK_DIR/s21-layout-stock-substrate.sha256")"',
+            "export PREPARED_IMAGE_SHA256",
+            "bash qualification/v010/session-security/kernel/stage-runtime.sh",
+            'derived_sha="$(sha256sum "$LINURA_VM_DIR/s21-kernel-prepared.qcow2" | cut -d\' \' -f1)"',
+            'kernel_build_id="$(cat "$LINURA_WORK_DIR/s21-kernel-candidate/kernel-build-id")"',
+            '[[ "$derived_sha" =~ ^[0-9a-f]{64}$ && "$kernel_build_id" =~ ^([0-9a-f]{2}){20,32}$ ]]',
+            'printf \'%s\\n\' "$derived_sha" > "$LINURA_WORK_DIR/s21-layout-substrate.sha256"',
+            'printf \'S21_KERNEL_BUILD_ID=%s\\n\' "$kernel_build_id" >> "$GITHUB_ENV"',
+        )
         and step_is_unconditional(layout_run, 4)
         and all(
             command in (line.strip() for line in executable_run_block(layout_source, 4))
@@ -3750,6 +3783,7 @@ def check(root: Path = ROOT) -> list[str]:
                 'run_layout_case "$case_id-$attempt" "$case_id" --diagnostic-unlocked',
                 'run_layout_case "$case_id" "$case_id" --diagnostic-ordinary-release',
                 'qualify-s21-drm.sh "$@"',
+                'export PREPARED_IMAGE="$LINURA_VM_DIR/s21-kernel-prepared.qcow2"',
                 '2>&1 > "$evidence/$name.json" | tee -- "$evidence/$name.stderr"',
                 "python3 -I -S qualification/v010/session-security/filter-s21-progress.py",
             )
@@ -3774,6 +3808,7 @@ def check(root: Path = ROOT) -> list[str]:
                 '"${acceptance[@]}"',
                 "--authority-sha256",
                 "--executor-sha256",
+                '--kernel-build-id "$S21_KERNEL_BUILD_ID"',
             )
         )
         and "-attempt-${{ github.run_attempt }}-unqualified" in layout_cases,

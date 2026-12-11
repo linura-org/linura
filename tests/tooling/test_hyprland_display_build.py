@@ -3,18 +3,55 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import hashlib
+import importlib.util
 import io
 import os
 import subprocess
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from tools import hyprland_display_build as build
 
 
 class HyprlandDisplayBuildTests(unittest.TestCase):
+    def test_kernel_install_only_extracts_regular_entries_from_its_release(self):
+        path = build.ROOT / build.KERNEL_SOURCE / "install.py"
+        spec = importlib.util.spec_from_file_location("kernel_install", path)
+        assert spec and spec.loader
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        prefix = str(installer.PREFIX)
+        root = tarfile.TarInfo(prefix)
+        root.type = tarfile.DIRTYPE
+        good = tarfile.TarInfo(prefix + "/vmlinuz")
+        good.size = 3
+        link = tarfile.TarInfo(prefix + "/source")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "/etc"
+        foreign = tarfile.TarInfo("usr/bin/unexpected")
+        traversal = tarfile.TarInfo(prefix + "/../vmlinuz")
+        for bad in (link, foreign, traversal, good):
+            with self.subTest(member=bad.name), self.assertRaises(RuntimeError):
+                list(installer.archive_members(iter((root, good, bad))))
+        with tempfile.TemporaryDirectory() as work:
+            payload = Path(work) / "kernel.tar.zst"
+            destination = Path(work) / "modules"
+            destination.mkdir()
+            tar_bytes = io.BytesIO()
+            with tarfile.open(fileobj=tar_bytes, mode="w|") as archive:
+                archive.addfile(root)
+                archive.addfile(good, io.BytesIO(b"ELF"))
+            tar_bytes.seek(0)
+            decoder = MagicMock()
+            decoder.__enter__.return_value = decoder
+            decoder.stdout = tar_bytes
+            decoder.wait.return_value = 0
+            with patch.object(installer.subprocess, "Popen", return_value=decoder):
+                installer.extract_kernel(payload, destination)
+            self.assertEqual((destination / "vmlinuz").read_bytes(), b"ELF")
+
     def test_kernel_candidate_checks_actual_contents_and_exact_source_inputs(self):
         source = "1" * 40
         arch = "4498b7f9a5ba741370b6ca880fa047cee00c8d11"

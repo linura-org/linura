@@ -786,7 +786,11 @@ class LayoutCaseTests(unittest.TestCase):
             ):
                 verifier.main()
             with (
-                patch.object(sys, "argv", args + ["--require-level-a"]),
+                patch.object(
+                    sys,
+                    "argv",
+                    args + ["--require-level-a", "--kernel-build-id", "ab" * 20],
+                ),
                 self.assertRaisesRegex(SystemExit, "unknown entry"),
             ):
                 verifier.main()
@@ -840,6 +844,17 @@ class LayoutCaseTests(unittest.TestCase):
             self.assertEqual(set(report["diagnostic_repetitions"]), {case})
             with (
                 patch.object(sys, "argv", args + ["--require-level-a"]),
+                self.assertRaisesRegex(
+                    SystemExit, "exact running kernel build identity"
+                ),
+            ):
+                verifier.main()
+            with (
+                patch.object(
+                    sys,
+                    "argv",
+                    args + ["--require-level-a", "--kernel-build-id", "ab" * 20],
+                ),
                 self.assertRaisesRegex(SystemExit, "exact case inventory"),
             ):
                 verifier.main()

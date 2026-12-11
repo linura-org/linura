@@ -68,8 +68,12 @@ The initial source is the Arch `v7.2.6-arch2` release, commit
 `4498b7f9a5ba741370b6ca880fa047cee00c8d11`, matching the base guest's kernel
 line. Rebase against a reviewed Arch source pin on kernel upgrades. Verify
 source, patch, build configuration, running image and guest boot identities.
-Treat the resulting kernel as a qualification build input and record its image
-digest in independent evidence. Review future use of the multicast group during
+Treat the resulting kernel as an uncached qualification build input. Install it
+once into a disposable derivative of the verified stock runtime image. The
+stock image and general shell-runtime lane keep their original kernel. The
+derived image stays in the runner. Retain its digest and match the actual
+running kernel build ID on each cold boot, including resets, before accepting
+case evidence. Review future use of the multicast group during
 rebases. An upstream interface providing the same completeness and provenance
 could replace the private extension after qualification. Scope expansion into a
 general event subsystem requires its own prerequisite change.

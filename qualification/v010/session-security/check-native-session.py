@@ -13,6 +13,7 @@ import re
 import stat
 import struct
 import subprocess
+import sys
 import time
 
 
@@ -845,4 +846,12 @@ def properties_from_proc(path: Path) -> dict[str, str]:
 
 
 if __name__ == "__main__":
-    print(json.dumps(inspect(), indent=2, sort_keys=True))
+    if sys.argv[1:] == ["--observe-s21-kernel"]:
+        binding = inspect_s21_kernel()
+        if binding is None:
+            raise SystemExit("S21 kernel observation extension is unavailable")
+        print(json.dumps(binding, sort_keys=True))
+    elif len(sys.argv) == 1:
+        print(json.dumps(inspect(), indent=2, sort_keys=True))
+    else:
+        raise SystemExit("unsupported native observation request")
