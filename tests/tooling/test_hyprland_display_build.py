@@ -15,6 +15,67 @@ from tools import hyprland_display_build as build
 
 
 class HyprlandDisplayBuildTests(unittest.TestCase):
+    def test_kernel_candidate_checks_actual_contents_and_exact_source_inputs(self):
+        source = "1" * 40
+        arch = "4498b7f9a5ba741370b6ca880fa047cee00c8d11"
+        build_id = "ab" * 20
+        inputs = build.build_environment(build.KERNEL_CONTRACT)["kernel_input"]
+        inputs_text = "".join(
+            f"{data['sha256']}  {name}\n" for name, data in inputs.items()
+        )
+        patch_path = (
+            build.ROOT
+            / build.KERNEL_SOURCE
+            / "arch-v7.2.6-display-uevent-observation.patch"
+        )
+        inputs_text += (
+            f"{hashlib.sha256(patch_path.read_bytes()).hexdigest()}  linura.patch\n"
+        )
+        files = {
+            "s21-kernel.tar.zst": "kernel fixture",
+            "kernel.config": "kernel configuration fixture",
+            "build-packages.txt": "gcc 16.2.1\n",
+            "inputs.sha256": inputs_text,
+            "source-sha": source + "\n",
+            "arch-kernel-source-sha": arch + "\n",
+            "kernel-release": "7.2.6-arch2-1-linura-s21\n",
+            "kernel-build-id": build_id + "\n",
+            "kernel-image.sha256": "a" * 64
+            + "  usr/lib/modules/7.2.6-arch2-1-linura-s21/vmlinuz\n",
+        }
+        with tempfile.TemporaryDirectory() as path:
+            directory = Path(path)
+
+            def write_artifact() -> None:
+                manifest = []
+                for name, text in files.items():
+                    member = directory / name
+                    member.write_text(text, encoding="ascii")
+                    member.chmod(0o600)
+                    manifest.append(
+                        f"{hashlib.sha256(text.encode('ascii')).hexdigest()}  {name}\n"
+                    )
+                (directory / "SHA256SUMS").write_text(
+                    "".join(manifest), encoding="ascii"
+                )
+                (directory / "SHA256SUMS").chmod(0o600)
+
+            write_artifact()
+            self.assertEqual(build.verify_kernel_candidate(directory, source), build_id)
+            with self.assertRaisesRegex(ValueError, "source or release"):
+                build.verify_kernel_candidate(directory, "2" * 40)
+            (directory / "s21-kernel.tar.zst").write_text(
+                "changed archive", encoding="ascii"
+            )
+            with self.assertRaisesRegex(ValueError, "digest differs"):
+                build.verify_kernel_candidate(directory, source)
+            files["inputs.sha256"] = inputs_text.replace(
+                "linura.patch", "foreign.patch"
+            )
+            write_artifact()
+            with self.assertRaisesRegex(ValueError, "source or release"):
+                build.verify_kernel_candidate(directory, source)
+
     def test_preparation_uses_explicit_acceleration_and_refuses_unknown_selection(self):
         for acceleration in ("invalid", "kvm,tcg", ""):
             with (

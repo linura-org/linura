@@ -13,6 +13,11 @@ on:
         description: Exact source SHA to qualify; defaults to selected ref
         required: false
         type: string
+      s21_build_kernel:
+        description: Build the pinned S21 kernel observation candidate for development
+        required: false
+        default: false
+        type: boolean
       s21_kernel_hotplug:
         description: Run the separate S21 kernel connector case in a disposable KVM guest
         required: false
@@ -63,6 +68,12 @@ env:
   QUALIFICATION_DISK_GIB: 16
 
 jobs:
+  kernel-build:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.s21_build_kernel }}
+    uses: ./.github/workflows/v010-s21-kernel-build.yml
+    with:
+      source_sha: ${{ inputs.source_sha || github.sha }}
+
   substrate:
     name: prepared immutable Arch runtime substrate
     runs-on: ubuntu-26.04
