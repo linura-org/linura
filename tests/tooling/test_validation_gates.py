@@ -5879,6 +5879,21 @@ class ValidationGateTests(unittest.TestCase):
             )
         )
 
+    def test_s21_runner_cannot_skip_cases_from_its_canonical_inventory(self):
+        self.change(
+            ".github/workflows/v010-shell-runtime-qualification.yml",
+            'for case_id in "${cases[@]}"; do',
+            'for case_id in "${cases[0]}"; do',
+        )
+        errors = gates.check(self.root)
+        self.assertTrue(
+            any(
+                "layout-cases: missing exact-source executable binding" in e
+                for e in errors
+            ),
+            errors,
+        )
+
     def test_xtask_tests_cannot_be_replaced_with_a_comment(self):
         self.change(
             "tools/xtask/src/main.rs",

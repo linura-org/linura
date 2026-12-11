@@ -64,10 +64,10 @@ CASES = (
     *VARIANT_CASES,
     ROOT_REPLACEMENT_CASE,
     ARCHIVE_CAPACITY_CASE,
-    COMPOSITOR_KEPT_CASE,
     HOTPLUG_CASE,
     *RESTORATION_CASES,
     *ORDINARY_RESTART_POINTS,
+    COMPOSITOR_KEPT_CASE,
     BOOT_REPLACEMENT_CASE,
     *JOURNAL_FAULTS,
     OWNER_LOSS_CASE,
@@ -2732,6 +2732,9 @@ def run(args: argparse.Namespace) -> dict:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--list-cases"]:
+        print(*CASES, sep="\n")
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--case",

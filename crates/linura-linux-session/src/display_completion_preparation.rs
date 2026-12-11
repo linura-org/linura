@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use linura_core::DisplayOutputId;
 use linura_observation::{
-    DisplayNativeHandoffFacts, DisplayNativeHandoffLineage, DisplayNativeHandoffOutput,
-    DisplayNativeHandoffWindow,
+    DisplayNativeCurrentOutput, DisplayNativeHandoffFacts, DisplayNativeHandoffLineage,
+    DisplayNativeHandoffOutput, DisplayNativeHandoffWindow,
 };
 use linura_provider_sdk::ComponentDigest;
 
@@ -80,6 +80,90 @@ pub(super) fn digest(rest: &mut &[u8]) -> Result<ComponentDigest, String> {
 pub(super) fn append(out: &mut Vec<u8>, value: &[u8]) {
     out.extend_from_slice(&(value.len() as u64).to_be_bytes());
     out.extend_from_slice(value);
+}
+
+pub(super) fn read_ordinary_current_frames<'a>(
+    mut rest: &[u8],
+    expected_outputs: impl ExactSizeIterator<Item = &'a DisplayOutputId>,
+    invalid: fn() -> String,
+) -> Result<
+    (
+        DisplayNativeHandoffWindow,
+        BTreeMap<DisplayOutputId, DisplayNativeCurrentOutput>,
+    ),
+    String,
+> {
+    let window = DisplayNativeHandoffWindow {
+        observed_unix_ms: number(&mut rest)?,
+        observed_boot_ms: number(&mut rest)?,
+        deadline_unix_ms: number(&mut rest)?,
+        deadline_boot_ms: number(&mut rest)?,
+    };
+    if number(&mut rest)? != expected_outputs.len() as u64 {
+        return Err(invalid());
+    }
+    let mut outputs = BTreeMap::new();
+    for id in expected_outputs {
+        if number(&mut rest)? != id.handle() || number(&mut rest)? != id.generation() {
+            return Err(invalid());
+        }
+        let enabled = match number(&mut rest)? {
+            0 => false,
+            1 => true,
+            _ => return Err(invalid()),
+        };
+        let mut kms = [0u32; 4];
+        for value in &mut kms {
+            *value = u32::try_from(number(&mut rest)?).map_err(|_| invalid())?;
+        }
+        outputs.insert(
+            id.clone(),
+            DisplayNativeCurrentOutput {
+                enabled,
+                connector: kms[0],
+                crtc: kms[1],
+                plane: kms[2],
+                framebuffer: kms[3],
+                handoff_commit: number(&mut rest)?,
+                completed_commit: number(&mut rest)?,
+            },
+        );
+    }
+    if !rest.is_empty() {
+        return Err(invalid());
+    }
+    Ok((window, outputs))
+}
+
+pub(super) fn append_ordinary_current_frames(
+    out: &mut Vec<u8>,
+    window: DisplayNativeHandoffWindow,
+    outputs: &BTreeMap<DisplayOutputId, DisplayNativeCurrentOutput>,
+) {
+    for value in [
+        window.observed_unix_ms,
+        window.observed_boot_ms,
+        window.deadline_unix_ms,
+        window.deadline_boot_ms,
+        outputs.len() as u64,
+    ] {
+        append(out, value.to_string().as_bytes());
+    }
+    for (id, row) in outputs {
+        for value in [
+            id.handle(),
+            id.generation(),
+            u64::from(row.enabled),
+            u64::from(row.connector),
+            u64::from(row.crtc),
+            u64::from(row.plane),
+            u64::from(row.framebuffer),
+            row.handoff_commit,
+            row.completed_commit,
+        ] {
+            append(out, value.to_string().as_bytes());
+        }
+    }
 }
 
 impl NativeDisplayCompletionPreparation {
@@ -446,6 +530,72 @@ mod tests {
         }
         bytes
     }
+    #[test]
+    fn ordinary_current_frames_preserve_the_wire_fields_and_parent_inventory() {
+        let parent = fixture();
+        let id = parent
+            .frames()
+            .outputs()
+            .keys()
+            .next()
+            .unwrap_or_else(|| unreachable!("fixture has an output"));
+        let window = DisplayNativeHandoffWindow {
+            observed_unix_ms: 1001,
+            observed_boot_ms: 101,
+            deadline_unix_ms: 1200,
+            deadline_boot_ms: 300,
+        };
+        let outputs = BTreeMap::from([(
+            id.clone(),
+            DisplayNativeCurrentOutput {
+                enabled: true,
+                connector: 41,
+                crtc: 51,
+                plane: 61,
+                framebuffer: 71,
+                handoff_commit: 5,
+                completed_commit: 6,
+            },
+        )]);
+        let expected = [
+            "1001",
+            "101",
+            "1200",
+            "300",
+            "1",
+            &id.handle().to_string(),
+            &id.generation().to_string(),
+            "1",
+            "41",
+            "51",
+            "61",
+            "71",
+            "5",
+            "6",
+        ]
+        .map(|field| field.as_bytes().to_vec());
+        let mut bytes = Vec::new();
+        append_ordinary_current_frames(&mut bytes, window, &outputs);
+        assert_eq!(bytes, encoded(&expected));
+        let decode = |bytes: &[u8]| read_ordinary_current_frames(bytes, outputs.keys(), invalid);
+        assert_eq!(value(decode(&bytes)), (window, outputs.clone()));
+        for (index, invalid_field) in [
+            (4, "2"),
+            (5, "0"),
+            (6, "0"),
+            (7, "2"),
+            (8, "4294967296"),
+            (13, "06"),
+        ] {
+            let mut corrupted = expected.clone();
+            corrupted[index] = invalid_field.as_bytes().to_vec();
+            assert!(decode(&encoded(&corrupted)).is_err(), "field {index}");
+        }
+        assert!(decode(&bytes[..bytes.len() - 1]).is_err());
+        bytes.push(0);
+        assert!(decode(&bytes).is_err());
+    }
+
     #[test]
     fn completion_comparison_preserves_exact_parent_clocks_and_every_output() {
         let record = fixture();

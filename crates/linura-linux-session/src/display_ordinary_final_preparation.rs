@@ -2,15 +2,14 @@
 //! verified committed-current qualification. Complete parent ancestry and
 //! actual current KMS/input/power remain required; these bytes are not authority.
 use crate::NativeDisplayOrdinaryCurrentPreparation;
-use crate::display_completion_preparation::{append, digest, field, number};
+use crate::display_completion_preparation::{
+    append, append_ordinary_current_frames, digest, field, number, read_ordinary_current_frames,
+};
 fn invalid() -> String {
     "ordinary final retirement comparison unavailable; no authority".into()
 }
-use linura_observation::{
-    DisplayNativeCurrentOutput, DisplayNativeHandoffWindow, DisplayOrdinaryCurrentFacts,
-};
+use linura_observation::{DisplayNativeHandoffWindow, DisplayOrdinaryCurrentFacts};
 use linura_provider_sdk::ComponentDigest;
-use std::collections::BTreeMap;
 
 const DOMAIN: &[u8] = b"linura.native-display.ordinary-final-retirement.v1";
 pub const MAX_NATIVE_DISPLAY_ORDINARY_FINAL: usize =
@@ -94,46 +93,8 @@ impl NativeDisplayOrdinaryFinalPreparation {
         let preparation = digest(&mut rest)?;
         let verification = digest(&mut rest)?;
         let expiry = number(&mut rest)?;
-        let window = DisplayNativeHandoffWindow {
-            observed_unix_ms: number(&mut rest)?,
-            observed_boot_ms: number(&mut rest)?,
-            deadline_unix_ms: number(&mut rest)?,
-            deadline_boot_ms: number(&mut rest)?,
-        };
-        let count = number(&mut rest)?;
-        if count != parent.frames().outputs().len() as u64 {
-            return Err(invalid());
-        }
-        let mut outputs = BTreeMap::new();
-        for id in parent.frames().outputs().keys() {
-            if number(&mut rest)? != id.handle() || number(&mut rest)? != id.generation() {
-                return Err(invalid());
-            }
-            let enabled = match number(&mut rest)? {
-                0 => false,
-                1 => true,
-                _ => return Err(invalid()),
-            };
-            let mut kms = [0u32; 4];
-            for value in &mut kms {
-                *value = u32::try_from(number(&mut rest)?).map_err(|_| invalid())?;
-            }
-            outputs.insert(
-                id.clone(),
-                DisplayNativeCurrentOutput {
-                    enabled,
-                    connector: kms[0],
-                    crtc: kms[1],
-                    plane: kms[2],
-                    framebuffer: kms[3],
-                    handoff_commit: number(&mut rest)?,
-                    completed_commit: number(&mut rest)?,
-                },
-            );
-        }
-        if !rest.is_empty() {
-            return Err(invalid());
-        }
+        let (window, outputs) =
+            read_ordinary_current_frames(rest, parent.frames().outputs().keys(), invalid)?;
         let frames = DisplayOrdinaryCurrentFacts::new(
             parent.frames().scope().clone(),
             parent.frames().lineage().clone(),
@@ -166,32 +127,8 @@ impl NativeDisplayOrdinaryFinalPreparation {
         ] {
             append(&mut out, value);
         }
-        let window = self.frames.window();
-        for value in [
-            self.expiry,
-            window.observed_unix_ms,
-            window.observed_boot_ms,
-            window.deadline_unix_ms,
-            window.deadline_boot_ms,
-            self.frames.outputs().len() as u64,
-        ] {
-            append(&mut out, value.to_string().as_bytes());
-        }
-        for (id, row) in self.frames.outputs() {
-            for value in [
-                id.handle(),
-                id.generation(),
-                u64::from(row.enabled),
-                u64::from(row.connector),
-                u64::from(row.crtc),
-                u64::from(row.plane),
-                u64::from(row.framebuffer),
-                row.handoff_commit,
-                row.completed_commit,
-            ] {
-                append(&mut out, value.to_string().as_bytes());
-            }
-        }
+        append(&mut out, self.expiry.to_string().as_bytes());
+        append_ordinary_current_frames(&mut out, self.frames.window(), self.frames.outputs());
         out
     }
     pub fn parent(&self) -> &NativeDisplayOrdinaryCurrentPreparation {

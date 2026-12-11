@@ -1792,13 +1792,9 @@ jobs:
           evidence="$LINURA_WORK_DIR/s21-layout-observations"
           install -d -m 0700 "$evidence"
           result=0
-          cases=(
-            unlocked-two-output-apply-keep locked-two-output-apply-keep explicit-revert confirmation-expiry
-            layout-disable layout-mirror layout-scale layout-transform root-only-kept-adoption archive-storage-full-refusal pending-secondary-hotplug
-            compositor-loss-original-restoration control-loss-during-original-restoration control-loss-after-ordinary-current-commit control-loss-before-released-metadata compositor-replacement-kept-adoption stale-display-boot-fence
-            corrupt-display-journal-cold-start torn-display-journal-cold-start native-owner-loss-during-apply
-            locked-display-power-and-focus-conflict
-          )
+          case_inventory="$(python3 -I -S qualification/v010/session-security/qualify-s21-layout.py --list-cases)"
+          [[ -n "$case_inventory" ]]
+          mapfile -t cases <<< "$case_inventory"
           for case_id in "${cases[@]}"; do
             run_layout_case "$case_id" "$case_id" || result=1
           done

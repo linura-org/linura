@@ -6,6 +6,7 @@ umask 077
 : "${SOURCE_SHA:?}" "${PREPARED_IMAGE:?}" "${PREPARED_IMAGE_SHA256:?}"
 : "${LINURA_VM_DIR:?}" "${LINURA_WORK_DIR:?}" "${QUALIFICATION_NIC_MAC:?}"
 case_id="${1:-kernel-connector}"
+[[ "$case_id" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || exit 2
 layout_scope=()
 if [[ $# == 2 && "$case_id" == unlocked-two-output-apply-keep &&
     ( "$2" == --diagnostic-unlocked || "$2" == --diagnostic-ordinary-release ) ]]; then
@@ -13,23 +14,23 @@ if [[ $# == 2 && "$case_id" == unlocked-two-output-apply-keep &&
 else
     [[ $# -le 1 ]]
 fi
-case "$case_id" in
-    kernel-connector) bundle_sha="" ;;
-    unlocked-two-output-apply-keep | locked-two-output-apply-keep | explicit-revert | confirmation-expiry | layout-disable | layout-mirror | layout-scale | layout-transform | root-only-kept-adoption | archive-storage-full-refusal | pending-secondary-hotplug | compositor-loss-original-restoration | control-loss-during-original-restoration | control-loss-after-ordinary-current-commit | control-loss-before-released-metadata | compositor-replacement-kept-adoption | stale-display-boot-fence | corrupt-display-journal-cold-start | torn-display-journal-cold-start | native-owner-loss-during-apply | locked-display-power-and-focus-conflict)
-        : "${S21_STAGE_BUNDLE:?}"
-        [[ "$S21_STAGE_BUNDLE" == "$LINURA_WORK_DIR/s21-layout-bundle.tar" &&
-            -f "$S21_STAGE_BUNDLE" && ! -L "$S21_STAGE_BUNDLE" ]]
-        test "$(stat -c '%u:%h:%a' "$S21_STAGE_BUNDLE")" = "$(id -u):1:600"
-        (($(stat -c '%s' "$S21_STAGE_BUNDLE") <= 512 * 1024 * 1024))
-        bundle_sha="$(sha256sum "$S21_STAGE_BUNDLE" | cut -d' ' -f1)"
-        [[ "$bundle_sha" =~ ^[0-9a-f]{64}$ ]]
-        ;;
-    *) exit 2 ;;
-esac
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$PREPARED_IMAGE_SHA256" =~ ^[0-9a-f]{64}$ ]]
 [[ "$QUALIFICATION_NIC_MAC" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]]
 test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
 [[ -z "$(git status --porcelain --untracked-files=normal)" ]]
+if [[ "$case_id" == kernel-connector ]]; then
+    bundle_sha=""
+else
+    case_inventory="$(python3 -I -S qualification/v010/session-security/qualify-s21-layout.py --list-cases)"
+    grep -Fxq -- "$case_id" <<< "$case_inventory" || exit 2
+    : "${S21_STAGE_BUNDLE:?}"
+    [[ "$S21_STAGE_BUNDLE" == "$LINURA_WORK_DIR/s21-layout-bundle.tar" &&
+        -f "$S21_STAGE_BUNDLE" && ! -L "$S21_STAGE_BUNDLE" ]]
+    test "$(stat -c '%u:%h:%a' "$S21_STAGE_BUNDLE")" = "$(id -u):1:600"
+    (($(stat -c '%s' "$S21_STAGE_BUNDLE") <= 512 * 1024 * 1024))
+    bundle_sha="$(sha256sum "$S21_STAGE_BUNDLE" | cut -d' ' -f1)"
+    [[ "$bundle_sha" =~ ^[0-9a-f]{64}$ ]]
+fi
 python3 tools/development_storage.py --environment arch-hyprland-runtime \
     check --role temporary --path "$LINURA_WORK_DIR" >/dev/null
 python3 tools/development_storage.py --environment arch-hyprland-runtime \
