@@ -102,6 +102,19 @@ class TrackedFormatsTests(unittest.TestCase):
         ):
             self.assertEqual(formats.classify(neighbor, b"unchecked\n"), "unclassified")
 
+    def test_only_the_pinned_kernel_patch_is_classified_as_text(self) -> None:
+        patch = (
+            Path("qualification/v010/session-security/kernel")
+            / "arch-v7.2.6-display-uevent-observation.patch"
+        )
+        content = (ROOT / patch).read_bytes()
+        self.assertEqual(formats.classify(patch, content), "text")
+        self.assertEqual(formats.format_errors(patch, content, "text"), [])
+        self.assertEqual(
+            formats.classify(patch.with_name("unreviewed.patch"), content),
+            "unclassified",
+        )
+
     def test_unknown_extension_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
