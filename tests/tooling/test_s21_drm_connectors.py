@@ -45,6 +45,113 @@ ROWS = [
 
 
 class LayoutCaseTests(unittest.TestCase):
+    def test_variant_evidence_binds_requested_physical_connector_and_original_modes(
+        self,
+    ):
+        spec = importlib.util.spec_from_file_location(
+            "s21_variant_layout",
+            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+        )
+        assert spec and spec.loader
+        layout = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(layout)
+        boot = BOOT.decode().strip()
+        resource = f"display:topology:{boot}:1000:c2:42:seat0:{boot}:3"
+        kept = "9:1:enabled:1280:800:75000:1000:0:0:0:-;"
+        other = "12:1:enabled:1280:720:75000:1000:0:1280:0:-;"
+        native_before = {
+            "layout": f"LNDL:1;{resource};{kept}{other}",
+            "lock_resource": f"session:lock:{boot}:1000:c2:42:{boot}:1",
+            "execution_authority": "none",
+            "output.0.handle": "9",
+            "output.1.handle": "12",
+            "output.0.generation": "1",
+            "output.1.generation": "1",
+            "output.0.powered": "true",
+            "output.1.powered": "true",
+        }
+        # Native output order differs from the independent DRM connector order.
+        routes = [
+            {
+                "connector_id": connector,
+                "encoder_id": connector + 1,
+                "crtc_id": connector + 2,
+                "mode": {"width": 1280, "height": height, "clock_khz": clock},
+            }
+            for connector, height, clock in ((40, 720, 96550), (47, 800, 107300))
+        ]
+
+        def scanout(time_ms, current):
+            return {
+                "boot_id": boot,
+                "drm_device": "226:1",
+                "connectors": (40, 47),
+                "uevent_sequence": 31,
+                "sampled_unix_ns": time_ms * 1_000_000,
+                "sampled_boot_ns": time_ms * 1_000_000,
+                "scanouts": current,
+            }
+
+        def verify(case, applied, baseline=native_before):
+            intent = layout.variant_layout(baseline, resource, case)
+            native_applied = dict(
+                baseline,
+                layout="LNDL:1;" + intent.rsplit("LNDL:1;", 1)[1],
+                observed_at_unix_ms="21",
+                valid_for_ms="2000",
+            )
+            native_terminal = dict(
+                baseline, observed_at_unix_ms="31", valid_for_ms="2000"
+            )
+            layout.verify_variant_readback(
+                case,
+                scanout(10, routes),
+                scanout(20, applied),
+                scanout(30, routes),
+                baseline,
+                native_applied,
+                native_terminal,
+                intent,
+            )
+
+        disabled = [dict(route, encoder_id=0, crtc_id=0, mode=None) for route in routes]
+        verify("layout-disable", [disabled[0], routes[1]])
+        for invalid in (
+            [routes[0], disabled[1]],
+            [dict(routes[0], mode=None), routes[1]],
+        ):
+            with self.assertRaisesRegex(RuntimeError, "detach the requested"):
+                verify("layout-disable", invalid)
+        with self.assertRaisesRegex(RuntimeError, "baseline cannot identify both"):
+            verify(
+                "layout-disable",
+                [disabled[0], routes[1]],
+                dict(
+                    native_before,
+                    layout=native_before["layout"].replace("1280:720", "1280:800"),
+                ),
+            )
+        for case in ("layout-scale", "layout-transform"):
+            with self.subTest(case=case):
+                verify(case, routes)
+                with self.assertRaisesRegex(
+                    RuntimeError, "changed a KMS route or mode"
+                ):
+                    verify(case, [dict(routes[0], crtc_id=51), routes[1]])
+                with self.assertRaisesRegex(
+                    RuntimeError, "changed a KMS route or mode"
+                ):
+                    verify(
+                        case,
+                        [
+                            dict(
+                                routes[0],
+                                mode={"width": 1280, "height": 720, "clock_khz": 96551},
+                            ),
+                            routes[1],
+                        ],
+                    )
+
     def test_live_progress_reaches_workflow_before_the_case_closes_stderr(self) -> None:
         script = ROOT / "qualification/v010/session-security/filter-s21-progress.py"
         expected = b"S21 native stage owner-authentication-ready\n"

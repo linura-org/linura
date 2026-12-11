@@ -284,7 +284,8 @@ def verify_variant_readback(
 ) -> None:
     for first, second in ((before, applied), (applied, terminal)):
         require_ordered_samples(first, second)
-    if routed_modes(before) != routed_modes(terminal):
+    original_routes = routed_modes(before)
+    if original_routes != routed_modes(terminal):
         raise RuntimeError(
             "S21 layout variant did not independently restore both KMS routes"
         )
@@ -315,21 +316,33 @@ def verify_variant_readback(
             "S21 layout variant changed or restored another native layout"
         )
     if case == "layout-disable":
-        active = [route for route in routed_modes(applied) if route["mode"] is not None]
-        if len(active) != 1 or active[0] not in routed_modes(before):
+        # The two fixture heads start with distinct modes. Join the intended
+        # surviving output to its kernel connector by baseline dimensions,
+        # since Control's output order need not match physical connector order.
+        _, rows = enabled_output_rows(native_before, before["boot_id"])
+        expected = [tuple(map(int, row[2:4])) for row in rows]
+        observed = dimensions(before)
+        if expected[0] == expected[1] or sorted(expected) != sorted(observed):
             raise RuntimeError(
-                "S21 output-disable did not retain exactly one live KMS route"
+                "S21 output-disable baseline cannot identify both KMS connectors"
             )
-    else:
-        actual = dimensions(applied)
-        if case == "layout-mirror":
-            width, height = map(int, target.split(";")[2].split(":")[3:5])
-            if actual != ((width, height), (width, height)):
-                raise RuntimeError("S21 mirror did not use the exact shared KMS mode")
-        elif actual != dimensions(before):
+        survivor = observed.index(expected[0])
+        routes = routed_modes(applied)
+        detached = routes[1 - survivor]
+        if (
+            routes[survivor] != original_routes[survivor]
+            or detached["crtc_id"] != 0
+            or detached["mode"] is not None
+        ):
             raise RuntimeError(
-                "S21 scale or transform changed the independent scanout mode"
+                "S21 output-disable did not detach the requested KMS connector"
             )
+    elif case == "layout-mirror":
+        width, height = map(int, target.split(";")[2].split(":")[3:5])
+        if dimensions(applied) != ((width, height), (width, height)):
+            raise RuntimeError("S21 mirror did not use the exact shared KMS mode")
+    elif routed_modes(applied) != original_routes:
+        raise RuntimeError("S21 scale or transform changed a KMS route or mode")
 
 
 def require_ordered_samples(first: dict, second: dict) -> None:
