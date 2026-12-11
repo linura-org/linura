@@ -39,7 +39,6 @@ PLAIN = frozenset(
         "crates/linura-core/src/display_recovery/fixtures/original-baseline.txt",
         "crates/linura-core/src/display_recovery/fixtures/original-finalization.txt",
         "qualification/v010/session-security/fixtures/linura-s17-qualification.pam",
-        "qualification/v010/session-security/kernel/arch-v7.2.6-display-uevent-observation.patch",
         "tests/acceptance/v06/fault-matrix.txt",
         "tools/codex/container/.dockerignore",
         "tools/codex/container/ubuntu-snapshot.list",

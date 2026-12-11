@@ -6,6 +6,7 @@ umask 077
 : "${SOURCE_SHA:?}" "${PREPARED_IMAGE:?}" "${PREPARED_IMAGE_SHA256:?}"
 : "${LINURA_VM_DIR:?}" "${LINURA_WORK_DIR:?}" "${QUALIFICATION_NIC_MAC:?}"
 case_id="${1:-kernel-connector}"
+[[ "$case_id" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || exit 2
 layout_scope=()
 if [[ $# == 2 && "$case_id" == unlocked-two-output-apply-keep &&
     ( "$2" == --diagnostic-unlocked || "$2" == --diagnostic-ordinary-release ) ]]; then
@@ -13,30 +14,28 @@ if [[ $# == 2 && "$case_id" == unlocked-two-output-apply-keep &&
 else
     [[ $# -le 1 ]]
 fi
-case "$case_id" in
-    kernel-connector) bundle_sha=""; expected_image=arch-v010-shell-prepared.qcow2 ;;
-    unlocked-two-output-apply-keep | locked-two-output-apply-keep | explicit-revert | confirmation-expiry | layout-disable | layout-mirror | layout-scale | layout-transform | root-only-kept-adoption | archive-storage-full-refusal | pending-secondary-hotplug | compositor-loss-original-restoration | control-loss-during-original-restoration | control-loss-after-ordinary-current-commit | control-loss-before-released-metadata | compositor-replacement-kept-adoption | stale-display-boot-fence | corrupt-display-journal-cold-start | torn-display-journal-cold-start | native-owner-loss-during-apply | locked-display-power-and-focus-conflict)
-        : "${S21_STAGE_BUNDLE:?}" "${S21_KERNEL_BUILD_ID:?}"
-        [[ "$S21_KERNEL_BUILD_ID" =~ ^([0-9a-f]{2}){20,32}$ ]]
-        expected_image=s21-kernel-prepared.qcow2
-        [[ "$S21_STAGE_BUNDLE" == "$LINURA_WORK_DIR/s21-layout-bundle.tar" &&
-            -f "$S21_STAGE_BUNDLE" && ! -L "$S21_STAGE_BUNDLE" ]]
-        test "$(stat -c '%u:%h:%a' "$S21_STAGE_BUNDLE")" = "$(id -u):1:600"
-        (($(stat -c '%s' "$S21_STAGE_BUNDLE") <= 512 * 1024 * 1024))
-        bundle_sha="$(sha256sum "$S21_STAGE_BUNDLE" | cut -d' ' -f1)"
-        [[ "$bundle_sha" =~ ^[0-9a-f]{64}$ ]]
-        ;;
-    *) exit 2 ;;
-esac
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$PREPARED_IMAGE_SHA256" =~ ^[0-9a-f]{64}$ ]]
 [[ "$QUALIFICATION_NIC_MAC" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]]
 test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
 [[ -z "$(git status --porcelain --untracked-files=normal)" ]]
+if [[ "$case_id" == kernel-connector ]]; then
+    bundle_sha=""
+else
+    case_inventory="$(python3 -I -S qualification/v010/session-security/qualify-s21-layout.py --list-cases)"
+    grep -Fxq -- "$case_id" <<< "$case_inventory" || exit 2
+    : "${S21_STAGE_BUNDLE:?}"
+    [[ "$S21_STAGE_BUNDLE" == "$LINURA_WORK_DIR/s21-layout-bundle.tar" &&
+        -f "$S21_STAGE_BUNDLE" && ! -L "$S21_STAGE_BUNDLE" ]]
+    test "$(stat -c '%u:%h:%a' "$S21_STAGE_BUNDLE")" = "$(id -u):1:600"
+    (($(stat -c '%s' "$S21_STAGE_BUNDLE") <= 512 * 1024 * 1024))
+    bundle_sha="$(sha256sum "$S21_STAGE_BUNDLE" | cut -d' ' -f1)"
+    [[ "$bundle_sha" =~ ^[0-9a-f]{64}$ ]]
+fi
 python3 tools/development_storage.py --environment arch-hyprland-runtime \
     check --role temporary --path "$LINURA_WORK_DIR" >/dev/null
 python3 tools/development_storage.py --environment arch-hyprland-runtime \
     check --role vm --path "$LINURA_VM_DIR" >/dev/null
-[[ "$PREPARED_IMAGE" == "$LINURA_VM_DIR/$expected_image" &&
+[[ "$PREPARED_IMAGE" == "$LINURA_VM_DIR/arch-v010-shell-prepared.qcow2" &&
     -f "$PREPARED_IMAGE" && ! -L "$PREPARED_IMAGE" ]]
 printf '%s  %s\n' "$PREPARED_IMAGE_SHA256" "$PREPARED_IMAGE" | sha256sum --check --strict >&2
 
@@ -270,23 +269,6 @@ if [[ -n "$bundle_sha" ]]; then
         'sudo -n /usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/provision-native-session.py --s21-display' >&2
     timeout --kill-after=5s 120s "${guest_ssh[@]}" \
         'sudo -n /usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/check-native-session.py' >"$working/bootstrap.json"
-    python3 -I -S - "$working/bootstrap.json" "$S21_KERNEL_BUILD_ID" <<'PY'
-import json
-from pathlib import Path
-import sys
-
-with Path(sys.argv[1]).open('rb') as stream:
-    raw = stream.read(65537)
-if len(raw) > 65536:
-    raise SystemExit('S21 cold guest bootstrap exceeds its observation bound')
-report = json.loads(raw)
-if report.get('s21_kernel_binding') != {
-    'build_id': sys.argv[2],
-    'release': '7.2.6-arch2-1-linura-s21',
-    'observation_version': '1',
-}:
-    raise SystemExit('S21 cold guest did not boot its exact kernel candidate')
-PY
     echo 'S21 exact-source native session ready' >&2
     timeout --kill-after=1s 245s "${guest_ssh[@]}" \
         "sudo -n /usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/native-auth-fixture.py $progress_action" >&2 &

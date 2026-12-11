@@ -101,6 +101,26 @@ fn root_preimage_matches_every_exact_original_native_row() {
     );
 }
 #[test]
+fn preimage_encoding_preserves_existing_checkpoint_bytes() {
+    let (saved, native) = inputs();
+    let expected = format!(
+        concat!(
+            r#"{{"schema":2,"upstream":"efb50993780079460b0cbed1363e2166a2de1d9f","#,
+            r#""integration":"{}","generation":"3","heads":[{{"handle":"1","generation":"2","#,
+            r#""kernel_drm":[226,0,1],"base_rule":"{}","linura_owned":false,"#,
+            r#""owned_target":"","output_identity_digest":"{}"}}]}}"#
+        ),
+        "a".repeat(64),
+        lineage_fixture(RULE, None),
+        "b".repeat(64),
+    );
+    assert_eq!(
+        checked(saved.to_string(), &native.to_string()),
+        Ok(expected)
+    );
+}
+
+#[test]
 fn native_rule_bytes_are_canonical_bounded_and_exactly_reconstructable() {
     assert!(rule(RULE).is_ok());
     for end in 0..RULE.len() {

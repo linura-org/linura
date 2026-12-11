@@ -64,10 +64,10 @@ CASES = (
     *VARIANT_CASES,
     ROOT_REPLACEMENT_CASE,
     ARCHIVE_CAPACITY_CASE,
-    COMPOSITOR_KEPT_CASE,
     HOTPLUG_CASE,
     *RESTORATION_CASES,
     *ORDINARY_RESTART_POINTS,
+    COMPOSITOR_KEPT_CASE,
     BOOT_REPLACEMENT_CASE,
     *JOURNAL_FAULTS,
     OWNER_LOSS_CASE,
@@ -2111,20 +2111,6 @@ def stale_boot_denial(
         )
     if guest.run(marker_command) != marker:
         raise RuntimeError("S21 cold boot changed its old qualification marker")
-    kernel_command = (
-        "/usr/bin/python3 -I -S /opt/linura-source/qualification/v010/"
-        "session-security/check-native-session.py --observe-s21-kernel"
-    )
-
-    def kernel() -> dict:
-        result = json.loads(
-            guest.run(kernel_command), object_pairs_hook=native.unique_object
-        )
-        if not isinstance(result, dict) or result != bootstrap["s21_kernel_binding"]:
-            raise RuntimeError("S21 reset booted a different kernel witness")
-        return result
-
-    replacement_kernel = kernel()
     guest.run("sudo -n /usr/bin/systemctl start linura-authorityd.service", budget=30)
 
     def authority() -> dict:
@@ -2172,7 +2158,6 @@ def stale_boot_denial(
     fresh_after = drm._host_scanout(replacement)
     if (
         authority() != new_authority
-        or kernel() != replacement_kernel
         or guest.run(marker_command) != marker
         or console._process_identity(args.qemu_pid) != identity
     ):
@@ -2189,7 +2174,6 @@ def stale_boot_denial(
         "intent": intent,
         "marker_sha256": hashlib.sha256(marker).hexdigest(),
         "replacement_authority": new_authority,
-        "replacement_kernel": replacement_kernel,
         "reset": "host-qmp-system-reset",
         "pre_reset": before,
         "pre_denial": fresh_before,
@@ -2748,6 +2732,9 @@ def run(args: argparse.Namespace) -> dict:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--list-cases"]:
+        print(*CASES, sep="\n")
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--case",

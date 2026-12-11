@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the source-pinned S21 compositor or kernel in a pinned Arch guest.
+"""Build the source-pinned S21 compositor in a disposable pinned Arch guest.
 
 The sanitized prerequisite is verified and opened as a read-only backing image.
 All large generated inputs, VM disks, logs and build outputs use guarded storage.
@@ -14,7 +14,6 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import posixpath
-import re
 import shutil
 import subprocess
 import sys
@@ -25,26 +24,12 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools import development_storage as storage  # noqa: E402
-from tools import arch_qualification_package_inputs as archive_inputs  # noqa: E402
 from tools import hyprland_display_source as source  # noqa: E402
 from tools import hyprland_display_candidate as candidate  # noqa: E402
 from tools import qualification_base_image as image_cache  # noqa: E402
 from tools.hyprland_display_environment import CONTRACT, load_contract  # noqa: E402
 
 ENVIRONMENT = "arch-hyprland-runtime"
-KERNEL_CONTRACT = ROOT / "contracts/s21-display-kernel-build-environment.toml"
-KERNEL_SOURCE = "qualification/v010/session-security/kernel"
-KERNEL_FILES = {
-    "s21-kernel.tar.zst": 512 * 1024**2,
-    "kernel.config": 1024**2,
-    "build-packages.txt": 1024**2,
-    "inputs.sha256": 4096,
-    "source-sha": 41,
-    "arch-kernel-source-sha": 41,
-    "kernel-release": 64,
-    "kernel-build-id": 65,
-    "kernel-image.sha256": 256,
-}
 
 
 def run(command: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -125,30 +110,10 @@ def acquire_base_image(paths: dict, run_id: str, contract: dict, image: Path) ->
     )
 
 
-def build_environment(contract_file: Path) -> dict:
-    if contract_file == CONTRACT:
-        return load_contract(CONTRACT)
-    if contract_file != KERNEL_CONTRACT or contract_file.is_symlink():
-        raise ValueError("unsupported S21 build environment")
-    contract = tomllib.loads(contract_file.read_text())
-    if (
-        contract.get("id") != "qualification/s21-display-kernel-build-substrate"
-        or contract.get("builder")
-        != "qualification/v010/shell-runtime/prepare-substrate.sh"
-        or contract.get("verifier")
-        != "qualification/v010/shell-runtime/verify-substrate.py"
-        or contract.get("build_dependency_verifier") is not None
-    ):
-        raise ValueError("invalid S21 kernel build environment")
-    return contract
-
-
-def prepare_environment(
-    run_id: str, development: bool, acceleration: str, contract_file: Path = CONTRACT
-) -> int:
+def prepare_environment(run_id: str, development: bool, acceleration: str) -> int:
     if acceleration not in ("tcg", "kvm"):
         raise ValueError("unsupported build preparation acceleration")
-    contract = build_environment(contract_file)
+    contract = load_contract(CONTRACT)
     paths, sha, dirty = reserve_run(run_id, development)
     temporary = storage.require_destination(
         ROOT,
@@ -163,9 +128,11 @@ def prepare_environment(
     image = vm / "arch-base.qcow2"
     os.umask(0o077)
     acquisition = acquire_base_image(paths, run_id, contract, image)
-    inputs = [contract_file, ROOT / contract["builder"]]
-    if verifier := contract.get("build_dependency_verifier"):
-        inputs.append(ROOT / verifier)
+    inputs = [
+        CONTRACT,
+        ROOT / contract["builder"],
+        ROOT / contract["build_dependency_verifier"],
+    ]
     digests = {
         str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs
     }
@@ -183,7 +150,7 @@ def prepare_environment(
             [
                 "bash",
                 str(ROOT / contract["builder"]),
-                str(contract_file),
+                str(CONTRACT),
                 str(image),
                 str(prepared),
                 str(manifest),
@@ -204,7 +171,7 @@ def prepare_environment(
         [
             sys.executable,
             str(ROOT / contract["verifier"]),
-            str(contract_file),
+            str(CONTRACT),
             str(ROOT / contract["builder"]),
             str(prepared),
             str(manifest),
@@ -231,100 +198,6 @@ def prepare_environment(
     print("Verified S21-2 build environment: " + str(prepared))
     print("Prepared manifest: " + str(manifest))
     return 0
-
-
-def kernel_build_input(temporary: Path, sha: str, contract: dict) -> Path:
-    inputs = contract["kernel_input"]
-    if set(inputs) != {
-        "linux-7.2.6.tar.xz",
-        "linux-v7.2.6-arch2.patch.zst",
-        "config.x86_64",
-    }:
-        raise ValueError("unexpected S21 kernel source input set")
-    directory = temporary / "kernel-input"
-    directory.mkdir(mode=0o700)
-    for name, item in inputs.items():
-        archive_inputs.acquire(
-            item["url"], directory / name, item["maximum_bytes"], item["sha256"]
-        )
-
-    # Export one exact source commit without copying any development checkout
-    # configuration, credentials, worktrees or other refs to the build guest.
-    checkout = temporary / "kernel-checkout"
-    checkout.mkdir(mode=0o700)
-    run(["git", "init", "--quiet", "--template=", str(checkout)], timeout=15)
-    run(
-        ["git", "fetch", "--quiet", "--depth=1", "--no-tags", str(ROOT), sha],
-        cwd=checkout,
-        timeout=120,
-    )
-    run(["git", "checkout", "--quiet", "--detach", sha], cwd=checkout, timeout=60)
-    packed = temporary / "kernel-build-input.tar"
-    with tarfile.open(packed, "x") as output:
-        output.add(directory, arcname="kernel-input")
-        output.add(checkout, arcname="source")
-    return packed
-
-
-def verify_kernel_candidate(directory: Path, sha: str) -> str:
-    if {entry.name for entry in directory.iterdir()} != {*KERNEL_FILES, "SHA256SUMS"}:
-        raise ValueError("unexpected S21 kernel candidate content")
-    manifest = candidate.read_bounded(directory / "SHA256SUMS", 4096).decode("ascii")
-    hashes = {}
-    for line in manifest.splitlines():
-        digest, separator, name = line.partition("  ")
-        if (
-            not separator
-            or name not in KERNEL_FILES
-            or name in hashes
-            or re.fullmatch(r"[0-9a-f]{64}", digest) is None
-        ):
-            raise ValueError("invalid S21 kernel candidate content manifest")
-        hashes[name] = digest
-    if set(hashes) != set(KERNEL_FILES):
-        raise ValueError("incomplete S21 kernel candidate content manifest")
-    for name, digest in hashes.items():
-        file = directory / name
-        candidate.regular(file, KERNEL_FILES[name])
-        if archive_inputs.digest(file) != digest:
-            raise ValueError("S21 kernel candidate content digest differs")
-
-    def field(name: str) -> str:
-        return candidate.read_bounded(directory / name, KERNEL_FILES[name]).decode(
-            "ascii"
-        )
-
-    build_id = field("kernel-build-id")
-    kernel_inputs = build_environment(KERNEL_CONTRACT)["kernel_input"]
-    expected_inputs = "".join(
-        f"{data['sha256']}  {name}\n" for name, data in kernel_inputs.items()
-    )
-    patch = ROOT / KERNEL_SOURCE / "arch-v7.2.6-display-uevent-observation.patch"
-    expected_inputs += (
-        f"{hashlib.sha256(patch.read_bytes()).hexdigest()}  linura.patch\n"
-    )
-    if (
-        field("source-sha") != sha + "\n"
-        or field("arch-kernel-source-sha")
-        != "4498b7f9a5ba741370b6ca880fa047cee00c8d11\n"
-        or field("kernel-release") != "7.2.6-arch2-1-linura-s21\n"
-        or field("inputs.sha256") != expected_inputs
-        or re.fullmatch(
-            r"[0-9a-f]{64}  usr/lib/modules/7\.2\.6-arch2-1-linura-s21/vmlinuz\n",
-            field("kernel-image.sha256"),
-        )
-        is None
-        or re.fullmatch(r"(?:[0-9a-f]{2}){20,32}\n", build_id) is None
-    ):
-        raise ValueError("S21 kernel candidate source or release differs")
-    return build_id.rstrip("\n")
-
-
-def retain_kernel_log(source: Path, output: Path) -> None:
-    if source.is_file() and not source.is_symlink():
-        candidate.regular(source, 64 * 1024**2)
-        with source.open("rb") as reader, output.open("xb") as writer:
-            shutil.copyfileobj(reader, writer, 1024 * 1024)
 
 
 def build_script(jobs: int) -> str:
@@ -841,14 +714,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=(
-            "prepare",
-            "build",
-            "export-sdk",
-            "namespace-build",
-            "ci-build",
-            "ci-build-kernel",
-        ),
+        choices=("prepare", "build", "export-sdk", "namespace-build", "ci-build"),
     )
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--prepared-image", type=Path)
@@ -870,43 +736,6 @@ def main() -> int:
         return ci_build(args)
     if args.command == "namespace-build":
         return namespace_build(args)
-    kernel = args.command == "ci-build-kernel"
-    contract_file = KERNEL_CONTRACT if kernel else CONTRACT
-    kernel_output = None
-    if kernel:
-        if (
-            not args.diagnostics
-            or args.development
-            or args.acceleration != "kvm"
-            or args.archive
-            or args.prepared_image
-            or args.prepared_manifest
-            or not 1 <= args.jobs <= 4
-            or args.memory_mib != 6144
-        ):
-            parser.error(
-                "ci-build-kernel requires exact source, KVM, guarded diagnostics and 6144 MiB"
-            )
-        kernel_output = (
-            storage.require_destination(
-                ROOT, ENVIRONMENT, args.diagnostics, "temporary"
-            )
-            / "s21-kernel-candidate"
-        )
-        prepare_id = args.run + "-prepare"
-        paths = storage.run_layout(ROOT, ENVIRONMENT, prepare_id)
-        print("S21 kernel exact Arch SDK preparation", flush=True)
-        try:
-            prepare_environment(prepare_id, False, args.acceleration, contract_file)
-        finally:
-            retain_kernel_log(
-                storage.role_path(paths, "temporary") / "prepare.log",
-                kernel_output.parent / "s21-kernel-prepare.log",
-            )
-        prepared = storage.role_path(paths, "vm")
-        args.prepared_image = prepared / "s21-hyprland-build.qcow2"
-        args.prepared_manifest = prepared / "s21-hyprland-build.json"
-        args.run += "-compile"
     if args.command == "prepare":
         if args.archive or args.prepared_image or args.prepared_manifest:
             parser.error("prepare accepts no source archive or prepared-image inputs")
@@ -922,7 +751,7 @@ def main() -> int:
     script = build_script(args.jobs)
     if not 2048 <= args.memory_mib <= 6144:
         parser.error("build guest memory must be bounded between 2048 and 6144 MiB")
-    contract = build_environment(contract_file)
+    contract = load_contract(CONTRACT)
     # Validate reusable input namespaces independently of the new output run.
     for path in (args.prepared_image, args.prepared_manifest):
         storage.require_destination(ROOT, ENVIRONMENT, path.parent, "vm")
@@ -932,7 +761,7 @@ def main() -> int:
         [
             sys.executable,
             str(ROOT / contract["verifier"]),
-            str(contract_file),
+            str(CONTRACT),
             str(ROOT / contract["builder"]),
             str(args.prepared_image),
             str(args.prepared_manifest),
@@ -954,14 +783,6 @@ def main() -> int:
     packed = (
         package_inputs(args.archive, temporary) if args.command == "build" else None
     )
-    if kernel:
-        print("S21 kernel verified source staging", flush=True)
-        packed = kernel_build_input(temporary, sha, contract)
-        script = (
-            "set -euo pipefail\ncd /home/linura/s21\n"
-            f"SOURCE_SHA={sha} bash source/{KERNEL_SOURCE}/build.sh "
-            f"kernel-input kernel-result {args.jobs}\n"
-        )
     if not args.development:
         require_source_unchanged(sha)
     key = temporary / "build-key"
@@ -1036,7 +857,7 @@ ethernets:
             "dirty": dirty,
             "development": args.development,
             "qualification_evidence": False,
-            "contract_sha256": hashlib.sha256(contract_file.read_bytes()).hexdigest(),
+            "contract_sha256": hashlib.sha256(CONTRACT.read_bytes()).hexdigest(),
             "build_input_sha256": "",
             "build_passed": False,
             "native_execution_qualified": False,
@@ -1145,8 +966,6 @@ ethernets:
                         stderr=subprocess.STDOUT,
                         timeout=240,
                     )
-                if kernel:
-                    print("S21 kernel exact guest compilation", flush=True)
                 run(
                     [
                         *ssh,
@@ -1171,35 +990,6 @@ ethernets:
                         ssh, temporary, args.prepared_manifest, record, build_log
                     )
                     require_source_unchanged(sha)
-            if kernel_output is not None:
-                kernel_output.mkdir(mode=0o700)
-                for name, limit in {**KERNEL_FILES, "SHA256SUMS": 4096}.items():
-                    with (kernel_output / name).open("xb+") as output:
-                        export_candidate_file(
-                            ssh,
-                            "/home/linura/s21/kernel-result/" + name,
-                            limit,
-                            output,
-                            build_log,
-                        )
-                record["kernel_build_id"] = verify_kernel_candidate(kernel_output, sha)
-                prepared_metadata = json.loads(args.prepared_manifest.read_text())
-                installed = candidate.read_bounded(
-                    kernel_output / "build-packages.txt",
-                    KERNEL_FILES["build-packages.txt"],
-                )
-                if (
-                    sorted(installed.decode("utf-8").splitlines())
-                    != prepared_metadata["package_versions"]
-                ):
-                    raise ValueError(
-                        "S21 kernel build SDK packages differ from the verified prepared image"
-                    )
-                record["prepared_image_sha256"] = prepared_metadata[
-                    "prepared_image_sha256"
-                ]
-                record["build_passed"] = True
-                require_source_unchanged(sha)
             result.write_text(json.dumps(record, indent=2) + "\n")
             poweroff_guest(ssh, process, build_log)
     finally:
@@ -1212,11 +1002,6 @@ ethernets:
                 process.wait(timeout=10)
         key.unlink(missing_ok=True)
         key.with_suffix(".pub").unlink(missing_ok=True)
-        if kernel_output is not None:
-            for name in ("build.log", "qemu.log", "build-result.json"):
-                retain_kernel_log(
-                    temporary / name, kernel_output.parent / ("s21-kernel-" + name)
-                )
         # user-data retains only a now-unusable ephemeral public key. No private
         # keys or guest credentials enter build results or qualification evidence.
     print("Pinned compositor build result: " + str(result))

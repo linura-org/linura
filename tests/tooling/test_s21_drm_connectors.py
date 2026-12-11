@@ -636,67 +636,66 @@ class LayoutCaseTests(unittest.TestCase):
                     {**evidence, field: value}, SOURCE_SHA, boot, case
                 )
 
-    def test_workflow_runs_every_case_expected_by_the_observation_verifier(self):
-        spec = importlib.util.spec_from_file_location(
-            "qualify_s21_layout",
-            ROOT / "qualification/v010/session-security/qualify-s21-layout.py",
+    def test_workflow_and_launcher_use_the_verifiers_case_inventory(self):
+        relative = "qualification/v010/session-security/qualify-s21-layout.py"
+        script = ROOT / relative
+        layout_spec = importlib.util.spec_from_file_location("s21_layout", script)
+        assert layout_spec and layout_spec.loader
+        layout = importlib.util.module_from_spec(layout_spec)
+        layout_spec.loader.exec_module(layout)
+        command = [sys.executable, "-I", "-S", str(script), "--list-cases"]
+        output = subprocess.run(command, capture_output=True, check=True, timeout=5)
+        self.assertEqual(output.stderr, b"")
+        self.assertEqual(output.stdout.decode("ascii").splitlines(), list(layout.CASES))
+        self.assertEqual(len(layout.CASES), len(set(layout.CASES)))
+        for case in layout.CASES:
+            self.assertRegex(case, r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+        mixed = subprocess.run(
+            [*command, "--case", layout.MUTATION_CASES[0]],
+            capture_output=True,
+            check=False,
+            timeout=5,
         )
-        assert spec and spec.loader
-        layout = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(layout)
+        self.assertNotEqual(mixed.returncode, 0)
+        self.assertEqual(mixed.stdout, b"")
         workflow = (
             ROOT / ".github/workflows/v010-shell-runtime-qualification.yml"
         ).read_text(encoding="utf-8")
         run = workflow.split("Run real S21 two-output cases in fresh KVM guests", 1)[1]
-        cases = run.split("cases=(\n", 1)[1].split("\n          )", 1)[0].split()
-        self.assertCountEqual(cases, layout.CASES)
+        load = f'case_inventory="$(python3 -I -S {relative} --list-cases)"'
+        self.assertIn(load, run)
+        self.assertIn('mapfile -t cases <<< "$case_inventory"', run)
         launcher = (
             ROOT / "qualification/v010/session-security/qualify-s21-drm.sh"
         ).read_text(encoding="utf-8")
-        variants = launcher.split('case "$case_id" in\n', 1)[1].splitlines()[1].strip()
-        self.assertTrue(variants.endswith(")"))
-        self.assertCountEqual(variants[:-1].split(" | "), cases)
+        self.assertIn(load, launcher)
+        self.assertIn(
+            'grep -Fxq -- "$case_id" <<< "$case_inventory" || exit 2', launcher
+        )
 
-    def test_kernel_bootstrap_requires_one_running_build_id_and_exact_expected_pin(
-        self,
-    ):
-        root = ROOT / "qualification/v010/session-security"
-        native = importlib.util.spec_from_file_location(
-            "check_native", root / "check-native-session.py"
+    def test_launcher_refuses_multiline_case_names_before_guest_work(self):
+        launcher = ROOT / "qualification/v010/session-security/qualify-s21-drm.sh"
+        result = subprocess.run(
+            [
+                "bash",
+                str(launcher),
+                "unlocked-two-output-apply-keep\nlocked-two-output-apply-keep",
+            ],
+            env={
+                "PATH": os.defpath,
+                "SOURCE_SHA": SOURCE_SHA,
+                "PREPARED_IMAGE": "/unavailable/image",
+                "PREPARED_IMAGE_SHA256": "a" * 64,
+                "LINURA_VM_DIR": "/unavailable/vm",
+                "LINURA_WORK_DIR": "/unavailable/work",
+                "QUALIFICATION_NIC_MAC": "52:54:00:12:34:56",
+            },
+            capture_output=True,
+            check=False,
+            timeout=5,
         )
-        verify = importlib.util.spec_from_file_location(
-            "s21_verify", root / "verify-s21-layout-observations.py"
-        )
-        assert native and native.loader and verify and verify.loader
-        bootstrap = importlib.util.module_from_spec(native)
-        native.loader.exec_module(bootstrap)
-        verifier = importlib.util.module_from_spec(verify)
-        verify.loader.exec_module(verifier)
-        expected = "ab" * 20
-        note = struct.pack("<III", 4, 20, 3) + b"GNU\0" + bytes.fromhex(expected)
-        self.assertEqual(bootstrap.kernel_build_id(note), expected)
-        for invalid in (b"", note[:-1], note + note, b"\x01" + note[1:]):
-            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
-                bootstrap.kernel_build_id(invalid)
-        report = {
-            "build_id": expected,
-            "release": "7.2.6-arch2-1-linura-s21",
-            "observation_version": "1",
-        }
-        verifier.verify_kernel_binding(report, expected)
-        verifier.verify_kernel_binding(None, None)
-        for observed, pin in (
-            (report, None),
-            (None, expected),
-            ({**report, "release": "7.2.6-arch2-1"}, expected),
-            ({**report, "observation_version": "2"}, expected),
-            (report, "cd" * 20),
-        ):
-            with (
-                self.subTest(observed=observed, pin=pin),
-                self.assertRaises(ValueError),
-            ):
-                verifier.verify_kernel_binding(observed, pin)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, b"")
 
     def test_partial_runtime_cases_cannot_satisfy_complete_level_a(self):
         root = ROOT / "qualification/v010/session-security"
@@ -786,11 +785,7 @@ class LayoutCaseTests(unittest.TestCase):
             ):
                 verifier.main()
             with (
-                patch.object(
-                    sys,
-                    "argv",
-                    args + ["--require-level-a", "--kernel-build-id", "ab" * 20],
-                ),
+                patch.object(sys, "argv", args + ["--require-level-a"]),
                 self.assertRaisesRegex(SystemExit, "unknown entry"),
             ):
                 verifier.main()
@@ -844,17 +839,6 @@ class LayoutCaseTests(unittest.TestCase):
             self.assertEqual(set(report["diagnostic_repetitions"]), {case})
             with (
                 patch.object(sys, "argv", args + ["--require-level-a"]),
-                self.assertRaisesRegex(
-                    SystemExit, "exact running kernel build identity"
-                ),
-            ):
-                verifier.main()
-            with (
-                patch.object(
-                    sys,
-                    "argv",
-                    args + ["--require-level-a", "--kernel-build-id", "ab" * 20],
-                ),
                 self.assertRaisesRegex(SystemExit, "exact case inventory"),
             ):
                 verifier.main()
