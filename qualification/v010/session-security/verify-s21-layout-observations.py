@@ -174,10 +174,22 @@ def read_observation(
     return value, hashlib.sha256(raw).hexdigest()
 
 
+def verify_kernel_binding(binding: object, build_id: str | None) -> None:
+    if build_id is None and binding is None:
+        return
+    if build_id is None or binding != {
+        "build_id": build_id,
+        "release": "7.2.6-arch2-1-linura-s21",
+        "observation_version": "1",
+    }:
+        raise ValueError("S21 case executed another or unpinned kernel witness")
+
+
 def verify_bootstrap_binding(
     layout, native, args, boot: str, wire: dict
 ) -> tuple[dict, dict]:
     bootstrap = native.validate_bootstrap(wire)
+    verify_kernel_binding(bootstrap.get("s21_kernel_binding"), args.kernel_build_id)
     services = layout.validate_runtime_binding(
         bootstrap.get("s21_runtime_binding"), args.source_sha, boot, bootstrap
     )
@@ -785,6 +797,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--observations", type=Path, required=True)
     parser.add_argument("--source-sha", required=True)
+    parser.add_argument("--kernel-build-id")
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--require-level-a", action="store_true")
     scope.add_argument("--diagnostic-unlocked", action="store_true")
@@ -810,9 +823,17 @@ def main() -> None:
     drm = layout.sibling("s21_drm_connectors")
     native = layout.sibling("qualify-native-auth")
     try:
-        if re.fullmatch(layout.SOURCE, args.source_sha) is None or any(
-            DIGEST.fullmatch(getattr(args, f"{name}_sha256")) is None
-            for name in bindings
+        if (
+            re.fullmatch(layout.SOURCE, args.source_sha) is None
+            or any(
+                DIGEST.fullmatch(getattr(args, f"{name}_sha256")) is None
+                for name in bindings
+            )
+            or (
+                args.kernel_build_id is not None
+                and re.fullmatch(r"(?:[0-9a-f]{2}){20,32}", args.kernel_build_id)
+                is None
+            )
         ):
             raise ValueError("S21 verification requires canonical digest bindings")
         evidence = {}

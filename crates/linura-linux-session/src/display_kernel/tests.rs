@@ -5,6 +5,8 @@ fn stream() -> Stream {
         initial: 40,
         last: 40,
         valid: true,
+        foreign_net: false,
+        pending: BTreeSet::new(),
         ancestors: BTreeSet::new(),
     }
 }
@@ -21,7 +23,7 @@ fn driver_and_bus_ancestor_events_invalidate_only_the_bound_kernel_lifetimes() {
         let raw = String::from_utf8(event(41, "pci"))
             .unwrap_or_else(|_| unreachable!())
             .replace("/devices/test", path);
-        assert!(stream.accept(raw.as_bytes(), true).is_err());
+        assert!(stream.accept(raw.as_bytes(), Some(KOBJECT_GROUP)).is_err());
         assert!(!stream.valid);
     }
     for path in ["/devices/test", "/devices/pci0000:01/other"] {
@@ -30,7 +32,7 @@ fn driver_and_bus_ancestor_events_invalidate_only_the_bound_kernel_lifetimes() {
         let raw = String::from_utf8(event(41, "usb"))
             .unwrap_or_else(|_| unreachable!())
             .replace("/devices/test", path);
-        assert!(stream.accept(raw.as_bytes(), true).is_ok());
+        assert!(stream.accept(raw.as_bytes(), Some(KOBJECT_GROUP)).is_ok());
     }
     for raw in [
         "/devices/pci/drm/card0",
@@ -74,16 +76,122 @@ fn event(seq: u64, subsystem: &str) -> Vec<u8> {
     format!("change@/devices/test\0ACTION=change\0DEVPATH=/devices/test\0SUBSYSTEM={subsystem}\0SEQNUM={seq}\0").into_bytes()
 }
 
+fn foreign_event(seq: u64, path: &str) -> Vec<u8> {
+    format!("LNUE:1\0SEQNUM={seq}\0ACTION=add\0DEVPATH={path}\0").into_bytes()
+}
+
+#[test]
+fn foreign_net_proof_accounts_for_each_reordered_sequence() {
+    let mut observer = stream();
+    observer.foreign_net = true;
+    let loopback = "/devices/virtual/net/lo";
+    assert!(
+        observer
+            .accept(&event(44, "input"), Some(KOBJECT_GROUP))
+            .is_ok()
+    );
+    assert_eq!(observer.last, 40);
+    let mut sequences = [42, 41, 43].into_iter();
+    assert!(
+        observer
+            .verify_complete(44, |observer, remaining| {
+                let sequence = sequences.next().unwrap_or_else(|| unreachable!());
+                *remaining -= 1;
+                observer.accept(&foreign_event(sequence, loopback), Some(FOREIGN_NET_GROUP))?;
+                Ok(44)
+            })
+            .is_ok()
+    );
+    assert_eq!(observer.last, 44);
+    assert!(observer.pending.is_empty());
+
+    let mut observer = stream();
+    observer.foreign_net = true;
+    assert!(
+        observer
+            .accept(&foreign_event(42, loopback), Some(FOREIGN_NET_GROUP))
+            .is_ok()
+    );
+    assert!(observer.verify_complete(42, |_, _| Ok(42)).is_err());
+    assert_eq!(observer.last, 40);
+}
+
+#[test]
+fn foreign_net_proof_rejects_bad_origin_scope_and_ambiguity() {
+    let loopback = "/devices/virtual/net/lo";
+    let raw = foreign_event(41, loopback);
+    assert!(stream().accept(&raw, Some(FOREIGN_NET_GROUP)).is_err());
+    for (bytes, group) in [
+        (raw.clone(), Some(KOBJECT_GROUP)),
+        (raw.clone(), None),
+        (event(41, "net"), Some(FOREIGN_NET_GROUP)),
+        (
+            foreign_event(41, "/devices/test/../other"),
+            Some(FOREIGN_NET_GROUP),
+        ),
+        (
+            foreign_event(41 + MAX_EVENTS as u64, loopback),
+            Some(FOREIGN_NET_GROUP),
+        ),
+    ] {
+        let mut observer = stream();
+        observer.foreign_net = true;
+        assert!(observer.accept(&bytes, group).is_err());
+        assert!(!observer.valid);
+    }
+    let mut observer = stream();
+    observer.foreign_net = true;
+    observer.ancestors.insert(loopback.into());
+    assert!(observer.accept(&raw, Some(FOREIGN_NET_GROUP)).is_err());
+    let mut observer = stream();
+    observer.foreign_net = true;
+    assert!(
+        observer
+            .accept(&event(42, "net"), Some(KOBJECT_GROUP))
+            .is_ok()
+    );
+    assert!(
+        observer
+            .accept(&foreign_event(42, loopback), Some(FOREIGN_NET_GROUP))
+            .is_err()
+    );
+    assert!(observer.accept(&raw, Some(FOREIGN_NET_GROUP)).is_err());
+}
+
 #[test]
 fn kernel_events_are_ordered_and_do_not_revive_after_fault() {
     let mut stream = stream();
-    assert!(stream.accept(&event(39, "drm"), true).is_ok()); // Before baseline.
-    assert!(stream.accept(&event(40, "drm"), true).is_ok());
-    assert!(stream.accept(&event(41, "input"), true).is_ok());
-    assert!(stream.accept(&event(42, "block"), true).is_ok());
-    assert!(stream.accept(&event(44, "input"), true).is_err()); // Lost event43.
+    assert!(
+        stream
+            .accept(&event(39, "drm"), Some(KOBJECT_GROUP))
+            .is_ok()
+    ); // Before baseline.
+    assert!(
+        stream
+            .accept(&event(40, "drm"), Some(KOBJECT_GROUP))
+            .is_ok()
+    );
+    assert!(
+        stream
+            .accept(&event(41, "input"), Some(KOBJECT_GROUP))
+            .is_ok()
+    );
+    assert!(
+        stream
+            .accept(&event(42, "block"), Some(KOBJECT_GROUP))
+            .is_ok()
+    );
+    assert!(
+        stream
+            .accept(&event(44, "input"), Some(KOBJECT_GROUP))
+            .is_err()
+    ); // Lost event43.
     assert!(!stream.valid);
-    assert!(stream.accept(&event(43, "input"), true).is_err());
+    assert!(
+        stream
+            .accept(&event(43, "input"), Some(KOBJECT_GROUP))
+            .is_err()
+    );
 }
 
 #[test]
@@ -104,7 +212,7 @@ fn counter_advances_require_every_event_through_the_final_sample() {
                 if let Some(raw) = next {
                     *remaining -= 1;
                     expected_remaining -= 1;
-                    stream.accept(&raw, true)?;
+                    stream.accept(&raw, Some(KOBJECT_GROUP))?;
                 }
                 Ok(counter)
             })
@@ -131,7 +239,7 @@ fn sequence_catch_up_never_accepts_gaps_device_changes_or_counter_rewind() {
                     samples += 1;
                     if let Some(raw) = next.take() {
                         *remaining -= 1;
-                        stream.accept(&raw, true)?;
+                        stream.accept(&raw, Some(KOBJECT_GROUP))?;
                     }
                     Ok(counter)
                 })
@@ -157,8 +265,12 @@ fn hotplug_and_even_identical_returned_geometry_cannot_restore_continuity() {
         let mut stream = stream();
         let raw = String::from_utf8(event(41, "drm")).unwrap_or_else(|_| unreachable!());
         let raw = raw.replace("change", action);
-        assert!(stream.accept(raw.as_bytes(), true).is_err());
-        assert!(stream.accept(&event(42, "input"), true).is_err());
+        assert!(stream.accept(raw.as_bytes(), Some(KOBJECT_GROUP)).is_err());
+        assert!(
+            stream
+                .accept(&event(42, "input"), Some(KOBJECT_GROUP))
+                .is_err()
+        );
     }
 }
 
@@ -186,24 +298,40 @@ fn malformed_duplicate_synthetic_or_untrusted_events_poison_the_stream() {
     ];
     for raw in cases {
         let mut stream = stream();
-        assert!(stream.accept(raw.as_bytes(), true).is_err());
+        assert!(stream.accept(raw.as_bytes(), Some(KOBJECT_GROUP)).is_err());
         assert!(!stream.valid);
-        assert!(stream.accept(valid.as_bytes(), true).is_err());
+        assert!(
+            stream
+                .accept(valid.as_bytes(), Some(KOBJECT_GROUP))
+                .is_err()
+        );
     }
     for raw in [vec![255, 0], vec![0; MAX_EVENT_BYTES + 1]] {
-        assert!(stream().accept(&raw, true).is_err());
+        assert!(stream().accept(&raw, Some(KOBJECT_GROUP)).is_err());
     }
     let mut stream = stream();
-    assert!(stream.accept(valid.as_bytes(), false).is_err());
-    assert!(stream.accept(valid.as_bytes(), true).is_err());
+    assert!(stream.accept(valid.as_bytes(), None).is_err());
+    assert!(
+        stream
+            .accept(valid.as_bytes(), Some(KOBJECT_GROUP))
+            .is_err()
+    );
 }
 
 #[test]
 fn duplicates_rewinds_and_sequence_exhaustion_fail_closed() {
     for second in [39, 40, 41, 43, u64::MAX] {
         let mut stream = stream();
-        assert!(stream.accept(&event(41, "input"), true).is_ok());
-        assert!(stream.accept(&event(second, "input"), true).is_err());
+        assert!(
+            stream
+                .accept(&event(41, "input"), Some(KOBJECT_GROUP))
+                .is_ok()
+        );
+        assert!(
+            stream
+                .accept(&event(second, "input"), Some(KOBJECT_GROUP))
+                .is_err()
+        );
     }
     for raw in [
         "",

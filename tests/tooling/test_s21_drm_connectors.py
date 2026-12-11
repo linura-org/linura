@@ -657,6 +657,47 @@ class LayoutCaseTests(unittest.TestCase):
         self.assertTrue(variants.endswith(")"))
         self.assertCountEqual(variants[:-1].split(" | "), cases)
 
+    def test_kernel_bootstrap_requires_one_running_build_id_and_exact_expected_pin(
+        self,
+    ):
+        root = ROOT / "qualification/v010/session-security"
+        native = importlib.util.spec_from_file_location(
+            "check_native", root / "check-native-session.py"
+        )
+        verify = importlib.util.spec_from_file_location(
+            "s21_verify", root / "verify-s21-layout-observations.py"
+        )
+        assert native and native.loader and verify and verify.loader
+        bootstrap = importlib.util.module_from_spec(native)
+        native.loader.exec_module(bootstrap)
+        verifier = importlib.util.module_from_spec(verify)
+        verify.loader.exec_module(verifier)
+        expected = "ab" * 20
+        note = struct.pack("<III", 4, 20, 3) + b"GNU\0" + bytes.fromhex(expected)
+        self.assertEqual(bootstrap.kernel_build_id(note), expected)
+        for invalid in (b"", note[:-1], note + note, b"\x01" + note[1:]):
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                bootstrap.kernel_build_id(invalid)
+        report = {
+            "build_id": expected,
+            "release": "7.2.6-arch2-1-linura-s21",
+            "observation_version": "1",
+        }
+        verifier.verify_kernel_binding(report, expected)
+        verifier.verify_kernel_binding(None, None)
+        for observed, pin in (
+            (report, None),
+            (None, expected),
+            ({**report, "release": "7.2.6-arch2-1"}, expected),
+            ({**report, "observation_version": "2"}, expected),
+            (report, "cd" * 20),
+        ):
+            with (
+                self.subTest(observed=observed, pin=pin),
+                self.assertRaises(ValueError),
+            ):
+                verifier.verify_kernel_binding(observed, pin)
+
     def test_partial_runtime_cases_cannot_satisfy_complete_level_a(self):
         root = ROOT / "qualification/v010/session-security"
         script = importlib.util.spec_from_file_location(

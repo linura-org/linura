@@ -1085,6 +1085,7 @@ TOOLCHAIN_DATA_WORKFLOWS = (
     ".github/workflows/v09-qualification.yml",
     ".github/workflows/v010-qualification.yml",
     ".github/workflows/v010-shell-runtime-qualification.yml",
+    ".github/workflows/v010-s21-kernel-build.yml",
     ".github/workflows/reusable-release-build.yml",
 )
 
@@ -2191,8 +2192,11 @@ def toolchain_data_loads_guarded(
     workflow_name: str | None = None,
 ) -> bool:
     """Allow only exact, unconditional validated-data loads in reviewed steps."""
-    if workflow_name == ".github/workflows/v010-shell-runtime-qualification.yml":
-        # This lane requires QEMU's PCI No_Soft_Reset support for real S3.
+    if workflow_name in (
+        ".github/workflows/v010-shell-runtime-qualification.yml",
+        ".github/workflows/v010-s21-kernel-build.yml",
+    ):
+        # Both Arch VM lanes use the same QEMU PCI No_Soft_Reset profile.
         runner_labels = ("ubuntu-26.04",)
     elif not require_load or workflow_name == ".github/workflows/codeql.yml":
         runner_labels = ("ubuntu-24.04", "ubuntu-latest")
@@ -3884,6 +3888,7 @@ def check(root: Path = ROOT) -> list[str]:
         ("v06-managed-lifecycle-vm.yml", "qualification", "generic-vm"),
         ("v09-adversarial-security.yml", "exact-guest", "generic-vm"),
         ("v010-shell-runtime-qualification.yml", "substrate", "arch-hyprland-runtime"),
+        ("v010-s21-kernel-build.yml", "kernel-build", "arch-hyprland-runtime"),
         ("v010-shell-runtime-qualification.yml", "runtime", "arch-hyprland-runtime"),
         (
             "v010-shell-runtime-qualification.yml",
