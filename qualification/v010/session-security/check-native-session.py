@@ -13,6 +13,7 @@ import re
 import stat
 import struct
 import subprocess
+import sys
 import time
 
 
@@ -419,6 +420,65 @@ def wait_for_automatic_watcher(uid: int) -> None:
     raise RuntimeError("automatic native owner watcher readiness timed out")
 
 
+def kernel_build_id(notes: bytes) -> str:
+    observed = None
+    offset = 0
+    while offset < len(notes):
+        if len(notes) - offset < 12:
+            raise RuntimeError("kernel build notes are truncated")
+        name_size, data_size, kind = struct.unpack_from("<III", notes, offset)
+        name_start = offset + 12
+        data_start = name_start + (name_size + 3) // 4 * 4
+        offset = data_start + (data_size + 3) // 4 * 4
+        if offset > len(notes):
+            raise RuntimeError("kernel build notes exceed their bounds")
+        if kind == 3 and notes[name_start : name_start + name_size] == b"GNU\0":
+            if observed is not None or not 20 <= data_size <= 32:
+                raise RuntimeError("kernel build identity is ambiguous")
+            observed = notes[data_start : data_start + data_size].hex()
+    if observed is None:
+        raise RuntimeError("kernel build identity is unavailable")
+    return observed
+
+
+def inspect_s21_kernel() -> dict[str, str] | None:
+    def attribute(directory: int, name: str, limit: int) -> bytes:
+        fd = os.open(
+            name,
+            os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK,
+            dir_fd=directory,
+        )
+        with os.fdopen(fd, "rb") as stream:
+            metadata = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(metadata.st_mode)
+                or metadata.st_uid != 0
+                or metadata.st_mode & 0o022
+            ):
+                raise RuntimeError("S21 kernel attribute has another owner or format")
+            raw = stream.read(limit + 1)
+        if not raw or len(raw) > limit:
+            raise RuntimeError("S21 kernel attribute exceeds its bound")
+        return raw
+
+    directory = os.open("/sys/kernel", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            version = attribute(directory, "uevent_foreign_net_version", 2)
+        except FileNotFoundError:
+            return None
+        release = os.uname().release
+        if version != b"1\n" or release != "7.2.6-arch2-1-linura-s21":
+            raise RuntimeError("S21 kernel observation version or release differs")
+        return {
+            "release": release,
+            "build_id": kernel_build_id(attribute(directory, "notes", 65536)),
+            "observation_version": "1",
+        }
+    finally:
+        os.close(directory)
+
+
 def inspect_s21_runtime(provision, boot: str, owner_uid: int) -> dict:
     marker = provision.S21_AUTHORITY_MARKER
     provision.require_root_file(marker)
@@ -702,6 +762,8 @@ def inspect() -> dict[str, object]:
         or provision.S21_AUTHORITY_MARKER.is_symlink()
     ):
         report["s21_runtime_binding"] = inspect_s21_runtime(provision, boot, uid)
+        if (kernel := inspect_s21_kernel()) is not None:
+            report["s21_kernel_binding"] = kernel
     return report
 
 
@@ -784,4 +846,12 @@ def properties_from_proc(path: Path) -> dict[str, str]:
 
 
 if __name__ == "__main__":
-    print(json.dumps(inspect(), indent=2, sort_keys=True))
+    if sys.argv[1:] == ["--observe-s21-kernel"]:
+        binding = inspect_s21_kernel()
+        if binding is None:
+            raise SystemExit("S21 kernel observation extension is unavailable")
+        print(json.dumps(binding, sort_keys=True))
+    elif len(sys.argv) == 1:
+        print(json.dumps(inspect(), indent=2, sort_keys=True))
+    else:
+        raise SystemExit("unsupported native observation request")

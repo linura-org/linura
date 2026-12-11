@@ -424,17 +424,24 @@ fn read_archive_at(
     ArchiveBatch::decode(&bytes).map(Some)
 }
 
-fn is_root_directory(fd: &OwnedFd, path: &str, uid: u32) -> Result<bool, String> {
-    if uid != 0 || !rustix::process::geteuid().is_root() {
-        return Ok(false);
-    }
+fn is_named_directory(fd: &OwnedFd, path: &std::path::Path) -> Result<bool, String> {
     let expected = match fs::statat(fs::CWD, path, fs::AtFlags::SYMLINK_NOFOLLOW) {
         Ok(expected) => expected,
         Err(rustix::io::Errno::NOENT) => return Ok(false),
         Err(_) => return Err(unavailable()),
     };
     let current = fs::fstat(fd).map_err(|_| unavailable())?;
-    Ok((current.st_dev, current.st_ino) == (expected.st_dev, expected.st_ino))
+    Ok(
+        FileType::from_raw_mode(expected.st_mode) == FileType::Directory
+            && (current.st_dev, current.st_ino) == (expected.st_dev, expected.st_ino),
+    )
+}
+
+fn is_root_directory(fd: &OwnedFd, path: &str, uid: u32) -> Result<bool, String> {
+    if uid != 0 || !rustix::process::geteuid().is_root() {
+        return Ok(false);
+    }
+    is_named_directory(fd, std::path::Path::new(path))
 }
 
 /// Historical bytes may participate in comparison and lineage validation.
@@ -584,10 +591,19 @@ pub(crate) fn archive_retired_predecessor(
     checkpoint: RetirementCheckpoint,
     receipt: ComponentDigest,
     started: Instant,
-    mut require_current_retirement: impl FnMut() -> Result<(), String>,
+    mut verify_retirement: impl FnMut() -> Result<(), String>,
 ) -> Result<ComponentDigest, String> {
     let active = open()?;
     let archive = open_root_directory(ARCHIVE_DIRECTORY)?;
+    let mut require_current_retirement = || {
+        verify_retirement()?;
+        if !is_root_directory(&active, DIRECTORY, 0)?
+            || !is_root_directory(&archive, ARCHIVE_DIRECTORY, 0)?
+        {
+            return Err(unavailable());
+        }
+        Ok(())
+    };
     require_current_retirement()?;
     let batch = ArchiveBatch::select_finished_predecessor_at(
         &active,
@@ -610,7 +626,8 @@ pub(crate) fn archive_retired_predecessor(
         &mut require_current_retirement,
     )?;
     require_current_retirement()?;
-    if kept_adoption_reference_inventory_at(&active, 0, record)?
+    let inventory = kept_adoption_reference_inventory_at(&active, 0, record)?;
+    if inventory
         != (
             checkpoint.predecessor.to_hex(),
             checkpoint.inventory.to_hex(),
@@ -618,6 +635,7 @@ pub(crate) fn archive_retired_predecessor(
     {
         return Err(unavailable());
     }
+    require_current_retirement()?;
     Ok(digest)
 }
 
@@ -685,6 +703,12 @@ fn remove_archived_copies_at(
             return Err(unavailable());
         }
         present.push((name, before));
+    }
+    if present.is_empty() {
+        // A previous attempt can die after the last unlink and before syncing
+        // the active directory. Absence in memory alone is not durable cleanup.
+        fs::fsync(active).map_err(|_| unavailable())?;
+        return current_retirement();
     }
     for (name, before) in present {
         current_retirement()?;
@@ -811,6 +835,28 @@ pub(super) fn exercise_finished_archival_at(
         .is_ok()
     );
     assert_eq!(verify(), Ok(inventory));
+}
+
+#[test]
+fn archival_directory_identity_rejects_replaced_storage_paths() {
+    let fixture = tests::Fixture::new();
+    let named = fixture.path.join("archives");
+    let moved = fixture.path.join("former-archives");
+    std::fs::create_dir(&named).unwrap_or_else(|e| unreachable!("{e}"));
+    let held = fs::open(
+        &named,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(is_named_directory(&held, &named), Ok(true));
+    std::fs::rename(&named, &moved).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(is_named_directory(&held, &named), Ok(false));
+    std::fs::create_dir(&named).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(is_named_directory(&held, &named), Ok(false));
+    std::fs::remove_dir(&named).unwrap_or_else(|e| unreachable!("{e}"));
+    std::os::unix::fs::symlink(&moved, &named).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(is_named_directory(&held, &named), Ok(false));
 }
 
 #[test]
@@ -1040,6 +1086,19 @@ fn interrupted_cleanup_keeps_every_payload_and_resumes_only_with_live_retirement
     assert_eq!(remaining(), 1);
     assert!(sweep(&mut || Ok(())).is_ok());
     assert_eq!(remaining(), 0);
+    let mut empty_sweep_checks = 0;
+    assert_eq!(
+        sweep(&mut || {
+            empty_sweep_checks += 1;
+            if empty_sweep_checks == 1 {
+                Ok(())
+            } else {
+                fail()
+            }
+        }),
+        Err("live retirement was lost".into())
+    );
+    assert!(sweep(&mut || Ok(())).is_ok());
     assert!(load_at(&active.fd, active.uid, &predecessor).is_err());
     let history = authenticated_members_at(&archive.fd, archive.uid, |checkpoint| {
         assert_eq!(checkpoint, batch.checkpoint());

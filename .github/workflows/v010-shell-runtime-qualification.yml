@@ -13,6 +13,11 @@ on:
         description: Exact source SHA to qualify; defaults to selected ref
         required: false
         type: string
+      s21_build_kernel:
+        description: Build the pinned S21 kernel observation candidate for development
+        required: false
+        default: false
+        type: boolean
       s21_kernel_hotplug:
         description: Run the separate S21 kernel connector case in a disposable KVM guest
         required: false
@@ -63,6 +68,12 @@ env:
   QUALIFICATION_DISK_GIB: 16
 
 jobs:
+  kernel-build:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.s21_build_kernel || inputs.s21_native_layout || inputs.s21_require_level_a || inputs.s21_diagnostic_unlocked || inputs.s21_diagnostic_ordinary_release) }}
+    uses: ./.github/workflows/v010-s21-kernel-build.yml
+    with:
+      source_sha: ${{ inputs.source_sha || github.sha }}
+
   substrate:
     name: prepared immutable Arch runtime substrate
     runs-on: ubuntu-26.04
@@ -1602,7 +1613,7 @@ jobs:
   layout-cases:
     name: S21 two-output display mutation and recovery on disposable KVM
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.s21_native_layout || inputs.s21_require_level_a || inputs.s21_diagnostic_unlocked || inputs.s21_diagnostic_ordinary_release) }}
-    needs: [substrate, display-build]
+    needs: [substrate, display-build, kernel-build]
     runs-on: ubuntu-26.04
     timeout-minutes: 140
     steps:
@@ -1688,7 +1699,27 @@ jobs:
             "$PREPARED_IMAGE" "$LINURA_VM_DIR/arch-v010-shell-prepared.json")"
           test "$PREPARED_IMAGE_SHA256" = "$(cut -d' ' -f1 "$PREPARED_IMAGE.sha256")"
           export PREPARED_IMAGE_SHA256
-          printf '%s\n' "$PREPARED_IMAGE_SHA256" > "$LINURA_WORK_DIR/s21-layout-substrate.sha256"
+          printf '%s\n' "$PREPARED_IMAGE_SHA256" > "$LINURA_WORK_DIR/s21-layout-stock-substrate.sha256"
+
+      - name: Download this attempt's exact-source kernel candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linura-s21-kernel-${{ inputs.source_sha || github.sha }}-attempt-${{ github.run_attempt }}-unqualified-candidate
+          path: ${{ env.LINURA_WORK_DIR }}/s21-kernel-candidate/
+
+      - name: Bind the S21 runtime image to this attempt's kernel
+        run: |
+          set -euo pipefail
+          umask 077
+          export PREPARED_IMAGE="$LINURA_VM_DIR/arch-v010-shell-prepared.qcow2"
+          PREPARED_IMAGE_SHA256="$(cat "$LINURA_WORK_DIR/s21-layout-stock-substrate.sha256")"
+          export PREPARED_IMAGE_SHA256
+          bash qualification/v010/session-security/kernel/stage-runtime.sh
+          derived_sha="$(sha256sum "$LINURA_VM_DIR/s21-kernel-prepared.qcow2" | cut -d' ' -f1)"
+          kernel_build_id="$(cat "$LINURA_WORK_DIR/s21-kernel-candidate/kernel-build-id")"
+          [[ "$derived_sha" =~ ^[0-9a-f]{64}$ && "$kernel_build_id" =~ ^([0-9a-f]{2}){20,32}$ ]]
+          printf '%s\n' "$derived_sha" > "$LINURA_WORK_DIR/s21-layout-substrate.sha256"
+          printf 'S21_KERNEL_BUILD_ID=%s\n' "$kernel_build_id" >> "$GITHUB_ENV"
 
       - name: Download this attempt's exact-source compositor candidate
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1751,7 +1782,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          export PREPARED_IMAGE="$LINURA_VM_DIR/arch-v010-shell-prepared.qcow2"
+          export PREPARED_IMAGE="$LINURA_VM_DIR/s21-kernel-prepared.qcow2"
           PREPARED_IMAGE_SHA256="$(cat "$LINURA_WORK_DIR/s21-layout-substrate.sha256")"
           export PREPARED_IMAGE_SHA256
           run_layout_case() {
@@ -1829,6 +1860,7 @@ jobs:
           fi
           python3 -I -S qualification/v010/session-security/verify-s21-layout-observations.py \
             --observations "$evidence" --source-sha "$SOURCE_SHA" \
+            --kernel-build-id "$S21_KERNEL_BUILD_ID" \
             --substrate-sha256 "$(cat "$LINURA_WORK_DIR/s21-layout-substrate.sha256")" \
             --bundle-sha256 "$(sha256sum "$S21_STAGE_BUNDLE" | cut -d' ' -f1)" \
             --compositor-sha256 "$(sha256sum "$candidate/Hyprland" | cut -d' ' -f1)" \
@@ -1842,5 +1874,14 @@ jobs:
         with:
           name: linura-s21-${{ inputs.s21_diagnostic_unlocked && 'unlocked-diagnostic' || inputs.s21_diagnostic_ordinary_release && 'ordinary-release-diagnostic' || 'two-output-cases' }}-${{ inputs.source_sha || github.sha }}-attempt-${{ github.run_attempt }}-unqualified
           path: ${{ env.LINURA_WORK_DIR }}/${{ inputs.s21_diagnostic_unlocked && 's21-unlocked-diagnostic' || inputs.s21_diagnostic_ordinary_release && 's21-ordinary-release-diagnostic' || 's21-layout-observations' }}
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Retain the derived S21 kernel image provenance
+        if: ${{ always() && steps.toolchain_data.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linura-s21-kernel-${{ inputs.source_sha || github.sha }}-attempt-${{ github.run_attempt }}-unqualified-runtime-provenance
+          path: ${{ env.LINURA_WORK_DIR }}/s21-kernel-runtime.json
           if-no-files-found: warn
           retention-days: 7

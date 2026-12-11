@@ -14,6 +14,9 @@ const MAX_EVENTS: usize = 1024;
 const MAX_SEQUENCE_CHECKS: usize = 3;
 const MAX_EVENT_BYTES: usize = 8192;
 const SYSFS_MAGIC: u64 = 0x6265_6572;
+const KOBJECT_GROUP: u32 = 1;
+const FOREIGN_NET_GROUP: u32 = 2;
+const FOREIGN_NET_VERSION: &str = "uevent_foreign_net_version";
 const READ: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC)
     .union(OFlags::NOFOLLOW);
@@ -76,6 +79,18 @@ fn sys_entry(
 fn attribute(directory: &OwnedFd, name: &str, mount: u64) -> Result<OwnedFd, String> {
     sys_entry(directory, name, mount, FileType::RegularFile)
 }
+
+fn foreign_net_available(kernel: &OwnedFd, mount: u64) -> Result<bool, String> {
+    match fs::statat(kernel, FOREIGN_NET_VERSION, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(rustix::io::Errno::NOENT) => return Ok(false),
+        Err(_) => return Err(unavailable()),
+        Ok(_) => (),
+    }
+    if text(&attribute(kernel, FOREIGN_NET_VERSION, mount)?)? != "1" {
+        return Err(unavailable());
+    }
+    Ok(true)
+}
 fn sys_directory(sys: &OwnedFd, relative: &str, mount: u64) -> Result<OwnedFd, String> {
     // RestrictSUIDSGID blocks openat2 in the packaged Root service. Walk
     // descriptors without following links and require the original mount at
@@ -97,6 +112,8 @@ struct Stream {
     initial: u64,
     last: u64,
     valid: bool,
+    foreign_net: bool,
+    pending: BTreeSet<u64>,
     ancestors: BTreeSet<String>,
 }
 impl Stream {
@@ -114,7 +131,7 @@ impl Stream {
             if latest < watermark || latest < self.last {
                 break;
             }
-            if latest == self.last {
+            if latest == self.last && self.pending.is_empty() {
                 return Ok(());
             }
             watermark = latest;
@@ -122,15 +139,20 @@ impl Stream {
         Err(report_continuity_refusal("root-uevent-sequence-race"))
     }
 
-    fn accept(&mut self, bytes: &[u8], kernel: bool) -> Result<(), String> {
-        let result = self.parse(bytes, kernel);
+    fn accept(&mut self, bytes: &[u8], group: Option<u32>) -> Result<(), String> {
+        let result = self.parse(bytes, group);
         if result.is_err() {
             self.valid = false;
         }
         result
     }
-    fn parse(&mut self, bytes: &[u8], kernel: bool) -> Result<(), String> {
-        if !self.valid || !kernel || bytes.is_empty() || bytes.len() > MAX_EVENT_BYTES {
+    fn parse(&mut self, bytes: &[u8], group: Option<u32>) -> Result<(), String> {
+        let foreign = match group {
+            Some(KOBJECT_GROUP) => false,
+            Some(FOREIGN_NET_GROUP) if self.foreign_net => true,
+            _ => return Err(unavailable()),
+        };
+        if !self.valid || bytes.is_empty() || bytes.len() > MAX_EVENT_BYTES {
             return Err(unavailable());
         }
         let raw = std::str::from_utf8(bytes).map_err(|_| unavailable())?;
@@ -140,6 +162,7 @@ impl Stream {
         for (index, field) in parts.enumerate() {
             let (key, value) = field.split_once('=').ok_or_else(unavailable)?;
             if index >= 128
+                || (foreign && ["SEQNUM", "ACTION", "DEVPATH"].get(index) != Some(&key))
                 || key.is_empty()
                 || key.len() > 64
                 || !key
@@ -153,8 +176,25 @@ impl Stream {
         }
         let action = *fields.get("ACTION").ok_or_else(unavailable)?;
         let path = *fields.get("DEVPATH").ok_or_else(unavailable)?;
-        let subsystem = *fields.get("SUBSYSTEM").ok_or_else(unavailable)?;
         let seq = number(fields.get("SEQNUM").ok_or_else(unavailable)?)?;
+        let drm = if foreign {
+            if header != "LNUE:1"
+                || fields.len() != 3
+                || !path.starts_with("/devices/")
+                || path.len() > 1024
+                || path.ends_with('/')
+                || action == "move"
+            {
+                return Err(unavailable());
+            }
+            false
+        } else {
+            let subsystem = *fields.get("SUBSYSTEM").ok_or_else(unavailable)?;
+            if subsystem.is_empty() || header != format!("{action}@{path}") {
+                return Err(unavailable());
+            }
+            subsystem == "drm"
+        };
         if !matches!(
             action,
             "add" | "remove" | "change" | "move" | "online" | "offline" | "bind" | "unbind"
@@ -163,8 +203,6 @@ impl Stream {
             || path.contains("//")
             || path.bytes().any(|c| c.is_ascii_control())
             || path.split('/').any(|part| matches!(part, "." | ".."))
-            || subsystem.is_empty()
-            || header != format!("{action}@{path}")
             || seq == 0
             || fields.keys().any(|key| key.starts_with("SYNTH_"))
         {
@@ -175,13 +213,24 @@ impl Stream {
         if seq <= self.initial && self.last == self.initial {
             return Ok(());
         }
-        if self.last.checked_add(1) != Some(seq) {
-            return Err(report_continuity_refusal("root-uevent-sequence-gap"));
-        }
-        if subsystem == "drm" || self.ancestors.contains(path) {
+        if drm || self.ancestors.contains(path) {
             return Err(report_continuity_refusal("root-uevent-device-change"));
         }
-        self.last = seq;
+        let distance = seq.checked_sub(self.last).ok_or_else(unavailable)?;
+        match distance {
+            1 => {
+                self.last = seq;
+                while self.pending.remove(&(self.last + 1)) {
+                    self.last += 1;
+                }
+            }
+            2.. if self.foreign_net && distance <= MAX_EVENTS as u64 => {
+                if !self.pending.insert(seq) {
+                    return Err(report_continuity_refusal("root-uevent-sequence-gap"));
+                }
+            }
+            _ => return Err(report_continuity_refusal("root-uevent-sequence-gap")),
+        }
         Ok(())
     }
 }
@@ -251,6 +300,8 @@ impl NativeDisplayKernelSubscription {
             sys_directory(&sys, "kernel", sys_mount).map_err(|_| report("root-uevent-sequence"))?;
         let sequence = attribute(&kernel, "uevent_seqnum", sys_mount)
             .map_err(|_| report("root-uevent-sequence"))?;
+        let foreign_net = foreign_net_available(&kernel, sys_mount)
+            .map_err(|_| report("root-uevent-sequence"))?;
         let socket = net::socket_with(
             net::AddressFamily::NETLINK,
             net::SocketType::DGRAM,
@@ -260,7 +311,12 @@ impl NativeDisplayKernelSubscription {
         .map_err(|_| report("root-uevent-socket"))?;
         net::sockopt::set_socket_recv_buffer_size(&socket, 256 * 1024)
             .map_err(|_| report("root-uevent-buffer"))?;
-        net::bind(&socket, &SocketAddrNetlink::new(0, 1))
+        let groups = if foreign_net {
+            KOBJECT_GROUP | FOREIGN_NET_GROUP
+        } else {
+            KOBJECT_GROUP
+        };
+        net::bind(&socket, &SocketAddrNetlink::new(0, groups))
             .map_err(|_| report("root-uevent-bind"))?;
         let initial = text(&sequence)
             .and_then(|value| number(&value))
@@ -277,6 +333,8 @@ impl NativeDisplayKernelSubscription {
                 initial,
                 last: initial,
                 valid: true,
+                foreign_net,
+                pending: BTreeSet::new(),
                 ancestors: BTreeSet::new(),
             },
             power,
@@ -312,15 +370,17 @@ impl NativeDisplayKernelSubscription {
                 Err(rustix::io::Errno::AGAIN) => return Ok(()),
                 Err(_) => return Err(unavailable()), // Includes ENOBUFS.
             };
-            let kernel = msg
+            let group = msg
                 .address
                 .and_then(|addr| SocketAddrNetlink::try_from(addr).ok())
-                .is_some_and(|addr| addr.pid() == 0 && addr.groups() == 1)
-                && !msg
-                    .flags
-                    .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC);
+                .filter(|addr| addr.pid() == 0)
+                .filter(|_| {
+                    !msg.flags
+                        .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
+                })
+                .map(|addr| addr.groups());
             *remaining -= 1;
-            stream.accept(&bytes[..msg.bytes], kernel)?;
+            stream.accept(&bytes[..msg.bytes], group)?;
         }
         Err(unavailable()) // A busy or unreadable stream cannot widen budgets.
     }
