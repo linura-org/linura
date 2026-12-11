@@ -67,13 +67,14 @@ class NativeSessionInventoryTests(unittest.TestCase):
         other = {**TARGET, "Id": "c2", "Class": "manager-early"}
         wire = [
             rows(("c1", 1000), ("c2", 1000)),
-            fields(TARGET),
             fixture.CommandRefused(1, "private-wire-marker"),
             rows(("c1", 1000), ("c2", 1000)),
-            fields(TARGET),
-            fields({**other, "Class": "user", "Remote": "yes"}),
+            fields(TARGET)
+            + b"\n"
+            + fields({**other, "Class": "user", "Remote": "yes"}),
             rows(("c1", 1000)),
             fields(TARGET),
+            rows(("c1", 1000)),
         ]
         with (
             patch.object(fixture, "command", side_effect=wire) as command,
@@ -86,8 +87,47 @@ class NativeSessionInventoryTests(unittest.TestCase):
         self.assertEqual(sleep.call_count, 2)
         self.assertEqual(
             [call.args[0][1] for call in command.call_args_list].count("list-sessions"),
-            3,
+            4,
         )
+
+    def test_inventory_denies_incomplete_or_substituted_batch(self):
+        identities = rows(("c1", 1000), ("c2", 1000))
+        target = fields(TARGET)
+        other = fields({**TARGET, "Id": "c2", "Class": "manager"})
+        for reply in (
+            target,
+            target + other,
+            other + b"\n" + target,
+            target + b"\n" + target,
+            target + b"\n" + other + b"\n" + other,
+        ):
+            with (
+                self.subTest(reply=reply),
+                patch.object(
+                    fixture, "command", side_effect=[identities, reply]
+                ) as command,
+                self.assertRaises(codec.InventoryFailure),
+            ):
+                fixture.only_target_session(LOCK, codec, fixture.time.monotonic() + 20)
+            self.assertEqual(command.call_count, 2)
+            self.assertEqual(
+                command.call_args.args[0][:4],
+                ["/usr/bin/loginctl", "show-session", "c1", "c2"],
+            )
+
+    def test_login_created_during_property_read_blocks_preflight(self):
+        with patch.object(
+            fixture,
+            "command",
+            side_effect=[
+                rows(("c1", 1000)),
+                fields(TARGET),
+                rows(("c1", 1000), ("c2", 1000)),
+            ],
+        ):
+            self.assertFalse(
+                fixture.only_target_session(LOCK, codec, fixture.time.monotonic() + 20)
+            )
 
     def test_persistent_inventory_refusal_keeps_original_deadline_and_closed_reason(
         self,
@@ -205,8 +245,10 @@ class NativeSessionInventoryTests(unittest.TestCase):
 
         with patch.object(fixture, "command", side_effect=native_query) as command:
             self.assertEqual(
-                fixture.session_facts("c1", 1000, codec, fixture.time.monotonic() + 20),
-                TARGET,
+                fixture.session_facts(
+                    [("c1", 1000)], codec, fixture.time.monotonic() + 20
+                ),
+                [TARGET],
             )
         selectors = [
             arg for arg in command.call_args.args[0] if arg.startswith("--property=")
@@ -218,11 +260,8 @@ class NativeSessionInventoryTests(unittest.TestCase):
         )
 
     def inspect(self, other):
-        wire = [
-            rows(("c1", 1000), ("c2", int(other["User"]))),
-            fields(TARGET),
-            fields(other),
-        ]
+        identities = rows(("c1", 1000), ("c2", int(other["User"])))
+        wire = [identities, fields(TARGET) + b"\n" + fields(other), identities]
         with patch.object(fixture, "command", side_effect=wire):
             return fixture.only_target_session(
                 LOCK, codec, fixture.time.monotonic() + 20
@@ -370,7 +409,9 @@ class NativeSessionInventoryTests(unittest.TestCase):
                 patch.object(fixture, "command", return_value=fields(incomplete)),
                 self.assertRaises(codec.InventoryFailure),
             ):
-                fixture.session_facts("c1", 1000, codec, fixture.time.monotonic() + 20)
+                fixture.session_facts(
+                    [("c1", 1000)], codec, fixture.time.monotonic() + 20
+                )
 
     def test_inventory_deadline_includes_command_and_does_not_start_a_new_budget(self):
         with (

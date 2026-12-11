@@ -415,7 +415,10 @@ state diagnostic when an initial lock fails before any worker can be queued.
 Its failure preserves the original error and mandatory account cleanup; a
 running owner or native success result cannot qualify the failed operation.
 Session inventory uses bounded `loginctl --json=short` identities, then binds
-fresh properties to each enumerated ID and UID. Each `loginctl` property has its
+fresh properties to each enumerated ID and UID in one ordered `show-session`
+reply. The fixture re-enumerates identities before admitting the preflight so
+a login that arrives during the property reads invalidates that attempt.
+Each `loginctl` property has its
 own `--property` option: unlike `systemctl`, this client treats a comma-separated list as one
 literal name and can return an empty result with exit status zero. Property
 selection is checked independently of subprocess acknowledgement. The
