@@ -1,0 +1,137 @@
+Subject: [PATCH] kobject: report foreign network events to a root observer
+
+The global sequence covers events delivered exclusively to another network
+namespace. Report only the original sequence, action and path of these
+network-device and queue events to a separate initial-namespace observer.
+Leave ordinary delivery and sequence allocation unchanged. A lost record
+leaves the global sequence gap unresolved.
+
+diff --git a/lib/kobject_uevent.c b/lib/kobject_uevent.c
+--- a/lib/kobject_uevent.c
++++ b/lib/kobject_uevent.c
+@@ -25,0 +26,2 @@
++#include <linux/cred.h>
++#include <linux/netdevice.h>
+@@ -277,0 +280,51 @@
++#define UEVENT_FOREIGN_NET_GROUP 2
++#define UEVENT_FOREIGN_NET_PATH_MAX 1024
++
++/*
++ * The root-network observer cannot receive this original event. Give it only
++ * the evidence needed to account for the original sequence and device path.
++ * A failed allocation or delivery leaves a gap at the existing watermark.
++ */
++static void uevent_observe_foreign_net(const struct kobj_uevent_env *env,
++				       const char *action, const char *devpath,
++				       u64 seq)
++{
++	struct uevent_sock *observer = READ_ONCE(init_net.uevent_sock);
++	struct netlink_skb_parms *params;
++	struct sk_buff *skb;
++	size_t path_len, capacity;
++	int i, len;
++
++	if (!observer || !netlink_has_listeners(observer->sk, UEVENT_FOREIGN_NET_GROUP) ||
++	    !strcmp(action, "move"))
++		return;
++	/* Synthetic events and moves with a second path need ordinary evidence. */
++	for (i = 0; i < env->envp_idx; i++)
++		if (str_has_prefix(env->envp[i], "SYNTH_") ||
++		    str_has_prefix(env->envp[i], "DEVPATH_OLD="))
++			return;
++
++	path_len = strnlen(devpath, UEVENT_FOREIGN_NET_PATH_MAX + 1);
++	if (path_len > UEVENT_FOREIGN_NET_PATH_MAX)
++		return;
++	capacity = sizeof("LNUE:1\0SEQNUM=\0ACTION=\0DEVPATH=") +
++		   20 + strlen(action) + path_len;
++	skb = alloc_skb(capacity, GFP_KERNEL);
++	if (!skb)
++		return;
++	len = snprintf((char *)skb_tail_pointer(skb), capacity,
++		       "LNUE:1%cSEQNUM=%llu%cACTION=%s%cDEVPATH=%s",
++		       0, seq, 0, action, 0, devpath);
++	if (len < 0 || (size_t)len >= capacity) {
++		kfree_skb(skb);
++		return;
++	}
++	skb_put(skb, len + 1);
++	params = &NETLINK_CB(skb);
++	params->creds.uid = GLOBAL_ROOT_UID;
++	params->creds.gid = GLOBAL_ROOT_GID;
++	params->dst_group = UEVENT_FOREIGN_NET_GROUP;
++	params->portid = 0;
++	netlink_broadcast(observer->sk, skb, 0, UEVENT_FOREIGN_NET_GROUP, GFP_KERNEL);
++}
++
+@@ -385 +438,2 @@
+-					const char *devpath)
++					const char *devpath,
++					const char *subsystem, u64 seq)
+@@ -414,0 +469,4 @@
++		if (net != &init_net &&
++		    (!strcmp(subsystem, "net") ||
++		     (!strcmp(subsystem, "queues") && netdev_is_queue_kobject(kobj))))
++			uevent_observe_foreign_net(env, action_string, devpath, seq);
+@@ -485,0 +544 @@
++	u64 seq;
+@@ -605,3 +664,3 @@
+-	/* we will send an event, so request a new sequence number */
+-	retval = add_uevent_var(env, "SEQNUM=%llu",
+-				atomic64_inc_return(&uevent_seqnum));
++	/* Both observations of this event share its original sequence. */
++	seq = atomic64_inc_return(&uevent_seqnum);
++	retval = add_uevent_var(env, "SEQNUM=%llu", seq);
+@@ -612 +671 @@
+-					      devpath);
++					      devpath, subsystem, seq);
+@@ -772,0 +832,9 @@
++static int uevent_net_bind(struct net *net, int group)
++{
++	if (group == UEVENT_FOREIGN_NET_GROUP &&
++	    (net != &init_net || current_user_ns() != &init_user_ns ||
++	     !uid_eq(current_euid(), GLOBAL_ROOT_UID)))
++		return -EPERM;
++	return 0;
++}
++
+@@ -777 +845 @@
+-		.groups	= 1,
++		.groups	= UEVENT_FOREIGN_NET_GROUP,
+@@ -778,0 +847 @@
++		.bind = uevent_net_bind,
+diff --git a/kernel/ksysfs.c b/kernel/ksysfs.c
+--- a/kernel/ksysfs.c
++++ b/kernel/ksysfs.c
+@@ -46,0 +47,9 @@
++#ifdef CONFIG_NET
++static ssize_t uevent_foreign_net_version_show(struct kobject *kobj,
++					       struct kobj_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "1\n");
++}
++KERNEL_ATTR_RO(uevent_foreign_net_version);
++#endif
++
+@@ -194,0 +204,3 @@
++#ifdef CONFIG_NET
++	&uevent_foreign_net_version_attr.attr,
++#endif
+diff --git a/include/linux/netdevice.h b/include/linux/netdevice.h
+--- a/include/linux/netdevice.h
++++ b/include/linux/netdevice.h
+@@ -90,0 +91 @@
++bool netdev_is_queue_kobject(const struct kobject *kobj);
+diff --git a/net/core/net-sysfs.c b/net/core/net-sysfs.c
+--- a/net/core/net-sysfs.c
++++ b/net/core/net-sysfs.c
+@@ -2019,0 +2020,9 @@
++bool netdev_is_queue_kobject(const struct kobject *kobj)
++{
++#ifdef CONFIG_SYSFS
++	return kobj->ktype == &rx_queue_ktype || kobj->ktype == &netdev_queue_ktype;
++#else
++	return false;
++#endif
++}
++
