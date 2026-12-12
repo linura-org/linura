@@ -198,7 +198,7 @@ int CompositorDisplayService::onTimer(int descriptor, std::uint32_t events, void
         if (bytes < 0 && errno == EAGAIN && events == WL_EVENT_READABLE)
             return 0;
         if (self.active_)
-            self.active_->restore();
+            self.active_->timerStopped();
         self.recordPhase();
         return 0;
     }

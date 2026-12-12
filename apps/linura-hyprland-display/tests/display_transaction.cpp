@@ -156,8 +156,8 @@ void deadlinesAndOneCompensation()
         assert(!attempt->confirm(Bound, {100'100, 50'100}));
         attempt->tick(std::nullopt);
         assert(attempt->phase() == DisplayTransaction::Phase::Restored && attempt->fenced());
-        const bool expiredNormally = clock && clock->unixMs >= Start.unixMs &&
-                                     clock->bootMs >= Start.bootMs;
+        const bool expiredNormally =
+            clock && clock->unixMs >= Start.unixMs && clock->bootMs >= Start.bootMs;
         assert(attempt->restoredBy(expiredNormally ? Cause::ConfirmationExpired
                                                    : Cause::SafetyCompensation));
         assert(!attempt->restoredBy(expiredNormally ? Cause::SafetyCompensation
@@ -639,6 +639,95 @@ void protectedMultiOutputChangesRequireIndependentRetirement()
     }
 }
 
+void lockedRestoreWaitsForTheOutstandingFlipOnlyBeforeDispatch()
+{
+    using Cause = DisplayTransaction::RestorationCause;
+    using Phase = DisplayTransaction::Phase;
+    using Ready = MutationProtection::RestoreReadiness;
+    for (const auto cause :
+         {Cause::ConfirmationExpired, Cause::ExplicitRevert, Cause::SafetyCompensation}) {
+        Fixture native;
+        native.facts.coverage = Coverage::Secure;
+        for (auto &head : native.facts.heads)
+            head.covered = true;
+        const auto baseline = native.baseline();
+        const auto protection = std::make_shared<Test::MutationFixture>();
+        auto attempt = DisplayTransaction::start(native, Bound, baseline, native.desired(),
+                                                 native.facts, Start, protection);
+        assert(attempt && native.writes == 1);
+        protection->readiness = Ready::FlipPending;
+        protection->restorePresented = false;
+        if (cause == Cause::ExplicitRevert)
+            assert(attempt->requestRestore(Bound, Start));
+        else if (cause == Cause::SafetyCompensation) {
+            protection->live = false;
+            attempt->tick(Start);
+        } else
+            attempt->tick(ClockSample{115'000, 65'000});
+        assert(attempt->phase() == Phase::Restoring && attempt->fenced() && native.inhibited);
+        assert(native.writes == 1 && protection->restores == 0 && protection->restoreProbes == 1);
+        assert(!attempt->confirm(Bound, Start) && !attempt->requestRestore(Bound, Start));
+        attempt->restore();
+        assert(protection->restoreProbes == 1);
+        protection->readiness = Ready::Ready;
+        attempt->tick(ClockSample{115'050, 65'050});
+        assert(native.baseline() == baseline && native.restores == 1 && protection->restores == 1);
+        assert(protection->ends == 2 && protection->restoreProbes == 2);
+        attempt->tick(Start);
+        assert(attempt->phase() == Phase::Restoring && !attempt->restoredBy(cause));
+        protection->restorePresented = true;
+        attempt->tick(Start);
+        assert(attempt->restoredBy(cause) && native.inhibited && attempt->fenced());
+        assert(native.restores == 1 && protection->abandoned == 0 && protection->releases == 0);
+    }
+}
+
+void stalledFlipOrChangedInventoryCannotWriteOrClaimRestoration()
+{
+    using Ready = MutationProtection::RestoreReadiness;
+    for (int fault = 0; fault != 8; ++fault) {
+        Fixture native;
+        const auto before = native.facts;
+        const auto protection = std::make_shared<Test::MutationFixture>();
+        auto attempt = DisplayTransaction::start(native, Bound, native.baseline(), native.desired(),
+                                                 before, Start, protection);
+        assert(attempt);
+        protection->readiness = Ready::FlipPending;
+        attempt->tick(ClockSample{115'000, 65'000});
+        assert(attempt->phase() == DisplayTransaction::Phase::Restoring && !native.restores);
+        if (fault == 1)
+            protection->readiness = Ready::Unavailable;
+        if (fault >= 2 && fault != 7)
+            protection->readiness = Ready::Ready;
+        if (fault == 2)
+            ++native.facts.securityEpoch;
+        if (fault == 3)
+            ++native.facts.heads.back().current.x;
+        if (fault == 4)
+            native.facts.heads.front().outputIdentityWitness = "replacement";
+        if (fault == 5)
+            native.available = false;
+        if (fault == 6)
+            ++native.facts.generation;
+        if (fault == 7) {
+            attempt->timerStopped();
+            assert(protection->abandoned == 1);
+            protection->readiness = Ready::Ready;
+        }
+        attempt->tick(ClockSample{115'050, 65'050});
+        assert(attempt->phase() == DisplayTransaction::Phase::RecoveryFailed);
+        assert(protection->abandoned == 1 && !protection->restores);
+        native.available = true;
+        native.facts = before; // A later matching observation cannot replace the skipped write.
+        protection->readiness = Ready::Ready;
+        attempt->restore();
+        attempt->tick(Start);
+        assert(attempt->phase() == DisplayTransaction::Phase::RecoveryFailed && attempt->fenced());
+        attempt.reset();
+        assert(!native.restores && native.inhibited && !protection->releases);
+    }
+}
+
 void failedProtectedRestorationNeverReplaysOrReleasesItsFence()
 {
     Fixture native;
@@ -733,5 +822,7 @@ int main()
     scenePreparationCannotRenewTheDispatchBudget();
     identicalGeometryRequiresFreshKeptAdoptionProtection();
     protectedMultiOutputChangesRequireIndependentRetirement();
+    lockedRestoreWaitsForTheOutstandingFlipOnlyBeforeDispatch();
+    stalledFlipOrChangedInventoryCannotWriteOrClaimRestoration();
     failedProtectedRestorationNeverReplaysOrReleasesItsFence();
 }

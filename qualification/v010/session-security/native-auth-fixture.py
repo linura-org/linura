@@ -121,6 +121,8 @@ DISPLAY_STAGES = (
     "compositor-apply-rejected",
     "compositor-modeset-buffer-refused",
     "compositor-modeset-test-refused",
+    "compositor-restore-draining",
+    "compositor-restore-unavailable",
     "compositor-modeset-target-refused",
     "compositor-modeset-opaque-refused",
     "compositor-modeset-protection-refused",
