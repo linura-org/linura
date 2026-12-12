@@ -8,7 +8,7 @@ repository.workspace = true
 
 [dependencies]
 async-io = "=2.6.0"
-futures-lite = "=2.6.1"
+futures-lite = "=2.7.0"
 blocking = "=1.7.0"
 linura-control = { path = "../linura-control" }
 linura-core = { path = "../linura-core" }
