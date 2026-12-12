@@ -119,6 +119,12 @@ class ProtectedFrame final
     {
         return kind_;
     }
+    // Scheduling only. This is true during submission as well as after
+    // presentation, and never substitutes for the hardware completion check.
+    [[nodiscard]] bool holdsSafetyBuffer(const void *buffer) const noexcept
+    {
+        return !failed_ && buffer && id_ != 0 && kind_ == Kind::Safety && buffer_ == buffer;
+    }
     [[nodiscard]] bool completed() const noexcept
     {
         return !failed_ && id_ != 0 && submitted_ && presented_;

@@ -321,6 +321,27 @@ def patch_sources(inputs: dict[str, str], upstream_commit: str) -> dict[str, str
     text = outputs[renderer]
     text = replace_exact(
         text,
+        "        m_currentBuffer = pMonitor->m_output->swapchain->next(&bufferAge);",
+        "        if (mode == RENDER_MODE_NORMAL && Linura::HyprlandDisplay::protectedDisplayActive()) {\n"
+        "            m_currentBuffer = Linura::HyprlandDisplay::acquireProtectedRenderBuffer(*pMonitor->m_output, bufferAge);\n"
+        "            if (!m_currentBuffer) {\n"
+        "                m_renderData.pMonitor.reset();\n"
+        "                pMonitor->m_renderingActive = false;\n"
+        "                return false;\n"
+        "            }\n"
+        "        } else\n"
+        "            m_currentBuffer = pMonitor->m_output->swapchain->next(&bufferAge);",
+    )
+    text = replace_exact(
+        text,
+        "void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {\n"
+        "    if (!pMonitor)\n        return;",
+        "void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {\n"
+        "    if (!pMonitor || Linura::HyprlandDisplay::holdProtectedScanout(pMonitor.get()))\n"
+        "        return;",
+    )
+    text = replace_exact(
+        text,
         "    if (canAttemptDirectScanout) {",
         "    if (canAttemptDirectScanout && !Linura::HyprlandDisplay::protectedDisplayActive()) {",
     )
@@ -366,7 +387,7 @@ def patch_sources(inputs: dict[str, str], upstream_commit: str) -> dict[str, str
         "        Linura::HyprlandDisplay::protectedFrameRendered(pMonitor.get(), linuraRenderedBuffer.get());\n\n"
         "    TRACY_GPU_COLLECT;",
     )
-    outputs[renderer] = private_include + text
+    outputs[renderer] = private_include + '#include "pinned_modeset_buffer.h"\n' + text
 
     input_manager = "src/managers/input/InputManager.cpp"
     text = outputs[input_manager]

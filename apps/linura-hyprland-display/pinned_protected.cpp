@@ -289,6 +289,7 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
     bool nativeHandoffActive = false;
     std::optional<NativeFirstFrameGate> nativeReleaseGate;
     bool mutation = false, ownerLost = false, mutationFault = false, writing = false;
+    bool drainingRestore = false;
     std::uint64_t postWriteEpoch = 0, terminalEpoch = 0;
     bool decisionActive = false, decisionStarted = false, decisionUsed = false;
     MutationProtection::Write lastWrite = MutationProtection::Write::Apply;
@@ -549,12 +550,20 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
     {
         for (auto &[key, surface] : surfaces) {
             (void)key;
+            const bool held = surface.submittedBuffer && surface.frame.holdsSafetyBuffer(
+                                                             surface.submittedBuffer->buffer.get());
             surface.content.invalidate();
             surface.selectedFrame = false;
             surface.selectedOrdinaryFrame = false;
             surface.frame.invalidate();
             surface.renderedBuffer.reset();
             surface.submittedBuffer.reset();
+            // A suppressed render can leave full damage already pending.
+            // Explicitly wake the output even when damage() adds no new pixels.
+            if (held) {
+                if (const auto monitor = surface.monitor.lock(); monitor && monitor->m_enabled)
+                    monitor->scheduleFrame();
+            }
         }
         if (g_pSeatManager) {
             g_pSeatManager->setKeyboardFocus(nullptr);
@@ -718,6 +727,48 @@ class PinnedMutation final : public MutationProtection
     {
         return !data_->keptAdoptionGrant || data_->keptAdoptionGrant->freshForDispatch();
     }
+    RestoreReadiness prepareRestore() override
+    {
+        if (!data_->mutation || data_->writing || data_ != mutationFence ||
+            data_->surfaces.size() != data_->baseline.size())
+            return RestoreReadiness::Unavailable;
+        // Aquamarine 0.15 cannot cancel a submitted async page flip in test().
+        // Its completion callback runs on this same compositor thread. Keep
+        // every head quiet until it runs, even if only one CRTC is busy.
+        bool pending = false;
+        for (const auto &target : data_->baseline) {
+            const auto surface = data_->surfaces.find(target.output);
+            if (surface == data_->surfaces.end())
+                return RestoreReadiness::Unavailable;
+            const auto monitor = surface->second.monitor.lock();
+            if (!monitor || !monitor->m_output || !monitor->m_output->state)
+                return RestoreReadiness::Unavailable;
+            pending |= monitor->m_output->pendingPageFlip();
+        }
+        if (!pending)
+            return RestoreReadiness::Ready;
+        if (!data_->drainingRestore) {
+            data_->drainingRestore = true;
+            data_->decisionActive = false;
+            data_->decisionStarted = true;
+            data_->invalidateFrames();
+            std::fputs("linura-s21-display: compositor-restore-draining\n", stderr);
+        }
+        return RestoreReadiness::FlipPending;
+    }
+    void abandonRestore() noexcept override
+    {
+        data_->drainingRestore = false;
+        data_->decisionActive = false;
+        data_->decisionStarted = true;
+        data_->mutationFault = true;
+        try {
+            data_->invalidateFrames();
+        } catch (...) {
+            // Never reopen the interaction or release protection on failure.
+        }
+        std::fputs("linura-s21-display: compositor-restore-unavailable\n", stderr);
+    }
     bool beginWrite(Write kind, const Snapshot &captured) override
     {
         auto *backend = nativeBackend();
@@ -742,6 +793,7 @@ class PinnedMutation final : public MutationProtection
         // Compensation remains confined to this original baseline even if the
         // owner or human proof has gone away. No new client gains an effect.
         wrote_ = true;
+        data_->drainingRestore = false;
         data_->lastWrite = kind;
         data_->writing = true;
         data_->decisionActive = false;
@@ -1201,12 +1253,12 @@ class PinnedScene final : public ProtectedScene
             // separate review, require the exact live transaction to have
             // completed the matching protected Revert or deadline rollback.
             const auto cause = intent->outcome == Outcome::Revert ? Cause::ExplicitRevert
-                                                                 : Cause::ConfirmationExpired;
+                                                                  : Cause::ConfirmationExpired;
             if (!transaction->restoredBy(data->bound, cause))
                 return refuse("compositor-ordinary-phase");
         }
         if (!OrdinaryReleaseCodec::matchesHeld(*intent, data->bound, data->baseline, data->desired,
-                                              data->stableInventory))
+                                               data->stableInventory))
             return refuse("compositor-ordinary-source");
         const auto clock = compositorClock();
         const auto epoch = std::max(nextEpoch, data->interaction.epoch() + 1);
@@ -2066,6 +2118,25 @@ bool protectedInputExclusive()
 {
     return startupBlocked() || !active.expired() || draining();
 }
+bool holdProtectedScanout(Monitor::CMonitor *monitor)
+{
+    const auto data = active.lock();
+    if (!data || !data->mutation || data->writing || data->nativeHandoffActive ||
+        data->currentMode || data->interactiveContent())
+        return false;
+    const auto *surface = data->forMonitor(monitor);
+    if (!surface)
+        return false;
+    if (data->drainingRestore)
+        return true;
+    // Keep the post-Apply opaque frame stable until a new configure or
+    // write invalidates it. A queued frame cannot prove presentation.
+    return data->lastWrite == MutationProtection::Write::Apply && data->postWriteEpoch != 0 &&
+           !data->terminalActive && !data->ownerLost && !data->mutationFault &&
+           surface->submittedBuffer &&
+           surface->frame.holdsSafetyBuffer(surface->submittedBuffer->buffer.get()) &&
+           data->refresh() && !data->mutationFault;
+}
 bool renderProtectedDisplay(Monitor::CMonitor *monitor, const Time::steady_tp &now)
 {
     const auto data = active.lock();
@@ -2190,6 +2261,8 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor, bool init
                                                                     : nullptr;
     if (!data)
         return std::nullopt;
+    if (data->drainingRestore)
+        return false; // Includes any previously scheduled renderer commit.
     auto *surface = data->forMonitor(monitor);
     if (data->nativeHandoffActive && (data->ownerLost || data->mutationFault || !data->refresh())) {
         // Loss during a physical handoff must be able to paint opaque safety
@@ -2229,20 +2302,19 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor, bool init
         }
     }
     if (!monitor->m_output->state->state().enabled) {
-        const bool physicalDisable =
-            data->nativeHandoffActive && data->nativeReleaseSpent && !data->writing &&
-            surface->disableCommit == 0 && !data->ownerLost && !data->mutationFault;
+        const bool physicalDisable = data->nativeHandoffActive && data->nativeReleaseSpent &&
+                                     !data->writing && surface->disableCommit == 0 &&
+                                     !data->ownerLost && !data->mutationFault;
         const auto output = monitor->m_output;
-        const auto &targets = data->lastWrite == MutationProtection::Write::Apply
-                                  ? data->desired
-                                  : data->baseline;
+        const auto &targets =
+            data->lastWrite == MutationProtection::Write::Apply ? data->desired : data->baseline;
         const auto target = std::ranges::find(targets, surface->output, &Target::output);
-        const auto held = std::ranges::find(data->stableInventory.heads, surface->output, &Head::key);
-        const bool authorized = physicalDisable
-                                    ? held != data->stableInventory.heads.end() &&
-                                          !held->current.enabled
-                                    : data->mutation && data->writing && ownedModesetInProgress() &&
-                                          target != targets.end() && !target->enabled;
+        const auto held =
+            std::ranges::find(data->stableInventory.heads, surface->output, &Head::key);
+        const bool authorized =
+            physicalDisable ? held != data->stableInventory.heads.end() && !held->current.enabled
+                            : data->mutation && data->writing && ownedModesetInProgress() &&
+                                  target != targets.end() && !target->enabled;
         const auto current = [&] {
             if (!data->refresh() || !ownedCommitAllowed())
                 return false;
@@ -2279,8 +2351,8 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor, bool init
         const auto after = nativeOutputCommitNotices(surface->output, monitor);
         // The blocking native call has no queued ID. Bind its single actual
         // notification to a separately read, physically detached connector.
-        if (!scanout || scanout->active || scanout->crtc || scanout->plane || scanout->framebuffer ||
-            after != std::optional{*before + 1} || !current() || !budget())
+        if (!scanout || scanout->active || scanout->crtc || scanout->plane ||
+            scanout->framebuffer || after != std::optional{*before + 1} || !current() || !budget())
             return refuse();
         surface->disableCommit = *after;
         surface->disableSubmitted = true;
@@ -2337,8 +2409,8 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor, bool init
         // The intermediate write may carry only that exact pre-write target;
         // no requested or fallback enabled mode can substitute for the disable.
         if (target && !target->enabled) {
-            const auto prior = std::ranges::find(data->stableInventory.heads, surface->output,
-                                                 &Head::key);
+            const auto prior =
+                std::ranges::find(data->stableInventory.heads, surface->output, &Head::key);
             if (prior != data->stableInventory.heads.end() && prior->current.enabled &&
                 nativeOwnedTarget(monitor) == std::optional{prior->current})
                 target = &prior->current;
@@ -2411,7 +2483,10 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor, bool init
         data->cancelInput();
         return false;
     }
-    if (data->originalRestoration || data->ordinaryRelease || data->keptAdoptionGrant)
+    if (data->originalRestoration || data->ordinaryRelease || data->keptAdoptionGrant ||
+        (data->mutation && !data->writing && !data->interactiveContent() &&
+         data->lastWrite == MutationProtection::Write::Apply &&
+         surface->frame.queuedKind() == ProtectedFrame::Kind::Safety))
         surface->submittedBuffer = std::make_shared<ImmutablePresentationBuffer>(buffer);
     return true;
 }

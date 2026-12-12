@@ -105,7 +105,13 @@ DisplayTransaction::~DisplayTransaction()
 {
     // Ordinary compositor teardown also reserves compensation once. SIGKILL or
     // compositor loss is not represented as verified restoration.
+    timerStopped();
+}
+void DisplayTransaction::timerStopped()
+{
     restore();
+    if (draining_)
+        dispatchRestore(); // No future timer tick can complete a pending drain.
 }
 std::unique_ptr<DisplayTransaction>
 DisplayTransaction::start(Backend &backend, const Correlation &correlation, const Layout &baseline,
@@ -306,14 +312,34 @@ void DisplayTransaction::restore(RestorationCause cause)
     // partial failure or exception. Subsequent queries never repeat the write.
     phase_ = Phase::Restoring;
     restorationCause_ = cause;
+    dispatchRestore();
+}
+void DisplayTransaction::dispatchRestore()
+{
+    const auto previous = std::exchange(draining_, std::nullopt);
     try {
         const auto sample = backend_.snapshot();
-        if (!sample || !scopeMatches(*sample) || !validLayout(baseline_, *sample) ||
+        if (!sample || (previous && *previous != *sample) || !scopeMatches(*sample) ||
+            !validLayout(baseline_, *sample)) {
+            protection_->abandonRestore();
+            phase_ = Phase::RecoveryFailed;
+            return;
+        }
+        const auto readiness = protection_->prepareRestore();
+        if (readiness == MutationProtection::RestoreReadiness::FlipPending && !previous) {
+            // Yield once to the existing independent timer. No polling, nested
+            // dispatch, new decision window or replay of a partially issued write.
+            draining_ = *sample;
+            return;
+        }
+        if (readiness != MutationProtection::RestoreReadiness::Ready ||
             !protection_->beginWrite(MutationProtection::Write::Restore, *sample)) {
+            protection_->abandonRestore();
             phase_ = Phase::RecoveryFailed;
             return;
         }
         bool restored = false;
+        restoreDispatched_ = true;
         try {
             restored = backend_.restoreOwnedLayout(baseline_, *sample);
         } catch (...) {
@@ -323,6 +349,7 @@ void DisplayTransaction::restore(RestorationCause cause)
         if (!restored)
             phase_ = Phase::RecoveryFailed;
     } catch (...) {
+        protection_->abandonRestore();
         phase_ = Phase::RecoveryFailed;
     }
     // Even a successful acknowledgement remains Restoring. A later snapshot is
@@ -348,7 +375,7 @@ bool DisplayTransaction::requestRestore(const Correlation &bound, ClockSample no
 }
 void DisplayTransaction::verifyRestoration()
 {
-    if (phase_ != Phase::Restoring && phase_ != Phase::RecoveryFailed)
+    if (!restoreDispatched_ || (phase_ != Phase::Restoring && phase_ != Phase::RecoveryFailed))
         return;
     try {
         const auto sample = backend_.snapshot();
@@ -365,6 +392,10 @@ void DisplayTransaction::verifyRestoration()
 }
 void DisplayTransaction::tick(std::optional<ClockSample> now)
 {
+    if (phase_ == Phase::Restoring && draining_) {
+        dispatchRestore();
+        return; // A separate post-write observation is still mandatory.
+    }
     bool healthy = false;
     try {
         healthy = protection_->healthy();
@@ -372,8 +403,8 @@ void DisplayTransaction::tick(std::optional<ClockSample> now)
         // A failed scene query is cancellation, never native authority.
     }
     if (phase_ == Phase::Pending && (!now || expired(*now) || !healthy)) {
-        const bool expiredNormally = healthy && now && now->unixMs >= armed_.unixMs &&
-                                     now->bootMs >= armed_.bootMs;
+        const bool expiredNormally =
+            healthy && now && now->unixMs >= armed_.unixMs && now->bootMs >= armed_.bootMs;
         restore(expiredNormally ? RestorationCause::ConfirmationExpired
                                 : RestorationCause::SafetyCompensation);
     } else

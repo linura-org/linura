@@ -12,6 +12,8 @@ class MutationFixture final : public MutationProtection
   public:
     bool live = true, allowApply = true, allowRestore = true;
     bool adoptedKept = false, freshApply = true;
+    RestoreReadiness readiness = RestoreReadiness::Ready;
+    unsigned restoreProbes = 0, abandoned = 0;
     std::optional<Correlation> terminalKept;
     bool applyPresented = true, restorePresented = true, keepDecision = true;
     bool completionArmed = false;
@@ -33,6 +35,15 @@ class MutationFixture final : public MutationProtection
     bool freshBeforeApply() override
     {
         return freshApply;
+    }
+    RestoreReadiness prepareRestore() override
+    {
+        ++restoreProbes;
+        return readiness;
+    }
+    void abandonRestore() noexcept override
+    {
+        ++abandoned;
     }
     bool beginWrite(Write kind, const Snapshot &) override
     {

@@ -133,6 +133,44 @@ void independentTimerAfterClientDeath()
     }
     wl_event_loop_destroy(loop);
 }
+void onlyTheIndependentTimerResumesReservedRestoration()
+{
+    using Phase = CompositorDisplayService::Phase;
+    using Ready = MutationProtection::RestoreReadiness;
+    auto *loop = wl_event_loop_create();
+    assert(loop);
+    {
+        NativeFixture native;
+        CompositorDisplayService service(*loop, native);
+        const Layout baseline{native.current};
+        auto desired = baseline;
+        desired.front().mode = native.small;
+        const auto correlation = bound("transaction:locked-drain", 500);
+        const auto protection = std::make_shared<Test::MutationFixture>();
+        protection->readiness = Ready::FlipPending;
+        assert(service.begin(correlation, baseline, desired, *native.snapshot(), *compositorClock(),
+                             protection) == CompositorDisplayService::Begin::Started);
+        const auto deadline = compositorClock()->bootMs + 3000;
+        while (service.status(correlation) == Phase::Pending &&
+               compositorClock()->bootMs < deadline)
+            assert(wl_event_loop_dispatch(loop, 100) == 0);
+        assert(service.status(correlation) == Phase::Restoring);
+        assert(protection->restoreProbes == 1 && native.writes == 1 && native.inhibited);
+        protection->readiness = Ready::Ready;
+        assert(!service.confirm(correlation) && !service.restore(correlation));
+        assert(begin(service, native, correlation, baseline, desired) ==
+               CompositorDisplayService::Begin::Existing);
+        assert(service.status(correlation) == Phase::Restoring && native.writes == 1);
+        while (service.status(correlation) == Phase::Restoring &&
+               compositorClock()->bootMs < deadline)
+            assert(wl_event_loop_dispatch(loop, 100) == 0);
+        assert(service.restoredBy(correlation,
+                                  DisplayTransaction::RestorationCause::ConfirmationExpired));
+        assert(native.writes == 2 && native.current == baseline.front());
+        assert(protection->restoreProbes == 2 && protection->restores == 1 && native.inhibited);
+    }
+    wl_event_loop_destroy(loop);
+}
 void admissionAndReservationLimits()
 {
     auto *loop = wl_event_loop_create();
@@ -280,6 +318,7 @@ void replacementKeepsExactPriorTerminalStatus()
 int main()
 {
     independentTimerAfterClientDeath();
+    onlyTheIndependentTimerResumesReservedRestoration();
     admissionAndReservationLimits();
     rejectedReservationLimitsWithoutNativeWrite();
     exclusionPrecedesEveryInitialBackendCallback();

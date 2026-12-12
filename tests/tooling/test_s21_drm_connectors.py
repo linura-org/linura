@@ -190,6 +190,8 @@ class LayoutCaseTests(unittest.TestCase):
             b"S21 SSH transport session isolation failed",
             b"S21 protected review page 3/5",
             b"S21 native stage compositor-review-ready",
+            b"S21 native stage compositor-restore-draining",
+            b"S21 native stage compositor-restore-unavailable",
             b"S21 concurrent power and focus checks passed",
             b"S21 qualification continuation retire-final",
             b"S21 display failure stages owner-wire-denied,compositor-wire-status",

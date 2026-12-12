@@ -61,13 +61,17 @@ int main()
     assert(frame.queuedCommit() == 0);
     assert(frame.rendered(&first, Kind::Safety));
     assert(frame.preparedOpaque(&first) && !frame.preparedOpaque(&replacement));
+    assert(!frame.holdsSafetyBuffer(&first));
     assert(!frame.completed()); // The opaque staging buffer has no queued proof.
     assert(frame.queued(&first, 1));
+    assert(frame.holdsSafetyBuffer(&first) && !frame.holdsSafetyBuffer(&replacement));
+    assert(!frame.holdsSafetyBuffer(nullptr) && !frame.completed());
     assert(frame.queuedCommit() == 1);
     assert(frame.highWater() == std::optional<std::uint64_t>{1});
     assert(frame.submitted(1, true));
     assert(!frame.completed());
     assert(frame.presented(1, true) == Presentation::Safety);
+    assert(frame.holdsSafetyBuffer(&first));
     assert(frame.completed());
     assert(frame.completedBuffer() == &first && frame.completedCommit() == 1);
     assert(frame.presented(1, true) == Presentation::Ignored);
@@ -75,6 +79,7 @@ int main()
     assert(!frame.preparedOpaque(&replacement));
     assert(!frame.prepared(&first) && frame.prepared(&replacement));
     assert(frame.queued(&replacement, 2));
+    assert(!frame.holdsSafetyBuffer(&first) && !frame.holdsSafetyBuffer(&replacement));
     assert(!frame.completed());
     assert(!frame.completedBuffer() && frame.completedCommit() == 0);
     assert(frame.submitted(1, false)); // Late failure of the old frame is irrelevant.
@@ -115,6 +120,7 @@ int main()
         }
         assert(!candidate.rendered(&first, Kind::Content));
         assert(!candidate.highWater());
+        assert(!candidate.holdsSafetyBuffer(&first));
         assert(candidate.queuedCommit() == 0);
         assert(candidate.presented(10, true) == Presentation::Failed);
     }
@@ -130,6 +136,10 @@ int main()
     assert(configure.queued(&replacement, 12));
     assert(configure.submitted(12, true));
     assert(configure.presented(12, true) == Presentation::Safety);
+    assert(configure.holdsSafetyBuffer(&replacement));
+    auto invalidated = configure;
+    invalidated.invalidate();
+    assert(!invalidated.holdsSafetyBuffer(&replacement));
     // The post-commit ordinary scene is purpose-distinct from both opaque
     // protection and the protected review/PAM surface.
     assert(configure.rendered(&first, Kind::Ordinary));

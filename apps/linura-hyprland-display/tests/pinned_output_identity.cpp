@@ -113,7 +113,7 @@ TEST(LinuraProtectedModeset, ReplacesStaleSameFormatBufferAndSkipsUnavailableSca
     ASSERT_TRUE(backend);
     Output output;
     output.swapchain = Aquamarine::CSwapchain::create(makeShared<ModesetAllocator>(backend),
-                                                   backend->getImplementations().at(0));
+                                                      backend->getImplementations().at(0));
     auto options = Aquamarine::SSwapchainOptions{};
     options.length = 3;
     options.scanout = true;
@@ -150,8 +150,20 @@ TEST(LinuraProtectedModeset, ReplacesStaleSameFormatBufferAndSkipsUnavailableSca
     available->backendPin();
     EXPECT_FALSE(stageOwnedModesetBuffer(output));
     EXPECT_EQ(output.state->state().buffer, available); // Failure cannot substitute a busy buffer.
+    int age = -1;
+    EXPECT_FALSE(acquireProtectedRenderBuffer(output, age));
+    available->backendUnpin();
+    EXPECT_EQ(acquireProtectedRenderBuffer(output, age), available);
+    EXPECT_EQ(age, 0);
+    // The test/commit cursor is preserved. The renderer must still skip the
+    // next slot if that slot has just become the modeset scanout.
+    available->backendPin();
     pinned->backendUnpin();
     leased->unlock();
+    EXPECT_EQ(acquireProtectedRenderBuffer(output, age), pinned);
+    EXPECT_EQ(acquireProtectedRenderBuffer(output, age), leased);
+    EXPECT_EQ(acquireProtectedRenderBuffer(output, age), pinned);
+    EXPECT_EQ(age, 0);
     available->backendUnpin();
 }
 

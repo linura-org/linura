@@ -116,6 +116,11 @@ class MutationProtection
     {
         return true;
     }
+    // A submitted page flip needs the compositor event loop to finish.
+    // Reserve compensation before draining. No write has begun at this point.
+    enum class RestoreReadiness { Ready, FlipPending, Unavailable };
+    [[nodiscard]] virtual RestoreReadiness prepareRestore() = 0;
+    virtual void abandonRestore() noexcept = 0;
     [[nodiscard]] virtual bool beginWrite(Write, const Snapshot &) = 0;
     virtual void endWrite(Write) noexcept = 0;
     // Geometry/acknowledgement alone cannot retire a per-output visual fence.
@@ -161,6 +166,7 @@ class DisplayTransaction final
                                              std::string_view);
     [[nodiscard]] bool requestRestore(const Correlation &, ClockSample now);
     void restore();
+    void timerStopped();
     void tick(std::optional<ClockSample> now);
     [[nodiscard]] Phase phase() const noexcept;
     [[nodiscard]] bool restoredBy(RestorationCause cause) const noexcept;
@@ -177,6 +183,7 @@ class DisplayTransaction final
     [[nodiscard]] bool expired(ClockSample now) const;
     [[nodiscard]] bool matches(const Layout &, const Snapshot &) const;
     void restore(RestorationCause);
+    void dispatchRestore();
     void verifyRestoration();
     Backend &backend_;
     std::shared_ptr<MutationProtection> protection_;
@@ -187,6 +194,8 @@ class DisplayTransaction final
     std::uint64_t deadlineBootMs_ = 0;
     Phase phase_ = Phase::Pending;
     RestorationCause restorationCause_ = RestorationCause::SafetyCompensation;
+    std::optional<Snapshot> draining_;
+    bool restoreDispatched_ = false;
     bool secureSeen_ = false;
 };
 
