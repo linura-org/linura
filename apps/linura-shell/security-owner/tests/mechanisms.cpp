@@ -878,6 +878,40 @@ void nativeBoundaryTimeout()
         check(false); // Diagnostic backpressure must not stall the original exit.
         return status;
     };
+    // Identity probes can pump the same Wayland connection thousands of
+    // times. A retired timer cannot kill the next call or lend it time.
+    {
+        NativeDeadline::Worker worker(NativeDeadline::Stage::WaylandPump);
+        for (int i = 0; i < 5'000; ++i) {
+            NativeDeadline pump(worker, std::chrono::milliseconds(500));
+        }
+        {
+            NativeDeadline pump(worker, std::chrono::milliseconds(100));
+        }
+        NativeDeadline next(worker, std::chrono::milliseconds(1'000));
+        usleep(150'000);
+    }
+    for (const bool overlap : {false, true}) {
+        const pid_t reused = fork();
+        check(reused >= 0);
+        if (reused == 0) {
+            NativeDeadline::Worker worker(NativeDeadline::Stage::WaylandPump);
+            {
+                NativeDeadline first(worker, std::chrono::milliseconds(1'000));
+            }
+            NativeDeadline next(worker, std::chrono::milliseconds(100));
+            if (overlap) {
+                NativeDeadline nested(worker, std::chrono::milliseconds(1'000));
+                _exit(2);
+            }
+            // Stalled with the shorter deadline. No destructor can help.
+            usleep(500'000);
+            _exit(0);
+        }
+        const int result = exited(reused);
+        check(WIFEXITED(result) &&
+              WEXITSTATUS(result) == NativeDeadline::NativeBoundaryTimeoutExit);
+    }
     std::array<int, 2> journal{};
     check(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, journal.data()) == 0);
     const pid_t child = fork();

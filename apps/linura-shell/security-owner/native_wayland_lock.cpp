@@ -410,6 +410,7 @@ class NativeWaylandLock::Impl final
     std::size_t announcedGlobals = 0;
     bool initialized = false;
     bool initializationAttempted = false;
+    NativeDeadline::Worker pumpWatchdog{NativeDeadline::Stage::WaylandPump};
     bool pumping = false;
     bool painting = false;
     bool acquisitionConfigured = false;
@@ -525,7 +526,7 @@ class NativeWaylandLock::Impl final
             failClosed();
         if (pumping)
             return;
-        NativeDeadline deadline(std::chrono::milliseconds(500), NativeDeadline::Stage::WaylandPump);
+        NativeDeadline deadline(pumpWatchdog, std::chrono::milliseconds(500));
         pumping = true;
         // Exclusive connection: never mix toolkit readers or blocking dispatch
         // with poll. Every prepare_read is matched by read_events/cancel_read.
