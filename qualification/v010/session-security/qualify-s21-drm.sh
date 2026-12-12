@@ -175,15 +175,17 @@ if case == 'locked-display-power-and-focus-conflict':
     # The concurrent CLI and scanout probes and the journal reader all use this
     # disposable transport. Keep the stock PAM stack and public-key authentication
     # while keeping these jobs out of the machine-power login inventory.
-    # Match the one fixture account. The separate graphical PAM service still
-    # creates the real session which Control independently inventories.
+    # OpenSSH 10.5p1 accepts PAMServiceName in Match but discards it when copying
+    # the matched options. Set a global service in this single-account guest.
+    # The graphical PAM service still registers the real session with logind.
     files.extend([
-        root_file('/etc/ssh/sshd_config.d/00-linura-s21-transport.conf', b'''Match User linura
-    PAMServiceName linura-s21-transport
-    AuthenticationMethods publickey
-    DisableForwarding yes
-    PermitTTY no
-Match all
+        root_file('/etc/ssh/sshd_config.d/00-linura-s21-transport.conf', b'''AllowUsers linura
+UsePAM yes
+PAMServiceName linura-s21-transport
+AuthenticationMethods publickey
+DisableForwarding yes
+PermitTTY no
+PermitUserEnvironment no
 '''),
         root_file('/etc/pam.d/linura-s21-transport', b'''auth include sshd
 account include sshd

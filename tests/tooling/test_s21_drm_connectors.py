@@ -866,12 +866,13 @@ class LayoutCaseTests(unittest.TestCase):
         self.assertEqual(
             files["/etc/ssh/sshd_config.d/00-linura-s21-transport.conf"].splitlines(),
             [
-                b"Match User linura",
-                b"    PAMServiceName linura-s21-transport",
-                b"    AuthenticationMethods publickey",
-                b"    DisableForwarding yes",
-                b"    PermitTTY no",
-                b"Match all",
+                b"AllowUsers linura",
+                b"UsePAM yes",
+                b"PAMServiceName linura-s21-transport",
+                b"AuthenticationMethods publickey",
+                b"DisableForwarding yes",
+                b"PermitTTY no",
+                b"PermitUserEnvironment no",
             ],
         )
         self.assertEqual(
