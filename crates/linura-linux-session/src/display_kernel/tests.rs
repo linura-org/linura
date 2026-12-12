@@ -6,6 +6,7 @@ fn stream() -> Stream {
         last: 40,
         valid: true,
         ancestors: BTreeSet::new(),
+        loopback: None,
     }
 }
 
@@ -325,6 +326,7 @@ fn unread_stream_watermark_and_bad_transport_are_permanently_fenced() {
         // continuity fixture or a deserialization/admission path.
         let mut witness = NativeDisplayKernelWitness {
             subscription: NativeDisplayKernelSubscription {
+                publisher: None,
                 began_boot_ms: 1,
                 sys: sequence
                     .try_clone()
@@ -373,4 +375,87 @@ fn unread_stream_watermark_and_bad_transport_are_permanently_fenced() {
             std::fs::remove_file(path).unwrap_or_else(|e| unreachable!("{e}"));
         }
     }
+}
+
+fn with_foreign(seqs: &[u64]) -> Stream {
+    let mut raw = [0; 512];
+    for seq in seqs {
+        let start = (seq % 64) as usize * 8;
+        raw[start..start + 8].copy_from_slice(&seq.to_le_bytes());
+    }
+    let mut source = stream();
+    source.loopback = Some(loopback::Snapshot::decode(&raw[..]).unwrap_or_else(|_| unreachable!()));
+    source
+}
+
+#[test]
+fn exact_foreign_sequences_close_both_internal_and_trailing_intervals() {
+    let mut source = with_foreign(&[41, 42, 43, 45, 46, 47]);
+    assert_eq!(source.accept(&event(44, "input"), true), Ok(4));
+    let mut calls = 0;
+    assert!(
+        source
+            .verify_complete(47, |_, left| {
+                assert_eq!(*left, MAX_EVENTS - calls * 3);
+                calls += 1;
+                Ok(47)
+            })
+            .is_ok()
+    );
+    assert_eq!((calls, source.last), (2, 47));
+    assert!(source.accept(&event(47, "input"), true).is_err());
+    assert!(!source.valid);
+}
+
+#[test]
+fn no_count_replay_or_overwrite_can_explain_a_lost_display_event() {
+    for seqs in [
+        &[41, 43, 45][..],
+        &[41, 42 + 64, 43],
+        &[41, 42, 39],
+        &[42, 43, 44],
+        &[],
+    ] {
+        let mut source = with_foreign(seqs);
+        assert!(source.accept(&event(44, "usb"), true).is_err());
+        assert!(!source.valid);
+        let mut source = with_foreign(seqs);
+        assert!(source.verify_complete(43, |_, _| Ok(43)).is_err());
+    }
+    let mut conflicting = with_foreign(&[41, 42]);
+    assert!(conflicting.accept(&event(42, "input"), true).is_err());
+    assert!(!conflicting.valid);
+    for kind in ["drm", "pci"] {
+        let mut source = with_foreign(&[41, 42, 43]);
+        if kind == "pci" {
+            source.ancestors.insert("/devices/test".into());
+        }
+        assert!(source.accept(&event(44, kind), true).is_err());
+        assert!(!source.valid);
+    }
+    let mut source = with_foreign(&[41, 42, 43]);
+    source.ancestors.insert("/devices/virtual/net/lo".into());
+    assert!(source.accept(&event(44, "usb"), true).is_err());
+    let mut source = with_foreign(&[41, 42, 43]);
+    assert!(
+        source
+            .verify_complete(43, |_, left| {
+                *left = 3;
+                Ok(43)
+            })
+            .is_err()
+    );
+}
+
+#[test]
+fn loopback_slots_reject_partial_extra_or_misaddressed_records() {
+    assert!(loopback::Snapshot::decode(&[0; 511][..]).is_err());
+    assert!(loopback::Snapshot::decode(&[0; 513][..]).is_err());
+    let mut misplaced = [0; 512];
+    misplaced[0] = 1;
+    assert!(loopback::Snapshot::decode(&misplaced[..]).is_err());
+    let source = with_foreign(&(41..=104).collect::<Vec<_>>());
+    assert_eq!(source.foreign_through(104), Some(64));
+    assert_eq!(source.foreign_through(105), None);
+    assert_eq!(source.foreign_through(u64::MAX), None);
 }

@@ -181,6 +181,8 @@ def verify_bootstrap_binding(
     services = layout.validate_runtime_binding(
         bootstrap.get("s21_runtime_binding"), args.source_sha, boot, bootstrap
     )
+    if bootstrap["s21_runtime_binding"]["observer_sha256"] != args.observer_sha256:
+        raise ValueError("S21 case used another stock continuity observer")
     if services["authority"]["sha256"] != args.authority_sha256 or (
         services["executor"]["sha256"] != args.executor_sha256
     ):
@@ -796,6 +798,7 @@ def main() -> None:
         "integration",
         "authority",
         "executor",
+        "observer",
     )
     for name in bindings:
         parser.add_argument(f"--{name}-sha256", required=True)

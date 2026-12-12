@@ -3724,6 +3724,9 @@ def check(root: Path = ROOT) -> list[str]:
         and '"$LINURA_WORK_DIR/s21-candidate" --source-sha "$SOURCE_SHA"'
         in layout_cases
         and step_is_unconditional(layout_bundle, 4)
+        and 'crates/linura-linux-session/native/stock_loopback.c -lcrypto -o "$observer"'
+        in (layout_bundle or "")
+        and "S21_OBSERVER_SHA256=%s" in (layout_bundle or "")
         and step_is_unconditional(layout_run, 4)
         and executable_run_block(layout_run, 4)[:1] == ("set -euo pipefail",)
         and executable_run_block(layout_run, 4)[-7:]
@@ -3782,6 +3785,7 @@ def check(root: Path = ROOT) -> list[str]:
                 '"${acceptance[@]}"',
                 "--authority-sha256",
                 "--executor-sha256",
+                '--observer-sha256 "$S21_OBSERVER_SHA256"',
             )
         )
         and "-attempt-${{ github.run_attempt }}-unqualified" in layout_cases,

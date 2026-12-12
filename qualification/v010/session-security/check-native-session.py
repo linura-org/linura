@@ -530,7 +530,12 @@ def inspect_s21_runtime(provision, boot: str, owner_uid: int) -> dict:
         }
     if provision.BOOT_ID.read_text(encoding="ascii").strip() != boot:
         raise RuntimeError("native S21 runtime observation changed boot")
-    return {"source_sha": source, "boot_id": boot, "services": result}
+    return {
+        "source_sha": source,
+        "boot_id": boot,
+        "services": result,
+        "observer_sha256": provision.stock_observer_digest(source),
+    }
 
 
 def inspect() -> dict[str, object]:

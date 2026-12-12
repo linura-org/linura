@@ -1737,6 +1737,17 @@ jobs:
           authority_sha="$(sha256sum "$staging/authority/linura-authorityd" | cut -d' ' -f1)"
           printf 'LNS21QA:1\nsource_sha=%s\nauthority_sha256=%s\n' "$SOURCE_SHA" "$authority_sha" \
             > "$staging/authority/binding.txt"
+          # A fixed observation-only program for the stock Arch guest. Build
+          # once per exact source and never load it on the workflow host.
+          observer="$staging/authority/stock-loopback"
+          gcc -std=c17 -O2 -Wall -Wextra -Wpedantic -Werror -fstack-protector-strong \
+            -D_FORTIFY_SOURCE=3 -fPIE -pie -Wl,-z,relro,-z,now \
+            crates/linura-linux-session/native/stock_loopback.c -lcrypto -o "$observer"
+          chmod 0700 "$observer"
+          observer_sha="$(sha256sum "$observer" | cut -d' ' -f1)"
+          printf 'LNS21LO:1\nsource_sha=%s\nobserver_sha256=%s\n' "$SOURCE_SHA" "$observer_sha" \
+            > "$staging/authority/stock-loopback.txt"
+          printf 'S21_OBSERVER_SHA256=%s\n' "$observer_sha" >> "$GITHUB_ENV"
           git archive --format=tar --prefix=source/ "$SOURCE_SHA" > "$staging/runtime.tar"
           tar --append --sort=name --format=posix --file="$staging/runtime.tar" -C "$staging" candidate release authority
           install -m 0600 "$staging/runtime.tar" "$bundle"
@@ -1830,6 +1841,7 @@ jobs:
             --compositor-sha256 "$(sha256sum "$candidate/Hyprland" | cut -d' ' -f1)" \
             --integration-sha256 "$integration_sha" \
             --authority-sha256 "$S21_AUTHORITY_SHA256" --executor-sha256 "$S21_EXECUTOR_SHA256" \
+            --observer-sha256 "$S21_OBSERVER_SHA256" \
             "${acceptance[@]}" > "$evidence/verification.json"
 
       - name: Retain S21 two-output partial case observations

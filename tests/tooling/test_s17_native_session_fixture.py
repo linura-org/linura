@@ -40,6 +40,59 @@ same_uid_runner = load("run-same-uid-probes")
 
 
 class S17NativeSessionFixtureTests(unittest.TestCase):
+    def test_s21_observer_is_fixed_fresh_and_source_bound(self):
+        source = "a" * 40
+        image = b"bounded-observer-test-input"
+        digest = hashlib.sha256(image).hexdigest()
+        with (
+            tempfile.TemporaryDirectory() as work,
+            patch.object(provision, "S21_AUTHORITY_INPUTS", Path(work)),
+            patch.object(provision, "require_disposable_guest") as guest,
+            patch.object(provision, "require_root_file") as immutable,
+            patch.object(provision.subprocess, "run") as run,
+        ):
+            executable = Path(work) / "stock-loopback"
+            executable.write_bytes(image)
+            executable.chmod(0o700)
+            record = Path(work) / "stock-loopback.txt"
+            record.write_text(
+                f"LNS21LO:1\nsource_sha={source}\nobserver_sha256={digest}\n"
+            )
+            provision.start_stock_observer(source)
+            guest.assert_called_once_with()
+            self.assertEqual(
+                immutable.call_args_list, [call(executable), call(record)] * 2
+            )
+            run.assert_called_once_with(
+                [
+                    "/usr/bin/setpriv",
+                    "--no-new-privs",
+                    "--bounding-set=-all,+bpf,+perfmon",
+                    "--inh-caps=-all",
+                    "--ambient-caps=-all",
+                    str(executable),
+                ],
+                env={"PATH": "/usr/bin", "LC_ALL": "C"},
+                stdin=subprocess.DEVNULL,
+                check=True,
+                timeout=5,
+            )
+            run.reset_mock()
+            with self.assertRaises(RuntimeError):
+                provision.start_stock_observer("b" * 40)
+            executable.chmod(0o755)
+            with self.assertRaises(RuntimeError):
+                provision.start_stock_observer(source)
+            executable.chmod(0o700)
+            executable.write_bytes(image + b"x")
+            with self.assertRaises(RuntimeError):
+                provision.start_stock_observer(source)
+            run.assert_not_called()
+            executable.write_bytes(image)
+            run.side_effect = lambda *a, **kw: executable.write_bytes(image + b"x")
+            with self.assertRaises(RuntimeError):
+                provision.start_stock_observer(source)
+
     def test_s21_authority_readiness_requires_the_complete_private_interface(self):
         xml = (ROOT / "interfaces/dbus/org.linura.S21Qualification1.xml").read_text()
 

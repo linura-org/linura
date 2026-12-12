@@ -947,9 +947,12 @@ def validate_runtime_binding(
 ) -> dict:
     if (
         not isinstance(value, dict)
-        or set(value) != {"source_sha", "boot_id", "services"}
+        or set(value) != {"source_sha", "boot_id", "services", "observer_sha256"}
         or value["source_sha"] != source
         or value["boot_id"] != boot
+        or not isinstance(value["observer_sha256"], str)
+        or re.fullmatch(r"[0-9a-f]{64}", value["observer_sha256"]) is None
+        or value["observer_sha256"] == "0" * 64
         or not isinstance(value["services"], dict)
         or set(value["services"]) != {"authority", "executor", "protection", "owner"}
     ):

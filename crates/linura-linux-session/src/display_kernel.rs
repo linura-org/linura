@@ -10,6 +10,8 @@ use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, StatxFlags};
 use rustix::net::netlink::SocketAddrNetlink;
 use rustix::net::{self, RecvAncillaryBuffer, RecvFlags, ReturnFlags};
 
+mod loopback;
+
 const MAX_EVENTS: usize = 1024;
 const MAX_SEQUENCE_CHECKS: usize = 3;
 const MAX_EVENT_BYTES: usize = 8192;
@@ -98,6 +100,7 @@ struct Stream {
     last: u64,
     valid: bool,
     ancestors: BTreeSet<String>,
+    loopback: Option<loopback::Snapshot>,
 }
 impl Stream {
     fn verify_complete(
@@ -117,19 +120,42 @@ impl Stream {
             if latest == self.last {
                 return Ok(());
             }
+            // A foreign broadcast can be the last event in the interval.
+            // Account for every sequence, then require another fresh drain
+            // and counter comparison within the original bound.
+            if let Some(count) = self.foreign_through(latest) {
+                remaining = remaining
+                    .checked_sub(count)
+                    .filter(|n| *n != 0)
+                    .ok_or_else(unavailable)?;
+                self.last = latest;
+            }
             watermark = latest;
         }
         Err(report_continuity_refusal("root-uevent-sequence-race"))
     }
 
-    fn accept(&mut self, bytes: &[u8], kernel: bool) -> Result<(), String> {
+    fn foreign_through(&self, through: u64) -> Option<usize> {
+        if self.valid
+            && self
+                .loopback
+                .as_ref()?
+                .covers(self.last, through, &self.ancestors)
+        {
+            usize::try_from(through - self.last).ok()
+        } else {
+            None
+        }
+    }
+
+    fn accept(&mut self, bytes: &[u8], kernel: bool) -> Result<usize, String> {
         let result = self.parse(bytes, kernel);
         if result.is_err() {
             self.valid = false;
         }
         result
     }
-    fn parse(&mut self, bytes: &[u8], kernel: bool) -> Result<(), String> {
+    fn parse(&mut self, bytes: &[u8], kernel: bool) -> Result<usize, String> {
         if !self.valid || !kernel || bytes.is_empty() || bytes.len() > MAX_EVENT_BYTES {
             return Err(unavailable());
         }
@@ -173,16 +199,27 @@ impl Stream {
         // Events queued before the initial seqnum read preceded the native
         // baseline. Once any later event is consumed, no rewind is permitted.
         if seq <= self.initial && self.last == self.initial {
-            return Ok(());
+            return Ok(1);
         }
-        if self.last.checked_add(1) != Some(seq) {
-            return Err(report_continuity_refusal("root-uevent-sequence-gap"));
+        if self
+            .loopback
+            .as_ref()
+            .is_some_and(|proof| proof.contains(seq))
+        {
+            return Err(report_continuity_refusal("root-uevent-sequence-conflict"));
         }
+        let count = if self.last.checked_add(1) == Some(seq) {
+            1
+        } else {
+            1 + self
+                .foreign_through(seq - 1)
+                .ok_or_else(|| report_continuity_refusal("root-uevent-sequence-gap"))?
+        };
         if subsystem == "drm" || self.ancestors.contains(path) {
             return Err(report_continuity_refusal("root-uevent-device-change"));
         }
         self.last = seq;
-        Ok(())
+        Ok(count)
     }
 }
 
@@ -196,6 +233,7 @@ pub struct NativeDisplayKernelSubscription {
     sequence: OwnedFd,
     socket: OwnedFd,
     stream: Stream,
+    publisher: Option<loopback::Publisher>,
     power: PowerEpoch,
 }
 #[derive(Debug)]
@@ -262,6 +300,8 @@ impl NativeDisplayKernelSubscription {
             .map_err(|_| report("root-uevent-buffer"))?;
         net::bind(&socket, &SocketAddrNetlink::new(0, 1))
             .map_err(|_| report("root-uevent-bind"))?;
+        let publisher =
+            loopback::Publisher::capture().map_err(|_| report("root-uevent-loopback-source"))?;
         let initial = text(&sequence)
             .and_then(|value| number(&value))
             .map_err(|_| report("root-uevent-sequence"))?;
@@ -273,11 +313,13 @@ impl NativeDisplayKernelSubscription {
             sys_mount,
             sequence,
             socket,
+            publisher,
             stream: Stream {
                 initial,
                 last: initial,
                 valid: true,
                 ancestors: BTreeSet::new(),
+                loopback: None,
             },
             power,
         })
@@ -285,14 +327,24 @@ impl NativeDisplayKernelSubscription {
 
     fn drain(&mut self) -> Result<(), String> {
         let mut remaining = MAX_EVENTS;
-        Self::drain_stream(&self.socket, &mut self.stream, &mut remaining)
+        Self::drain_stream(
+            &self.socket,
+            self.publisher.as_ref(),
+            &mut self.stream,
+            &mut remaining,
+        )
     }
 
     fn drain_stream(
         socket: &OwnedFd,
+        publisher: Option<&loopback::Publisher>,
         stream: &mut Stream,
         remaining: &mut usize,
     ) -> Result<(), String> {
+        stream.loopback = publisher
+            .map(loopback::Publisher::snapshot)
+            .transpose()
+            .map_err(|_| report_continuity_refusal("root-uevent-loopback-source"))?;
         while *remaining != 0 {
             let mut bytes = [0; MAX_EVENT_BYTES];
             // Do not enable SO_PASSCRED: rustix 1.1 represents SCM_CREDENTIALS
@@ -319,8 +371,8 @@ impl NativeDisplayKernelSubscription {
                 && !msg
                     .flags
                     .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC);
-            *remaining -= 1;
-            stream.accept(&bytes[..msg.bytes], kernel)?;
+            let count = stream.accept(&bytes[..msg.bytes], kernel)?;
+            *remaining = remaining.checked_sub(count).ok_or_else(unavailable)?;
         }
         Err(unavailable()) // A busy or unreadable stream cannot widen budgets.
     }
@@ -485,6 +537,7 @@ impl NativeDisplayKernelWitness {
                 .verify_complete(seq, |stream, remaining| {
                     NativeDisplayKernelSubscription::drain_stream(
                         &subscription.socket,
+                        subscription.publisher.as_ref(),
                         stream,
                         remaining,
                     )?;
