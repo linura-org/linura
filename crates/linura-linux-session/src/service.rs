@@ -2307,11 +2307,7 @@ impl NativeSessionChannel {
                 "root",
             ),
         };
-        let sender: String = self
-            .bus_call("GetNameOwner", &(role.service(),), started)?
-            .body()
-            .deserialize()
-            .map_err(|_| "native named service has no unique owner".to_owned())?;
+        let [sender, supervisor] = self.supervised_service_names(role, started)?;
         let credentials: HashMap<String, OwnedValue> = self
             .bus_call("GetConnectionCredentials", &(sender.as_str(),), started)?
             .body()
@@ -2328,11 +2324,6 @@ impl NativeSessionChannel {
         if uid != expected_uid || pid == 0 {
             return Err("native named service has the wrong kernel identity".into());
         }
-        let supervisor: String = self
-            .bus_call("GetNameOwner", &("org.freedesktop.systemd1",), started)?
-            .body()
-            .deserialize()
-            .map_err(|_| "native supervisor has no unique owner".to_owned())?;
         let supervisor_uid: u32 = self
             .bus_call("GetConnectionUnixUser", &(supervisor.as_str(),), started)?
             .body()
@@ -2408,18 +2399,9 @@ impl NativeSessionChannel {
         {
             return Err("native service is not the exact immutable supervised invocation".into());
         }
-        for (name, expected) in [
-            (role.service(), sender.as_str()),
-            ("org.freedesktop.systemd1", supervisor.as_str()),
-        ] {
-            let fresh: String = self
-                .bus_call("GetNameOwner", &(name,), started)?
-                .body()
-                .deserialize()
-                .map_err(|_| "native named service recheck failed".to_owned())?;
-            if fresh != expected {
-                return Err("native service owner changed during attestation".into());
-            }
+        let [fresh_sender, fresh_supervisor] = self.supervised_service_names(role, started)?;
+        if fresh_sender != sender || fresh_supervisor != supervisor {
+            return Err("native service owner changed during attestation".into());
         }
         Ok(Identity {
             sender,
