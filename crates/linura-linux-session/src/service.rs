@@ -97,7 +97,7 @@ impl NativeSessionChannel {
             started,
         )?;
         if reply.header().sender().map(|sender| sender.as_str()) != Some(root.sender.as_str())
-            || reply.body().signature().to_string() != "sb"
+            || !crate::bus::has_output_signature(&reply, "sb")
             || reply.body().len() != 76
             || self.trusted_service(role, started)? != root
         {
@@ -176,7 +176,7 @@ impl NativeSessionChannel {
             started,
         )?;
         if reply.header().sender().map(|sender| sender.as_str()) != Some(root.sender.as_str())
-            || reply.body().signature().to_string() != "sss"
+            || !crate::bus::has_output_signature(&reply, "sss")
             || reply.body().len() != 213
             || self.trusted_service(role, started)? != root
         {
@@ -274,7 +274,7 @@ impl NativeSessionChannel {
             started,
         )?;
         if reply.header().sender().map(|sender| sender.as_str()) != Some(root.sender.as_str())
-            || reply.body().signature().to_string() != "ssss"
+            || !crate::bus::has_output_signature(&reply, "ssss")
             || reply.body().len() != 285
             || self.trusted_service(role, started)? != root
         {
@@ -467,7 +467,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != identity.sender)
-            || reply.body().signature().to_string() != "ayu"
+            || !crate::bus::has_output_signature(&reply, "ayu")
             || reply.body().len() > crate::MAX_NATIVE_DISPLAY_COMPLETION_PREPARATION + 32
         {
             return Err(invalid());
@@ -553,7 +553,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != identity.sender)
-            || reply.body().signature().to_string() != "ayu"
+            || !crate::bus::has_output_signature(&reply, "ayu")
             || reply.body().len() > crate::MAX_NATIVE_DISPLAY_ORDINARY_COMPLETION + 32
         {
             return Err(invalid());
@@ -642,7 +642,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != identity.sender)
-            || reply.body().signature().to_string() != "ayayayb"
+            || !crate::bus::has_output_signature(&reply, "ayayayb")
             || reply.body().len()
                 > crate::MAX_NATIVE_DISPLAY_ORDINARY_ROOT
                     + crate::MAX_NATIVE_DISPLAY_ORDINARY_CURRENT
@@ -857,7 +857,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != identity.sender)
-            || reply.body().signature().to_string() != "ayu"
+            || !crate::bus::has_output_signature(&reply, "ayu")
             || reply.body().len() > crate::MAX_NATIVE_DISPLAY_POWER_RETIREMENT + 32
         {
             return Err(invalid());
@@ -945,7 +945,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != identity.sender)
-            || reply.body().signature().to_string() != "ayu"
+            || !crate::bus::has_output_signature(&reply, "ayu")
             || reply.body().len() > crate::MAX_NATIVE_DISPLAY_ORDINARY_POWER + 32
         {
             return Err(invalid());
@@ -1033,7 +1033,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != identity.sender)
-            || reply.body().signature().to_string() != "ayb"
+            || !crate::bus::has_output_signature(&reply, "ayb")
             || reply.body().len() > crate::MAX_NATIVE_DISPLAY_SUCCESSOR_PREPARATION + 64
         {
             return Err(invalid());
@@ -1123,7 +1123,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != identity.sender)
-            || reply.body().signature().to_string() != "ayb"
+            || !crate::bus::has_output_signature(&reply, "ayb")
             || reply.body().len() > crate::MAX_NATIVE_DISPLAY_ORDINARY_SUCCESSOR_PREPARATION + 64
         {
             return Err(invalid());
@@ -1214,7 +1214,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != identity.sender)
-            || reply.body().signature().to_string() != "ayuay"
+            || !crate::bus::has_output_signature(&reply, "ayuay")
             || reply.body().len() > 2 * crate::MAX_NATIVE_DISPLAY_FINAL_RETIREMENT + 1024
         {
             return Err(invalid());
@@ -1320,7 +1320,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != identity.sender)
-            || reply.body().signature().to_string() != "ayuay"
+            || !crate::bus::has_output_signature(&reply, "ayuay")
             || reply.body().len() > 2 * crate::MAX_NATIVE_DISPLAY_ORDINARY_FINAL + 1024
         {
             return Err(invalid());
@@ -1427,7 +1427,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != identity.sender)
-            || reply.body().signature().to_string() != "ayayayb"
+            || !crate::bus::has_output_signature(&reply, "ayayayb")
             || reply.body().len()
                 > crate::MAX_NATIVE_DISPLAY_ROOT_RETIREMENT
                     + crate::MAX_NATIVE_DISPLAY_CURRENT_COMMIT
@@ -1550,7 +1550,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != identity.sender)
-            || reply.body().signature().to_string() != "ayuay"
+            || !crate::bus::has_output_signature(&reply, "ayuay")
         {
             return Err("original finalization observation peer or signature differs".into());
         }
@@ -1918,7 +1918,7 @@ impl NativeSessionChannel {
                 .header()
                 .sender()
                 .is_none_or(|sender| sender.as_str() != root.sender)
-                || reply.body().signature().to_string() != "ayuay"
+                || !crate::bus::has_output_signature(&reply, "ayuay")
             {
                 return Err("Root retirement readback has another peer or format".into());
             }
@@ -2052,7 +2052,7 @@ impl NativeSessionChannel {
                 .header()
                 .sender()
                 .is_none_or(|sender| sender.as_str() != root.sender)
-                || reply.body().signature().to_string() != "ayuay"
+                || !crate::bus::has_output_signature(&reply, "ayuay")
             {
                 return Err("native release Root readback peer or format changed".into());
             }
@@ -2182,7 +2182,7 @@ impl NativeSessionChannel {
                 .header()
                 .sender()
                 .is_none_or(|sender| sender.as_str() != root.sender)
-                || reply.body().signature().to_string() != "ayuay"
+                || !crate::bus::has_output_signature(&reply, "ayuay")
             {
                 return Err("native release spend Root owner/readback substituted".into());
             }

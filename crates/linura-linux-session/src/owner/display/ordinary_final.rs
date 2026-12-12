@@ -65,7 +65,7 @@ impl NativeSessionChannel {
                 .header()
                 .sender()
                 .is_none_or(|sender| sender.as_str() != root.sender)
-                || reply.body().signature().to_string() != "ayayayb"
+                || !crate::bus::has_output_signature(&reply, "ayayayb")
                 || reply.body().len()
                     > crate::MAX_NATIVE_DISPLAY_ORDINARY_ROOT
                         + crate::MAX_NATIVE_DISPLAY_ORDINARY_CURRENT
@@ -192,7 +192,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != root.sender)
-            || reply.body().signature().to_string() != "ayuay"
+            || !crate::bus::has_output_signature(&reply, "ayuay")
             || reply.body().len() > 2 * crate::MAX_NATIVE_DISPLAY_ORDINARY_FINAL + 1024
         {
             return Err(unavailable());
@@ -235,7 +235,7 @@ impl NativeSessionChannel {
                 .header()
                 .sender()
                 .is_none_or(|sender| sender.as_str() != root.sender)
-                || reply.body().signature().to_string() != "ayuay"
+                || !crate::bus::has_output_signature(&reply, "ayuay")
                 || reply.body().len() > 2 * crate::MAX_NATIVE_DISPLAY_ORDINARY_FINAL + 1024
             {
                 return Err(unavailable());

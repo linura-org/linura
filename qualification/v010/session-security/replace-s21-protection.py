@@ -285,10 +285,111 @@ def journal_snapshot(
     return meta, digest.hexdigest(), prefix
 
 
+def checkpoint_request_pages() -> None:
+    # Only the unprivileged child opens SQLite. The parent has already proved
+    # the stopped service, private directory and database descriptor.
+    import sqlite3
+
+    connection = sqlite3.connect(
+        f"file:{REQUEST_JOURNAL}?mode=rw", uri=True, isolation_level=None, timeout=0.25
+    )
+    try:
+        connection.execute("PRAGMA trusted_schema=OFF")
+        if (
+            connection.execute("PRAGMA application_id").fetchone() != (0x4C4E5251,)
+            or connection.execute("PRAGMA journal_mode").fetchone() != ("wal",)
+            or connection.execute("PRAGMA page_size").fetchone() != (4096,)
+            or not 1
+            <= connection.execute("PRAGMA page_count").fetchone()[0]
+            <= MAX_JOURNAL // 4096
+            or connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            != (0, 0, 0)
+        ):
+            raise RuntimeError(
+                "S21 fault requires a complete request journal checkpoint"
+            )
+    finally:
+        connection.close()
+
+
+def require_stopped_control() -> None:
+    state = subprocess.check_output(
+        ["/usr/bin/systemctl", "show", "--property=MainPID,ActiveState", CONTROL[0]],
+        stdin=subprocess.DEVNULL,
+        timeout=3,
+    )
+    if sorted(state.splitlines()) != [b"ActiveState=inactive", b"MainPID=0"]:
+        raise RuntimeError("S21 fault requires inactive Control before injection")
+
+
+def checkpoint_stopped_journal(
+    directory: int, fd: int, account: pwd.struct_passwd
+) -> None:
+    # SIGTERM can leave the authenticated pages in the WAL. Damaging only
+    # the main file then tests successful WAL recovery instead of corruption.
+    # Never unlink WAL files or open service-owned SQLite content as root.
+    owner = account.pw_uid
+    before, _, header = journal_snapshot(fd, owner, 4096)
+    if not owner or not account.pw_gid or header != b"SQLite format 3\0":
+        raise RuntimeError("S21 checkpoint requires the private request database")
+    suffixes = ("-wal", "-shm", "-journal")
+    for suffix in suffixes:
+        try:
+            side = os.stat(
+                REQUEST_JOURNAL + suffix, dir_fd=directory, follow_symlinks=False
+            )
+        except FileNotFoundError:
+            continue
+        if (
+            suffix == "-journal"
+            or not stat.S_ISREG(side.st_mode)
+            or side.st_uid != owner
+            or stat.S_IMODE(side.st_mode) != 0o600
+            or side.st_nlink != 1
+            or side.st_size > MAX_JOURNAL
+        ):
+            raise RuntimeError("S21 unsafe request journal sidecar")
+    require_stopped_control()
+    subprocess.run(
+        [
+            "/usr/bin/python3",
+            "-I",
+            "-S",
+            str(FIXTURE / "replace-s21-protection.py"),
+            "checkpoint",
+        ],
+        user=owner,
+        group=account.pw_gid,
+        extra_groups=(),
+        umask=0o077,
+        env={"PATH": "/usr/bin", "LC_ALL": "C"},
+        stdin=subprocess.DEVNULL,
+        cwd=f"/proc/self/fd/{directory}",
+        check=True,
+        timeout=3,
+    )
+    require_stopped_control()
+    for suffix in suffixes:
+        try:
+            os.stat(REQUEST_JOURNAL + suffix, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        raise RuntimeError("S21 checkpoint retained a request journal sidecar")
+    if not os.path.samestat(
+        REQUEST_DIRECTORY.lstat(), os.fstat(directory)
+    ) or not os.path.samestat(
+        before, os.stat(REQUEST_JOURNAL, dir_fd=directory, follow_symlinks=False)
+    ):
+        raise RuntimeError("S21 checkpoint did not leave one stable request database")
+    os.fsync(fd)
+    os.fsync(directory)
+
+
 def fault_request_journal(torn: bool) -> dict:
     unit, image = CONTROL
     identity = unit_identity(unit, image)
-    owner = pwd.getpwnam("linura-authority").pw_uid
+    account = pwd.getpwnam("linura-authority")
+    owner = account.pw_uid
     subprocess.run(
         ["/usr/bin/systemctl", "stop", unit],
         stdin=subprocess.DEVNULL,
@@ -321,6 +422,7 @@ def fault_request_journal(torn: bool) -> dict:
             dir_fd=directory,
         )
         try:
+            checkpoint_stopped_journal(directory, fd, account)
             initial, before, header = journal_snapshot(fd, owner, 4096)
             sqlite_header = b"SQLite format 3\0"
             if header != sqlite_header:
@@ -420,6 +522,7 @@ def fault_request_journal(torn: bool) -> dict:
             ):
                 raise RuntimeError("S21 Control rewrote the corrupted durable journal")
             return {
+                "checkpoint": "wal-truncated-before-fault",
                 "before": before,
                 "faulted": rejected,
                 "after": after,
@@ -435,6 +538,19 @@ def fault_request_journal(torn: bool) -> dict:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["checkpoint"]:
+        account = pwd.getpwnam("linura-authority")
+        if (
+            not os.geteuid()
+            or os.geteuid() != account.pw_uid
+            or os.getegid() != account.pw_gid
+            or os.getgroups()
+            or Path(__file__) != FIXTURE / "replace-s21-protection.py"
+            or Path.cwd() != REQUEST_DIRECTORY
+        ):
+            raise RuntimeError("S21 refused the request checkpoint identity")
+        checkpoint_request_pages()
+        return
     if (
         sys.argv[1:]
         not in (

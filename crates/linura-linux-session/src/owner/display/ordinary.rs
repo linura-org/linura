@@ -36,7 +36,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|s| s.as_str() != root.sender)
-            || reply.body().signature().to_string() != "ayb"
+            || !crate::bus::has_output_signature(&reply, "ayb")
             || reply.body().len() > crate::MAX_NATIVE_DISPLAY_ORDINARY_RELEASE + 32
         {
             return Err(unavailable());

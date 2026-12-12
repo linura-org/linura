@@ -61,7 +61,7 @@ impl NativeSessionChannel {
                 .header()
                 .sender()
                 .is_none_or(|sender| sender.as_str() != root.sender)
-                || reply.body().signature().to_string() != "ayayayb"
+                || !crate::bus::has_output_signature(&reply, "ayayayb")
                 || reply.body().len()
                     > crate::MAX_NATIVE_DISPLAY_ROOT_RETIREMENT
                         + crate::MAX_NATIVE_DISPLAY_CURRENT_COMMIT

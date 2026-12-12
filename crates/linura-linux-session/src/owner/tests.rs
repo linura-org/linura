@@ -10,6 +10,103 @@ fn discovery_identity(name: &str) -> NativeOwnerIdentity {
 }
 
 #[test]
+fn discovery_schedules_recent_unique_names_first_without_selecting_by_age() {
+    let names = [
+        ":1.9",
+        "org.example.Service",
+        ":1.10",
+        ":1.1",
+        ":1.100",
+        ":1.99",
+        ":1.2",
+        ":1.3",
+        ":1.4",
+        ":1.5",
+        ":1.6",
+        ":1.7",
+        ":1.8",
+    ]
+    .map(String::from);
+    let scheduled = credential_schedule(&names);
+    assert_eq!(&scheduled[..4], &[":1.100", ":1.99", ":1.10", ":1.9"]);
+    assert_eq!(scheduled.len(), names.len() - 1);
+    assert_eq!(scheduled.last(), Some(&":1.1"));
+    assert!(scheduled.len() > DISCOVERY_CREDENTIAL_BATCH);
+    let mut remaining = MAX_DISCOVERY_NAMES;
+    let mut queried = Vec::new();
+    let selected = value(select_owner_connection(
+        &names,
+        (1000, 51),
+        &mut remaining,
+        |name| {
+            queried.push(name.to_owned());
+            Ok((1000, if name == ":1.1" { 51 } else { 77 }))
+        },
+        |_| Ok(true),
+    ));
+    assert_eq!(selected.as_deref(), Some(":1.1"));
+    assert_eq!(remaining, MAX_DISCOVERY_NAMES - names.len());
+    assert_eq!(
+        queried,
+        names
+            .iter()
+            .filter(|n| unique_name(n))
+            .cloned()
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn credential_batch_keeps_reply_identity_and_never_retries_a_mixed_failure()
+-> Result<(), zbus::Error> {
+    let call = zbus::Message::method_call("/org/freedesktop/DBus", "GetConnectionCredentials")?
+        .build(&(":1.2",))?;
+    let reply = |sender: &str, pid: u32| {
+        zbus::Message::method_return(&call.header())?
+            .sender(sender)?
+            .build(&HashMap::from([
+                ("UnixUserID", OwnedValue::from(1000_u32)),
+                ("ProcessID", OwnedValue::from(pid)),
+            ]))
+    };
+    let collect = |results: Vec<Result<zbus::Message, NativeCallError>>| {
+        async_io::block_on(crate::bus::collect_batch(
+            results.into_iter().map(std::future::ready).collect(),
+            crate::bus::CALL_BUDGET,
+            "GetConnectionCredentials",
+            snapshot_credentials,
+        ))
+    };
+    let first = reply("org.freedesktop.DBus", 51)?;
+    let second = reply("org.freedesktop.DBus", 72)?;
+    let batch = value(collect(vec![
+        Ok(first),
+        Err(NativeCallError::CredentialPeerVanished),
+        Ok(second),
+    ]));
+    assert!(matches!(
+        batch.as_slice(),
+        [
+            Ok((1000, 51)),
+            Err(NativeCallError::CredentialPeerVanished),
+            Ok((1000, 72))
+        ]
+    ));
+    let malformed = zbus::Message::method_return(&call.header())?
+        .sender("org.freedesktop.DBus")?
+        .build(&(51_u32,))?;
+    for failure in [
+        Ok(reply(":1.99", 51)?),
+        Ok(malformed),
+        Err(NativeCallError::Failure("credential denial".into())),
+        Err(NativeCallError::EndpointPeerVanished),
+    ] {
+        assert!(collect(vec![Err(NativeCallError::CredentialPeerVanished), failure]).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn endpoint_reply_rejects_wrong_wire_type_and_oversized_replies_before_selection() {
     let call = value(
         value(zbus::Message::method_call(

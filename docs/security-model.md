@@ -474,6 +474,11 @@ turns the missing row into negative evidence. A fresh snapshot must retain the
 original supervised UID, PID and invocation, and final supervision/credentials
 are revalidated before use. Persistent churn, exhaustion, ambiguity, replacement,
 malformed credentials and unknown/denied/timed-out introspection fail closed.
+Credential queries share the authenticated connection and run in groups of at
+most eight under the original probe deadline. Larger numeric connection IDs
+are sampled first to reduce races with recently launched clients. Selection
+still uses the complete listing. A missing peer cannot mask a malformed or
+denied credential in the same snapshot.
 Only typed absence of the private object/interface/method excludes a separate
 GLib connection from endpoint selection. This is native snapshot consistency,
 not a second observation authority, cached fact or control-plane retry policy.
@@ -491,6 +496,9 @@ provider probes to that same live peer. Every probe still makes its own native
 call, timestamps its own result, and checks boot, lock, topology, freshness and
 postconditions. The binding is limited to the authenticated Control connection,
 principal and decision call, and is cleared when that call returns or unwinds.
+The disposable ordinary release and completion calls each start a new binding.
+Completion repeats the independent probes around durable writes against that
+call's live owner. Only the peer identity spans those reads.
 
 Post-dispatch lock and suspend-coverage verification distinguish a known native
 acquisition/release transition from unavailable or inconsistent evidence. The owner first authenticates
