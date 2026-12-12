@@ -559,3 +559,10 @@ the fixed read-only observer and its exact-source guard. Its unqualified
 `linura-s21-kernel-hotplug` artifact binds the guest boot, source SHA, prepared
 image digest and three independent DRM observations. Compositor mutation,
 ownership and lock coverage require the rest of the Level A matrix.
+
+The locked display power-and-focus case keeps its disposable SSH probes out of
+logind's session inventory through a case-specific PAM service. It includes the
+image's SSH PAM stack and requires the ephemeral public key. The graphical
+session still uses its own PAM service. Control must independently find the
+live display inhibitor and return the specific suspend denial. The concurrent
+KMS samples and physical focus input retain their original bounds.

@@ -820,6 +820,14 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
     ):
         for category, marker in (
             (
+                "native-power-other-session",
+                "deterministic planning failed: machine power operation affects another user session",
+            ),
+            (
+                "native-power-unavailable",
+                "deterministic planning failed: native power operation is unavailable",
+            ),
+            (
                 "native-suspend-sample-changed",
                 "native suspend state changed during observation",
             ),

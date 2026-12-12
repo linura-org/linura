@@ -426,6 +426,14 @@ FAILURE_MARKERS = (
         b"deterministic planning failed: native power operation is inhibited",
     ),
     (
+        "native-power-other-session",
+        b"deterministic planning failed: machine power operation affects another user session",
+    ),
+    (
+        "native-power-unavailable",
+        b"deterministic planning failed: native power operation is unavailable",
+    ),
+    (
         "native-suspend-sample-changed",
         b"native suspend state changed during observation",
     ),
