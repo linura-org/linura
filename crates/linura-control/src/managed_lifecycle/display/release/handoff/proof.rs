@@ -228,6 +228,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         {
             return Err(invalid_original());
         }
+        let _ = writeln!(
+            io::stderr(),
+            "linura-s21-display: control-ordinary-first-proof-retained"
+        );
         let mut rest = retained.canonical();
         let first_verified_unix_ms = number(&mut rest)?;
         let first_valid_until_unix_ms = number(&mut rest)?;

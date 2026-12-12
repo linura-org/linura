@@ -76,6 +76,27 @@ DISPLAY_STAGES = (
     "control-ordinary-frame-read",
     "control-ordinary-reconciled",
     "control-ordinary-transferring",
+    "root-ordinary-control-attested",
+    "root-ordinary-checkpoint-retained",
+    "root-ordinary-control-rechecked",
+    "control-ordinary-producer-start",
+    "control-ordinary-producer-root-attested",
+    "control-ordinary-producer-root-rechecked",
+    "control-ordinary-history-open",
+    "control-ordinary-history-read",
+    "control-ordinary-original-read",
+    "control-ordinary-layout-session-coverage-read",
+    "control-ordinary-frame-reread",
+    "control-ordinary-spend-reread",
+    "control-ordinary-first-proof-retained",
+    "control-ordinary-completion-retained",
+    "control-ordinary-transfer-root-attested",
+    "control-ordinary-transfer-owner-attested",
+    "control-ordinary-transfer-frame-read",
+    "control-ordinary-transfer-reserving-grant",
+    "control-ordinary-transfer-grant-returned",
+    "control-ordinary-transfer-owner-call",
+    "control-ordinary-transfer-owner-replied",
     "executor-protection-begun",
     "executor-begin-role",
     "executor-begin-root-peer",
@@ -293,7 +314,7 @@ def operate(action: str, response: bytes | None = None) -> None:
         require_locked_fixture_account()
 
 
-def display_journal(*, follow: bool = False) -> list[str]:
+def display_journal(*, follow: bool = False, timing: bool = False) -> list[str]:
     uid = pwd.getpwnam("linura").pw_uid
     if not 0 < uid < 2**31:
         raise RuntimeError("native display diagnostics owner is unsupported")
@@ -302,7 +323,7 @@ def display_journal(*, follow: bool = False) -> list[str]:
         "--boot=0",
         "--no-pager",
         "--quiet",
-        "--output=cat",
+        *(["--output=json", "--output-fields=MESSAGE"] if timing else ["--output=cat"]),
         "--lines=16",
         *(["--follow"] if follow else []),
         "--grep=^" + DISPLAY_PREFIX + "(" + "|".join(DISPLAY_STAGES) + ")$",
@@ -463,15 +484,44 @@ class PolkitUeventProgress:
             )
 
 
+def timed_display_stage(line: bytes) -> tuple[str, int] | None:
+    # journalctl supplies the timestamp at ingestion, independent of SSH
+    # buffering. Never forward the record or any of its metadata.
+    try:
+        entry = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(entry, dict):
+        return None
+    message = entry.get("MESSAGE")
+    stamp = entry.get("__MONOTONIC_TIMESTAMP")
+    if not isinstance(message, str) or not isinstance(stamp, str):
+        return None
+    label = message.removeprefix(DISPLAY_PREFIX)
+    if (
+        label == message
+        or label not in DISPLAY_STAGES
+        or re.fullmatch(r"[0-9]{1,12}", stamp) is None
+    ):
+        return None
+    return label, int(stamp) // 1000
+
+
 def display_progress(polkit: PolkitUeventProgress | None = None) -> None:
     # One read-only journal subscription for the case. Its own limit also
     # applies if SSH or the host runner disappears during a quiet interval.
+    timed = polkit is not None
     stages = {
         (DISPLAY_PREFIX + label + "\n").encode("ascii"): label
         for label in DISPLAY_STAGES
     }
     with subprocess.Popen(
-        ["/usr/bin/timeout", "--kill-after=1s", "245s", *display_journal(follow=True)],
+        [
+            "/usr/bin/timeout",
+            "--kill-after=1s",
+            "245s",
+            *display_journal(follow=True, timing=timed),
+        ],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -481,11 +531,18 @@ def display_progress(polkit: PolkitUeventProgress | None = None) -> None:
         try:
             continuing = False
             for _ in range(256):
-                line = journal.stdout.readline(128)
+                line = journal.stdout.readline(1024)
                 if not line:
                     break
-                if not continuing and (label := stages.get(line)):
+                if not continuing and line.endswith(b"\n"):
+                    timing = timed_display_stage(line) if timed else None
+                    label = timing[0] if timing is not None else stages.get(line)
+                else:
+                    timing = label = None
+                if label is not None:
                     print("S21 native stage " + label, flush=True)
+                    if timing is not None and "ordinary" in label:
+                        print(f"S21 guest timing {timing[1]} ms {label}", flush=True)
                     if polkit is not None and polkit.completed < 2:
                         try:
                             polkit.step(label)

@@ -66,6 +66,8 @@ POLKIT_UEVENT = re.compile(
     rb"S21 Polkit uevent diagnostic (?:apply|ordinary-release) helpers=([0-9]{1,2}) "
     rb"global=([0-9]{1,4}) visible=([0-9]{1,4}) missing=([0-9]{1,4})"
 )
+GUEST_TIMING = re.compile(rb"S21 guest timing [0-9]{1,9} ms ([a-z0-9-]{1,80})")
+RUNNER_TIMING = re.compile(rb"S21 runner timing [0-9]{1,6} ms ordinary-interstage-kms")
 FAILURE = b"S21 display failure stages "
 REFUSALS = tuple(
     b"S21 layout qualification refused: " + reason + b"categories="
@@ -89,6 +91,10 @@ def visible(line: bytes) -> bool:
         return True
     if page := PAGE.fullmatch(line):
         return int(page[1]) <= int(page[2])
+    if timing := GUEST_TIMING.fullmatch(line):
+        return b"ordinary" in timing[1] and timing[1] in NATIVE
+    if RUNNER_TIMING.fullmatch(line):
+        return True
     if report := POLKIT_UEVENT.fullmatch(line):
         helpers, advance, visible, missing = (int(value) for value in report.groups())
         return helpers < 16 and advance <= 1024 and visible + missing == advance

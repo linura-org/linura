@@ -44,7 +44,15 @@ impl NativeSessionChannel {
         let started = Instant::now();
         let boot = current_boot()?;
         let root = self.trusted_service(NativeSessionRole::DisplayProtection, started)?;
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            b"linura-s21-display: control-ordinary-transfer-root-attested\n",
+        );
         let owner = self.discover(scope.topology().session().uid(), started)?;
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            b"linura-s21-display: control-ordinary-transfer-owner-attested\n",
+        );
         let reply = self.call(
             &root.sender,
             "/org/linura/DisplayProtection1",
@@ -83,6 +91,10 @@ impl NativeSessionChannel {
         let encoded = record.canonical_bytes();
         let fingerprint = record.record_digest();
         let sample = self.observe_ordinary_display_handoff(&scope, 1)?;
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            b"linura-s21-display: control-ordinary-transfer-frame-read\n",
+        );
         let fresh = DisplayOrdinaryHandoffFacts::from_envelope(&sample, &scope, unix_ms()?)
             .map_err(|_| unavailable())?;
         if !fresh.reconciles(frames) {
@@ -93,6 +105,10 @@ impl NativeSessionChannel {
         if self.trusted_service(NativeSessionRole::DisplayProtection, started)? != root {
             return Err(unavailable());
         }
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            b"linura-s21-display: control-ordinary-transfer-reserving-grant\n",
+        );
         // After this reservation, every failure is observation-only. Never
         // repeat it or transfer the endpoint to a newly discovered owner.
         let reply = self.call(
@@ -114,6 +130,10 @@ impl NativeSessionChannel {
         let (descriptor,): (zbus::zvariant::OwnedFd,) =
             reply.body().deserialize().map_err(|_| unavailable())?;
         let descriptor: std::os::fd::OwnedFd = descriptor.into();
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            b"linura-s21-display: control-ordinary-transfer-grant-returned\n",
+        );
         let peer = rustix::net::sockopt::socket_peercred(&descriptor).map_err(|_| unavailable())?;
         if peer.uid.as_raw() != 0
             || peer.gid.as_raw() != 0
@@ -124,6 +144,10 @@ impl NativeSessionChannel {
         }
         self.revalidate_observation(&owner, &boot, started)?;
         current()?;
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            b"linura-s21-display: control-ordinary-transfer-owner-call\n",
+        );
         let descriptor = zbus::zvariant::OwnedFd::from(descriptor);
         let reply = self.call_with_budget(
             &owner.unique_name,
@@ -152,6 +176,10 @@ impl NativeSessionChannel {
             return Err(unavailable());
         }
         let (phase,): (u32,) = reply.body().deserialize().map_err(|_| unavailable())?;
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            b"linura-s21-display: control-ordinary-transfer-owner-replied\n",
+        );
         if phase != 8 {
             return Err(unavailable());
         }
