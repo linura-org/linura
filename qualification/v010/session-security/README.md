@@ -576,6 +576,13 @@ verification around each durable write and live transfer. Each
 or frame failure can then invalidate the owner's protected interaction.
 The subsequent owner denial alone does not identify the first failure.
 
+The focused diagnostic retains the guest journal's monotonic timestamps for
+the fixed ordinary-release stages and measures the host's interstage KMS
+probe separately. Guest timestamps measure time between guest milestones.
+Host durations include the authenticated SSH and observer work. Never
+subtract a host timestamp from a guest timestamp. These measurements do
+not participate in evidence admission.
+
 The locked display power-and-focus case keeps its disposable SSH probes out of
 logind's session inventory through a case-specific PAM service. The disposable
 guest admits only the fixture account over SSH, with its ephemeral public key.

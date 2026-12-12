@@ -267,6 +267,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 return Err(invalid_original());
             }
         }
+        let _ = writeln!(
+            io::stderr(),
+            "linura-s21-display: control-ordinary-completion-retained"
+        );
         // Re-read all independent contributors AFTER durable publication. The
         // immutable proof identity and first deadline cannot be overwritten.
         let fresh = self.inspect_ordinary_display_handoff(

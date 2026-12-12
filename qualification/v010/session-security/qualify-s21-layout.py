@@ -817,6 +817,8 @@ def ordinary_release(
     protected_input,
     response: str,
     restart_at: str | None,
+    *,
+    timing: bool,
 ) -> dict:
     operation = secrets.token_hex(32)
     receipts = []
@@ -861,8 +863,16 @@ def ordinary_release(
             # quarantined. Retirement itself must independently see the
             # fresh physical Escape and drained input.
             protected_input.key("esc")
+        started = time.monotonic_ns()
         after = observe()
         require_same_routed_modes(previous, after)
+        if first and timing:
+            elapsed_ms = (time.monotonic_ns() - started) // 1_000_000
+            print(
+                f"S21 runner timing {elapsed_ms} ms ordinary-interstage-kms",
+                file=sys.stderr,
+                flush=True,
+            )
         receipts.append({"stage": step, "request": request, "after": after})
         previous = after
         if step == restart_at:
@@ -2655,6 +2665,7 @@ def run(args: argparse.Namespace) -> dict:
                     protected_input,
                     response,
                     ORDINARY_RESTART_POINTS.get(args.case),
+                    timing=args.diagnostic_ordinary_release,
                 )
             if args.case in (
                 ROOT_REPLACEMENT_CASE,

@@ -1416,6 +1416,28 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
             ).encode("ascii")
             self.assertEqual(runner.failure_categories(error), "verification" + suffix)
 
+    def test_focused_display_timing_accepts_only_bounded_journal_stages(self):
+        stage = "control-ordinary-transferring"
+        row = {
+            "MESSAGE": "linura-s21-display: " + stage,
+            "__MONOTONIC_TIMESTAMP": "1012500",
+            "_CMDLINE": "private arguments",
+        }
+
+        def parse(value):
+            return fixture.timed_display_stage(json.dumps(value).encode("ascii"))
+
+        self.assertEqual(parse(row), (stage, 1012))
+        for value in (
+            [],
+            dict(row, MESSAGE="linura-s21-display: arbitrary"),
+            dict(row, MESSAGE=[row["MESSAGE"]]),
+            dict(row, __MONOTONIC_TIMESTAMP="1012500\nsecret"),
+            dict(row, __MONOTONIC_TIMESTAMP="9" * 13),
+            dict(row, __MONOTONIC_TIMESTAMP=1012500),
+        ):
+            self.assertIsNone(parse(value))
+
     def test_polkit_uevent_probe_correlates_only_bounded_pid_one_activations(self):
         helper = {
             "UNIT": "polkit-agent-helper@01-test.service",

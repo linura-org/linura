@@ -518,6 +518,38 @@ impl NativeSessionChannel {
         )
     }
 
+    /// Resolve the fixed service and its supervisor on the same authenticated
+    /// bus in one bounded read-only batch. Both unique identities are still
+    /// checked against credentials, supervision and a second complete pair.
+    pub(crate) fn supervised_service_names(
+        &self,
+        role: NativeSessionRole,
+        started: Instant,
+    ) -> Result<[String; 2], String> {
+        let budget = batch_budget(started.elapsed())?;
+        let requests = [role.service(), "org.freedesktop.systemd1"]
+            .into_iter()
+            .map(|name| async move {
+                self.connection
+                    .inner()
+                    .call_method(
+                        Some("org.freedesktop.DBus"),
+                        "/org/freedesktop/DBus",
+                        Some("org.freedesktop.DBus"),
+                        "GetNameOwner",
+                        &(name,),
+                    )
+                    .await
+                    .map_err(|error| NativeCallError::remote(&error, "GetNameOwner"))
+            })
+            .collect();
+        let pair = async_io::block_on(collect_service_names(requests, budget))?;
+        if started.elapsed() >= PROBE_BUDGET {
+            return Err("native service name observation exceeded its original deadline".into());
+        }
+        Ok(pair)
+    }
+
     /// Fixed read-only fields from one already-attested peer/interface. This
     /// neither caches metadata nor replaces the caller's fresh revalidation.
     pub(crate) fn fixed_properties(
@@ -624,6 +656,42 @@ where
         .map(|name| (*name).to_owned())
         .zip(values)
         .collect())
+}
+
+async fn collect_service_names<F>(requests: Vec<F>, budget: Duration) -> Result<[String; 2], String>
+where
+    F: Future<Output = Result<zbus::Message, NativeCallError>>,
+{
+    if requests.len() != 2 {
+        return Err("native service name pair is incomplete".into());
+    }
+    let values = collect_batch(requests, budget, "GetNameOwner", |reply| {
+        let reply = reply.map_err(NativeCallError::label)?;
+        if reply
+            .header()
+            .sender()
+            .is_none_or(|sender| sender.as_str() != "org.freedesktop.DBus")
+            || !has_output_signature(&reply, "s")
+        {
+            return Err("native service name reply is malformed".into());
+        }
+        let name = reply
+            .body()
+            .deserialize::<String>()
+            .map_err(|_| "native service name reply is malformed".to_owned())?;
+        if !crate::owner::unique_name(&name) {
+            return Err("native service name reply is not a bounded unique name".into());
+        }
+        Ok(name)
+    })
+    .await?;
+    let pair: [String; 2] = values
+        .try_into()
+        .map_err(|_| "native service name pair is incomplete".to_owned())?;
+    if pair[0] == pair[1] {
+        return Err("native service and supervisor must be distinct peers".into());
+    }
+    Ok(pair)
 }
 
 // Poll all calls on the existing authenticated connection. No per-peer
@@ -917,6 +985,61 @@ mod diagnostic_tests {
         assert_eq!(values.len(), 2);
         assert_eq!(u32::try_from(&values["First"])?, 1);
         assert_eq!(u32::try_from(&values["Second"])?, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn service_name_pair_preserves_order_and_rejects_incomplete_or_conflicting_replies()
+    -> Result<(), zbus::Error> {
+        let call = zbus::Message::method_call("/org/freedesktop/DBus", "GetNameOwner")?
+            .build(&("org.linura.DisplayProtection1",))?;
+        let reply = |name: &str| {
+            zbus::Message::method_return(&call.header())?
+                .sender("org.freedesktop.DBus")?
+                .build(&name)
+        };
+        let pair = |first, second| {
+            async_io::block_on(collect_service_names(
+                vec![std::future::ready(first), std::future::ready(second)],
+                CALL_BUDGET,
+            ))
+        };
+        assert_eq!(
+            pair(Ok(reply(":1.42")?), Ok(reply(":1.7")?)),
+            Ok([":1.42".into(), ":1.7".into()])
+        );
+        for invalid in ["org.freedesktop.systemd1", "", ":1.42", ":spoof", ":1."] {
+            assert!(pair(Ok(reply(":1.42")?), Ok(reply(invalid)?)).is_err());
+        }
+        let malformed = zbus::Message::method_return(&call.header())?
+            .sender("org.freedesktop.DBus")?
+            .build(&42_u32)?;
+        assert!(pair(Ok(reply(":1.42")?), Ok(malformed)).is_err());
+        let substituted = zbus::Message::method_return(&call.header())?
+            .sender(":1.7")?
+            .build(&":1.7")?;
+        assert!(pair(Ok(reply(":1.42")?), Ok(substituted)).is_err());
+        assert!(
+            pair(
+                Ok(reply(":1.42")?),
+                Err(NativeCallError::Failure("native peer unavailable".into())),
+            )
+            .is_err()
+        );
+        assert!(
+            async_io::block_on(collect_service_names(
+                vec![std::future::ready(Ok(reply(":1.42")?))],
+                CALL_BUDGET,
+            ))
+            .is_err()
+        );
+        assert!(
+            async_io::block_on(collect_service_names(
+                vec![std::future::pending(), std::future::pending()],
+                Duration::from_millis(2),
+            ))
+            .is_err()
+        );
         Ok(())
     }
 

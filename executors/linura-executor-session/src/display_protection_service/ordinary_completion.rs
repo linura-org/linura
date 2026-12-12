@@ -58,6 +58,10 @@ impl NativeProtection {
         let slot = StartupSlot::enter(&self.transfer_pending)?;
         let grant_slot = GrantSlot::enter(&self.live_grants)?;
         self.admit_control(sender)?;
+        let _ = writeln!(
+            std::io::stderr(),
+            "linura-s21-display: root-ordinary-control-attested"
+        );
         current(&record)?;
         let scope = record
             .parent()
@@ -105,9 +109,17 @@ impl NativeProtection {
         if spent || before.canonical_bytes() != encoded {
             return Err(unavailable());
         }
+        let _ = writeln!(
+            std::io::stderr(),
+            "linura-s21-display: root-ordinary-checkpoint-retained"
+        );
         self.ordinary_completion_scope(&admission, &record, false)?;
         current(&record)?;
         self.admit_control(sender)?;
+        let _ = writeln!(
+            std::io::stderr(),
+            "linura-s21-display: root-ordinary-control-rechecked"
+        );
         let (mut writer, native) = UnixStream::pair().map_err(|_| unavailable())?;
         rustix::net::sockopt::set_socket_passcred(&writer, true).map_err(|_| unavailable())?;
         writer.set_nonblocking(true).map_err(|_| unavailable())?;

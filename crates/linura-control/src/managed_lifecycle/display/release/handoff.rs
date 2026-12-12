@@ -61,6 +61,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         verifier: &mut V,
     ) -> Result<OrdinaryDisplayHandoffInspection, ManagedLifecycleError> {
         let principal_id = PrincipalId::new(principal.as_str()).map_err(|_| invalid_original())?;
+        let _ = writeln!(
+            io::stderr(),
+            "linura-s21-display: control-ordinary-history-open"
+        );
         let checked = self.checked_display_history()?;
         let retained = self
             .display_journal()?
@@ -96,6 +100,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             &material.lineage().original_request,
         )?;
         drop(checked);
+        let _ = writeln!(
+            io::stderr(),
+            "linura-s21-display: control-ordinary-history-read"
+        );
         let original =
             self.compare_ordinary_display_original(principal.clone(), history, attempt, verifier)?;
         let eligibility = original.eligibility();
@@ -137,6 +145,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             DISPLAY_ORDINARY_HANDOFF_CAPABILITY,
             resource,
         )?;
+        let _ = writeln!(
+            io::stderr(),
+            "linura-s21-display: control-ordinary-original-read"
+        );
         let mut root = observe(self, &root_query)?;
         let _ = writeln!(
             io::stderr(),
@@ -176,6 +188,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                     .map_err(|_| invalid_original())?,
             )?,
         )?;
+        let _ = writeln!(
+            io::stderr(),
+            "linura-s21-display: control-ordinary-layout-session-coverage-read"
+        );
         let frames = observe(self, &frame_query)?;
         let _ = writeln!(
             io::stderr(),
@@ -218,7 +234,15 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         )
         .map_err(|_| unavailable_at("independent session and lock review"))?;
         let after_frames = observe(self, &frame_query)?;
+        let _ = writeln!(
+            io::stderr(),
+            "linura-s21-display: control-ordinary-frame-reread"
+        );
         let after_root = observe(self, &root_query)?;
+        let _ = writeln!(
+            io::stderr(),
+            "linura-s21-display: control-ordinary-spend-reread"
+        );
         let checked_frames =
             DisplayOrdinaryHandoffFacts::from_envelope(&after_frames, &scope, now_ms()?)
                 .map_err(|_| invalid_original())?;
