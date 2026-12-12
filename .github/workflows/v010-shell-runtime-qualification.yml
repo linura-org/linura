@@ -34,7 +34,7 @@ on:
         default: false
         type: boolean
       s21_diagnostic_ordinary_release:
-        description: Diagnose ordinary release after unlocked Apply and Keep in one fresh KVM guest without Level A admission
+        description: Diagnose ordinary release after unlocked Apply and Keep in three fresh KVM guests without Level A admission
         required: false
         default: false
         type: boolean
@@ -1797,7 +1797,9 @@ jobs:
             evidence="$LINURA_WORK_DIR/s21-ordinary-release-diagnostic"
             install -d -m 0700 "$evidence"
             case_id=unlocked-two-output-apply-keep
-            run_layout_case "$case_id" "$case_id" --diagnostic-ordinary-release
+            for attempt in 1 2 3; do
+              run_layout_case "$case_id-$attempt" "$case_id" --diagnostic-ordinary-release
+            done
             exit 0
           fi
           evidence="$LINURA_WORK_DIR/s21-layout-observations"

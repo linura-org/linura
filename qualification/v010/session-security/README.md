@@ -560,6 +560,22 @@ the fixed read-only observer and its exact-source guard. Its unqualified
 image digest and three independent DRM observations. Compositor mutation,
 ownership and lock coverage require the rest of the Level A matrix.
 
+For focused recovery debugging, supply an exact `source_sha` and only
+`s21_diagnostic_ordinary_release=true`. Each of three fresh boots must complete
+unlocked Apply, Keep, ordinary release, power retirement, current-state
+commit and final retirement. The first failing execution stops the series.
+The independent verifier requires the three separate records, distinct guest
+boots, matching source and binary identities, and fresh DRM observations
+after every step. The diagnostic claim cannot satisfy Level A. A new run
+starts with an empty evidence directory.
+
+The original two-second producer window starts before Root reserves the
+ordinary release. It includes grant spend, the post-spend scanout, completion
+verification around each durable write and live transfer. Each
+`control-ordinary-reconciled` marks a full comparison. A compositor grant
+or frame failure can then invalidate the owner's protected interaction.
+The subsequent owner denial alone does not identify the first failure.
+
 The locked display power-and-focus case keeps its disposable SSH probes out of
 logind's session inventory through a case-specific PAM service. The disposable
 guest admits only the fixture account over SSH, with its ephemeral public key.

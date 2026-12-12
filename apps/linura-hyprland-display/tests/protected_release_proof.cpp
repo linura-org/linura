@@ -408,6 +408,23 @@ int main()
     assert(reconciled->completed[0].spendHighWater == receipt->completed[0].spendHighWater);
     assert(!proof->spend(held, reread, before, scanout));
 
+    // The Root clock starts before the compositor arms. Even a verified
+    // frame, two reconciliations and a live watchdog cannot renew either
+    // producer deadline while Control is publishing its completion record.
+    for (const auto expired : {ClockSample{11'600, 6'599}, ClockSample{11'599, 6'600}}) {
+        auto ordinary = NativeFirstFrameGate::arm({held, 13, start, before, scanout});
+        assert(ordinary && ordinary->narrowProducerWindow({9'600, 4'600}, {11'600, 6'600}));
+        assert(ordinary->spend(held, later, before, scanout));
+        assert(ordinary->observe({held, later, frames, scanout, completedOutputCommits}));
+        assert(ordinary->reconcile({held, reread, frames, scanout, completedOutputCommits}));
+        const ClockSample last{11'599, 6'599};
+        assert(ordinary->reconcile({held, last, frames, scanout, completedOutputCommits}));
+        assert(ordinary->retain(held, last));
+        assert(!ordinary->retain(held, expired));
+        assert(ordinary->phase() == Phase::Faulted);
+        assert(!ordinary->reconcile({held, last, frames, scanout, completedOutputCommits}));
+    }
+
     // Transferring the retained gate cannot leave a second usable copy of
     // either a spent or verified attempt in the moved-from object.
     for (const bool verified : {false, true}) {

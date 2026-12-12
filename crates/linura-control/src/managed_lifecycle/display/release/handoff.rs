@@ -88,13 +88,16 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         let material = DisplayOrdinaryReleaseMaterial::decode(intent.material())
             .map_err(|_| invalid_original())?;
         let scope = material.release_scope().map_err(|_| invalid_original())?;
-        drop(checked);
-        let original = self.inspect_ordinary_display_original(
-            principal.clone(),
+        // Authenticate the original and the release in the same journal
+        // snapshot. Close it before either independent mechanism is sampled.
+        let history = self.ordinary_release_history_checked(
+            &checked,
+            &principal,
             &material.lineage().original_request,
-            attempt,
-            verifier,
         )?;
+        drop(checked);
+        let original =
+            self.compare_ordinary_display_original(principal.clone(), history, attempt, verifier)?;
         let eligibility = original.eligibility();
         if material.original_text() != original.request().desired_state["layout"]
             || material.lineage().original_dispatch != eligibility.dispatch_digest()
@@ -135,6 +138,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             resource,
         )?;
         let mut root = observe(self, &root_query)?;
+        let _ = writeln!(
+            io::stderr(),
+            "linura-s21-display: control-ordinary-spend-read"
+        );
         let display = observe(
             self,
             &query(
@@ -170,6 +177,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             )?,
         )?;
         let frames = observe(self, &frame_query)?;
+        let _ = writeln!(
+            io::stderr(),
+            "linura-s21-display: control-ordinary-frame-read"
+        );
         let now = now_ms()?;
         let root_facts = DisplayOrdinaryReleaseFacts::from_envelope(&root, &scope, now)
             .map_err(|_| unavailable_at("Root spend comparison"))?;
@@ -224,8 +235,15 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         {
             return Err(unavailable_at("post-read frame and Root reconciliation"));
         }
-        self.require_ordinary_release_history(&principal, &original)?;
+        // Both histories must still match in a single fresh post-probe read.
         let checked = self.checked_display_history()?;
+        self.require_ordinary_terminal_history_checked(
+            &checked,
+            &principal,
+            original.request(),
+            original.original_snapshot(),
+            original.eligibility(),
+        )?;
         if self
             .authority
             .matching_request_snapshot(&principal, &request)?
@@ -266,6 +284,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         }
         root.require_current(now_ms()?)
             .map_err(|_| invalid_original())?;
+        let _ = writeln!(
+            io::stderr(),
+            "linura-s21-display: control-ordinary-reconciled"
+        );
         Ok(OrdinaryDisplayHandoffInspection {
             observation: root,
             frames: checked_frames,

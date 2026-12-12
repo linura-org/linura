@@ -3702,6 +3702,24 @@ def check(root: Path = ROOT) -> list[str]:
         "name",
         "Independently bind the retained S21 layout cases to their exact source and KMS observations",
     )
+    diagnostics = tuple(
+        line
+        for mode, purpose in (
+            ("UNLOCKED", "unlocked"),
+            ("ORDINARY_RELEASE", "ordinary-release"),
+        )
+        for line in (
+            f'if [[ "$S21_DIAGNOSTIC_{mode}" == true ]]; then',
+            f'  evidence="$LINURA_WORK_DIR/s21-{purpose}-diagnostic"',
+            '  install -d -m 0700 "$evidence"',
+            "  case_id=unlocked-two-output-apply-keep",
+            "  for attempt in 1 2 3; do",
+            f'    run_layout_case "$case_id-$attempt" "$case_id" --diagnostic-{purpose}',
+            "  done",
+            "  exit 0",
+            "fi",
+        )
+    )
     require(
         re.findall(r"(?m)^    if: (.+)$", layout_cases)
         == [
@@ -3729,8 +3747,12 @@ def check(root: Path = ROOT) -> list[str]:
         and "S21_OBSERVER_SHA256=%s" in (layout_bundle or "")
         and step_is_unconditional(layout_run, 4)
         and executable_run_block(layout_run, 4)[:1] == ("set -euo pipefail",)
-        and executable_run_block(layout_run, 4)[-7:]
+        and executable_run_block(layout_run, 4)[-len(diagnostics) - 10 :]
         == (
+            *diagnostics,
+            'evidence="$LINURA_WORK_DIR/s21-layout-observations"',
+            'install -d -m 0700 "$evidence"',
+            "result=0",
             'case_inventory="$(python3 -I -S '
             'qualification/v010/session-security/qualify-s21-layout.py --list-cases)"',
             '[[ -n "$case_inventory" ]]',
@@ -3754,12 +3776,6 @@ def check(root: Path = ROOT) -> list[str]:
             for flag in (
                 "S21_DIAGNOSTIC_UNLOCKED: ${{ inputs.s21_diagnostic_unlocked }}",
                 "S21_DIAGNOSTIC_ORDINARY_RELEASE: ${{ inputs.s21_diagnostic_ordinary_release }}",
-                'evidence="$LINURA_WORK_DIR/s21-unlocked-diagnostic"',
-                'evidence="$LINURA_WORK_DIR/s21-ordinary-release-diagnostic"',
-                "case_id=unlocked-two-output-apply-keep",
-                "for attempt in 1 2 3; do",
-                'run_layout_case "$case_id-$attempt" "$case_id" --diagnostic-unlocked',
-                'run_layout_case "$case_id" "$case_id" --diagnostic-ordinary-release',
                 'qualify-s21-drm.sh "$@"',
                 '2>&1 > "$evidence/$name.json" | tee -- "$evidence/$name.stderr"',
                 "python3 -I -S qualification/v010/session-security/filter-s21-progress.py",

@@ -821,10 +821,9 @@ def main() -> None:
         evidence = {}
         boots = set()
         diagnostic_case = "unlocked-two-output-apply-keep"
-        if args.diagnostic_unlocked:
+        diagnostic = args.diagnostic_unlocked or args.diagnostic_ordinary_release
+        if diagnostic:
             entries = tuple(f"{diagnostic_case}-{attempt}" for attempt in range(1, 4))
-        elif args.diagnostic_ordinary_release:
-            entries = (diagnostic_case,)
         else:
             entries = layout.CASES
         directory_fd = os.open(
@@ -835,7 +834,7 @@ def main() -> None:
             directory_identity = file_identity(os.fstat(directory_fd))
             inventory = case_inventory(directory_fd, entries)
             for entry in entries:
-                case = diagnostic_case if args.diagnostic_unlocked else entry
+                case = diagnostic_case if diagnostic else entry
                 observation, digest = read_observation(
                     Path(entry + ".json"),
                     native.unique_object,
@@ -861,7 +860,7 @@ def main() -> None:
                 )
         finally:
             os.close(directory_fd)
-        if args.diagnostic_unlocked or args.diagnostic_ordinary_release:
+        if diagnostic:
             print(
                 json.dumps(
                     {

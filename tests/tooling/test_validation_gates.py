@@ -5725,6 +5725,24 @@ class ValidationGateTests(unittest.TestCase):
                 )
         path.write_text(content)
 
+    def test_ordinary_release_diagnostic_must_use_three_isolated_boot_records(self):
+        path = self.root / ".github/workflows/v010-shell-runtime-qualification.yml"
+        original = path.read_text()
+        command = 'run_layout_case "$case_id-$attempt" "$case_id" --diagnostic-ordinary-release'
+        block = "for attempt in 1 2 3; do\n              " + command
+        self.assertIn(block, original)
+        for substitute in (
+            block.replace("1 2 3", "1"),
+            block.replace("-$attempt", ""),
+            block.replace("--diagnostic-ordinary-release", "--diagnostic-unlocked"),
+            block + " || true",
+        ):
+            with self.subTest(substitute=substitute):
+                path.write_text(original.replace(block, substitute, 1))
+                errors = gates.check(self.root)
+                self.assertTrue(any("layout-cases:" in e for e in errors), errors)
+        path.write_text(original)
+
     def test_display_build_cannot_be_substituted_or_skipped(self):
         path = self.root / ".github/workflows/v010-shell-runtime-qualification.yml"
         original = path.read_text()
