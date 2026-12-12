@@ -187,6 +187,21 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         verifier: &mut V,
     ) -> Result<OrdinaryDisplayOriginalInspection, ManagedLifecycleError> {
         let history = self.ordinary_release_history(&principal, request_id)?;
+        self.compare_ordinary_display_original(principal, history, port, verifier)
+    }
+
+    // Only the authenticated historical comparison crosses into this phase.
+    // The journal scope must already be closed before any live probe.
+    pub(super) fn compare_ordinary_display_original<
+        P: DisplayTransactionPort,
+        V: IndependentDisplayVerifier,
+    >(
+        &mut self,
+        principal: AuthenticatedPrincipal,
+        history: OrdinaryReleaseHistory,
+        port: &mut P,
+        verifier: &mut V,
+    ) -> Result<OrdinaryDisplayOriginalInspection, ManagedLifecycleError> {
         let scope = DisplayOrdinaryReleaseScope::new(
             &history.dispatch_digest,
             material(&history.request)?.topology().clone(),

@@ -418,6 +418,12 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
             }
             if (ordinaryRelease && nativeReleaseSpent &&
                 (!ordinaryGrant || !ordinaryGrant->live())) {
+                const bool expired =
+                    ordinaryGrant && clock &&
+                    (clock->unixMs >= ordinaryGrant->window().deadline.unixMs ||
+                     clock->bootMs >= ordinaryGrant->window().deadline.bootMs);
+                reportFailure(expired ? "compositor-ordinary-window-expired"
+                                      : "compositor-ordinary-grant-lost");
                 mutationFault = true;
                 interaction.cancel();
                 return false;
@@ -462,6 +468,8 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
             // retaining every Root/S17/input/power/startup fence on failure.
             if (nativeReleaseSpent &&
                 (!nativeReleaseGate || !nativeReleaseGate->retain(*facts, *clock))) {
+                if (ordinaryRelease)
+                    reportFailure("compositor-ordinary-frame-retention");
                 mutationFault = true;
                 interaction.cancel();
                 return false;

@@ -185,6 +185,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .display_reviews
             .remove(&transaction)
             .ok_or_else(invalid_original)?;
+        let _ = writeln!(
+            io::stderr(),
+            "linura-s21-display: control-ordinary-completing"
+        );
         let proof = self.verify_ordinary_display_handoff(
             principal.clone(),
             release_request,
@@ -301,6 +305,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         };
         self.check_display_review_capacity(review.retained_bytes)?;
         self.display_reviews.insert(transaction.clone(), review);
+        let _ = writeln!(
+            io::stderr(),
+            "linura-s21-display: control-ordinary-transferring"
+        );
         port.dispatch_ordinary_completion(AuthorizedOrdinaryDisplayCompletion {
             material: root.material.clone(),
             release: release.clone(),

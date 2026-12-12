@@ -2358,22 +2358,40 @@ impl NativeSessionChannel {
         {
             return Err("native service unit handle is unsupported".into());
         }
-        let get = |interface| -> Result<HashMap<String, OwnedValue>, String> {
-            self.call(
-                &supervisor,
-                path.as_str(),
-                "org.freedesktop.DBus.Properties",
-                "GetAll",
-                &(interface,),
-                started,
-            )?
-            .body()
-            .deserialize()
-            .map_err(|_| "native named service properties are malformed".into())
-        };
-        let facts = get("org.freedesktop.systemd1.Unit")?;
-        let service = get("org.freedesktop.systemd1.Service")?;
+        // A live grant and the independent reader repeatedly attest these
+        // peers within one producer window. Bound both reads to the actual
+        // supervision fields and reject a unit restart across the batches.
+        let facts = self.fixed_properties(
+            &supervisor,
+            path.as_str(),
+            "org.freedesktop.systemd1.Unit",
+            &[
+                "InvocationID",
+                "DropInPaths",
+                "FragmentPath",
+                "ActiveState",
+                "SubState",
+            ],
+            started,
+        )?;
+        let service = self.fixed_properties(
+            &supervisor,
+            path.as_str(),
+            "org.freedesktop.systemd1.Service",
+            &["MainPID", "User", "ExecStart"],
+            started,
+        )?;
+        let after = self.fixed_properties(
+            &supervisor,
+            path.as_str(),
+            "org.freedesktop.systemd1.Unit",
+            &["InvocationID"],
+            started,
+        )?;
         let invocation: Vec<u8> = array(&facts, "InvocationID")?;
+        if array::<u8>(&after, "InvocationID")? != invocation {
+            return Err("native service invocation changed during attestation".into());
+        }
         let drop_ins: Vec<String> = array(&facts, "DropInPaths")?;
         let launches: Vec<ExecStart> = array(&service, "ExecStart")?;
         if field::<u32>(&service, "MainPID")? != pid

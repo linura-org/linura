@@ -192,6 +192,14 @@ class LayoutCaseTests(unittest.TestCase):
             b"S21 native stage compositor-review-ready",
             b"S21 native stage compositor-restore-draining",
             b"S21 native stage compositor-restore-unavailable",
+            b"S21 native stage compositor-ordinary-window-expired",
+            b"S21 native stage compositor-ordinary-grant-lost",
+            b"S21 native stage compositor-ordinary-frame-retention",
+            b"S21 native stage control-ordinary-completing",
+            b"S21 native stage control-ordinary-spend-read",
+            b"S21 native stage control-ordinary-frame-read",
+            b"S21 native stage control-ordinary-reconciled",
+            b"S21 native stage control-ordinary-transferring",
             b"S21 concurrent power and focus checks passed",
             b"S21 layout qualification refused: S21 concurrent unlock failed: native action did not return the required authoritative denial: categories=owner-discovery-churn,authority,observation,planning,provider,native",
             b"S21 layout qualification refused: native action result differs from its required acceptance outcome: exit=1; categories=verification,ordinary-handoff-frame-read",
@@ -1096,7 +1104,7 @@ os._exit(0)
             ):
                 verifier.main()
 
-    def test_ordinary_release_diagnostic_requires_one_case_and_cannot_satisfy_level_a(
+    def test_ordinary_release_diagnostic_requires_three_boots_and_cannot_satisfy_level_a(
         self,
     ):
         script = importlib.util.spec_from_file_location(
@@ -1121,32 +1129,46 @@ os._exit(0)
         with tempfile.TemporaryDirectory() as work:
             args.extend(("--observations", work))
             case = "unlocked-two-output-apply-keep"
-            path = Path(work) / f"{case}.json"
-            path.write_text("{}", encoding="ascii")
-            path.chmod(0o600)
-            output = io.StringIO()
             diagnostic = args + ["--diagnostic-ordinary-release"]
+            entries = [f"{case}-{n}" for n in (1, 2, 3)]
+            paths = [Path(work) / f"{entry}.json" for entry in entries]
+            for n, path in enumerate(paths):
+                path.write_text(json.dumps({"attempt": n + 1}), encoding="ascii")
+                path.chmod(0o600)
+                if n < 2:
+                    with (
+                        patch.object(sys, "argv", diagnostic),
+                        self.assertRaisesRegex(SystemExit, "exact case inventory"),
+                    ):
+                        verifier.main()
+            output = io.StringIO()
             with (
                 patch.object(sys, "argv", diagnostic),
                 patch.object(sys, "stdout", output),
                 patch.object(
-                    verifier, "validate_case", return_value="boot"
+                    verifier, "validate_case", side_effect=["boot1", "boot2", "boot3"]
                 ) as validate,
                 patch.object(verifier, "level_a_coverage") as acceptance,
             ):
                 verifier.main()
                 acceptance.assert_not_called()
-                validate.assert_called_once()
-                scope = validate.call_args.args[3]
-                self.assertTrue(scope.diagnostic_ordinary_release)
-                self.assertFalse(scope.diagnostic_unlocked)
-                self.assertEqual(validate.call_args.args[4], case)
+                self.assertEqual(validate.call_count, 3)
+                for call in validate.call_args_list:
+                    self.assertTrue(call.args[3].diagnostic_ordinary_release)
+                    self.assertFalse(call.args[3].diagnostic_unlocked)
+                    self.assertEqual(call.args[4], case)
             report = json.loads(output.getvalue())
             self.assertEqual(report["claim"], "s21-ordinary-release-diagnostic-only")
-            self.assertEqual(set(report["diagnostic_repetitions"]), {case})
+            self.assertEqual(set(report["diagnostic_repetitions"]), set(entries))
+            with (
+                patch.object(sys, "argv", diagnostic),
+                patch.object(verifier, "validate_case", side_effect=["a", "b", "a"]),
+                self.assertRaisesRegex(SystemExit, "independent guest boots"),
+            ):
+                verifier.main()
             with (
                 patch.object(sys, "argv", args + ["--require-level-a"]),
-                self.assertRaisesRegex(SystemExit, "exact case inventory"),
+                self.assertRaisesRegex(SystemExit, "unknown entry"),
             ):
                 verifier.main()
             with (
@@ -1155,7 +1177,7 @@ os._exit(0)
                 self.assertRaises(SystemExit),
             ):
                 verifier.main()
-            path.rename(Path(work) / "locked-two-output-apply-keep.json")
+            paths[-1].rename(Path(work) / "locked-two-output-apply-keep.json")
             with (
                 patch.object(sys, "argv", diagnostic),
                 self.assertRaisesRegex(SystemExit, "unknown entry"),
