@@ -362,6 +362,34 @@ FAILURE_MARKERS = (
     ("executor", b"privileged executor failed"),
     ("execution-rejected", b"effect was rejected before dispatch"),
     ("verification", b"independent verification failed"),
+    (
+        "ordinary-original-comparison",
+        b"ordinary original-witness/history comparison unavailable; no release authority",
+    ),
+    *(
+        (
+            "ordinary-handoff-" + code,
+            f"ordinary handoff unavailable at {stage}; no completion authority".encode(
+                "ascii"
+            ),
+        )
+        for code, stage in (
+            ("request", "retained request identity"),
+            ("dispatch", "signed release dispatch"),
+            ("ancestry", "original signed terminal ancestry"),
+            ("root-read", "display.ordinary-release.observe"),
+            ("layout-read", "display.outputs.observe"),
+            ("session-read", "session.epoch.observe"),
+            ("coverage-read", "session.display-coverage.observe"),
+            ("frame-read", "display.ordinary-handoff.observe"),
+            ("root-spend", "Root spend comparison"),
+            ("first-frame", "native first-frame comparison"),
+            ("lineage", "Root, native, layout and original lineage join"),
+            ("session-lock", "independent session and lock review"),
+            ("reconciliation", "post-read frame and Root reconciliation"),
+            ("history", "post-read durable history"),
+        )
+    ),
     *(
         (
             "ordinary-release-" + check,

@@ -1402,6 +1402,20 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
                 "verification",
             )
 
+    def test_ordinary_handoff_diagnostics_use_only_exact_source_stages(self):
+        for stage, suffix in (
+            ("display.ordinary-release.observe", ",ordinary-handoff-root-read"),
+            ("display.ordinary-handoff.observe", ",ordinary-handoff-frame-read"),
+            ("post-read durable history", ",ordinary-handoff-history"),
+            ("display.ordinary-release.observe-private", ""),
+            ("private-wire-marker", ""),
+        ):
+            error = (
+                "independent verification failed: "
+                f"ordinary handoff unavailable at {stage}; no completion authority"
+            ).encode("ascii")
+            self.assertEqual(runner.failure_categories(error), "verification" + suffix)
+
     def test_polkit_uevent_probe_correlates_only_bounded_pid_one_activations(self):
         helper = {
             "UNIT": "polkit-agent-helper@01-test.service",

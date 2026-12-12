@@ -67,6 +67,21 @@ POLKIT_UEVENT = re.compile(
     rb"global=([0-9]{1,4}) visible=([0-9]{1,4}) missing=([0-9]{1,4})"
 )
 FAILURE = b"S21 display failure stages "
+REFUSALS = tuple(
+    b"S21 layout qualification refused: " + reason + b"categories="
+    for reason in (
+        b"native action result differs from its required acceptance outcome: exit=1; ",
+        b"native action ended before the required real interaction: exit=1; ",
+        b"S21 concurrent unlock failed: native action did not return the required authoritative denial: ",
+        b"S21 concurrent suspend failed: native action did not return the required authoritative denial: ",
+    )
+)
+CATEGORIES = tuple(
+    code.encode("ascii")
+    for code, _ in runpy.run_path(str(HERE / "qualify-native-auth.py"))[
+        "FAILURE_MARKERS"
+    ]
+)
 
 
 def visible(line: bytes) -> bool:
@@ -80,6 +95,14 @@ def visible(line: bytes) -> bool:
     if line.startswith(FAILURE):
         stages = line.removeprefix(FAILURE).split(b",")
         return len(stages) <= 16 and all(stage in NATIVE for stage in stages)
+    for prefix in REFUSALS:
+        if line.startswith(prefix):
+            # Only the runner's exact vocabulary and order can cross the
+            # boundary. Reject duplicate, reordered and unrecognized fields.
+            codes = line.removeprefix(prefix).split(b",")
+            return len(codes) <= 16 and codes == [
+                code for code in CATEGORIES if code in codes
+            ]
     return False
 
 

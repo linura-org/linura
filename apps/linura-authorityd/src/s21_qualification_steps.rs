@@ -378,16 +378,22 @@ impl ManagedRuntime {
                 result_id = receipt.request_id.as_str().into();
             }
             S21QualificationStep::CompleteOrdinary => {
-                control
-                    .dispatch_ordinary_display_completion(
-                        principal,
-                        actor,
-                        &request,
-                        &mut self.session_executor,
-                        &mut self.session_verifier,
-                        &mut native,
-                    )
-                    .map_err(|e| e.to_string())?;
+                // Discover afresh for completion. The comparisons before and
+                // after each durable write must all revalidate the same live
+                // peer, even if unrelated bus clients leave during the call.
+                self.session_channel
+                    .with_display_decision_peer(&approval.principal, || {
+                        control
+                            .dispatch_ordinary_display_completion(
+                                principal,
+                                actor,
+                                &request,
+                                &mut self.session_executor,
+                                &mut self.session_verifier,
+                                &mut native,
+                            )
+                            .map_err(|e| e.to_string())
+                    })?;
             }
             S21QualificationStep::RetireNativePower => {
                 control

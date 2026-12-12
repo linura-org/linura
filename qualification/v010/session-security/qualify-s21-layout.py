@@ -1418,6 +1418,7 @@ def verify_journal_fault(evidence: dict, source: str, boot: str, case: str) -> N
             "faulted",
             "after",
             "initial_bytes",
+            "checkpoint",
             "faulted_bytes",
             "fault_class",
             "cold_start_exit",
@@ -1427,6 +1428,7 @@ def verify_journal_fault(evidence: dict, source: str, boot: str, case: str) -> N
         or evidence["boot_id"] != boot
         or evidence["authority_owned"] is not False
         or evidence["fault_class"] != "sqlite-cold-refusal"
+        or evidence["checkpoint"] != "wal-truncated-before-fault"
         or type(evidence["cold_start_exit"]) is not int
         or evidence["cold_start_exit"] != 1
         or type(evidence["initial_bytes"]) is not int

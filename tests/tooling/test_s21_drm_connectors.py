@@ -193,6 +193,8 @@ class LayoutCaseTests(unittest.TestCase):
             b"S21 native stage compositor-restore-draining",
             b"S21 native stage compositor-restore-unavailable",
             b"S21 concurrent power and focus checks passed",
+            b"S21 layout qualification refused: S21 concurrent unlock failed: native action did not return the required authoritative denial: categories=owner-discovery-churn,authority,observation,planning,provider,native",
+            b"S21 layout qualification refused: native action result differs from its required acceptance outcome: exit=1; categories=verification,ordinary-handoff-frame-read",
             b"S21 qualification continuation retire-final",
             b"S21 display failure stages owner-wire-denied,compositor-wire-status",
             b"S21 display failure stages control-display-consumed,root-checkpoint-witness,executor-owner-refused",
@@ -215,6 +217,17 @@ class LayoutCaseTests(unittest.TestCase):
                     b"S21 protected review page 6/5",
                     b"S21 native stage compositor-review-ready\r::error::private-data",
                     b"S21 display failure stages owner-wire-denied,response-private-data",
+                    *(
+                        b"S21 layout qualification refused: native action result differs from its required acceptance outcome: exit=1; categories="
+                        + invalid
+                        for invalid in (
+                            b"",
+                            b"verification,verification",
+                            b"ordinary-handoff-frame-read,verification",
+                            b"verification,private-wire-marker",
+                            b"verification\r::error::private-data",
+                        )
+                    ),
                     b"S21 layout qualification refused: S21 display receipt phase refused (private-data)",
                     b"owner password fixture output",
                 ]
@@ -748,6 +761,67 @@ class LayoutCaseTests(unittest.TestCase):
             )
         self.assertEqual(port.method_calls, [])
 
+    def test_journal_fault_checkpoints_real_committed_pages_and_refuses_busy_wal(self):
+        import sqlite3
+        from contextlib import chdir, closing
+
+        spec = importlib.util.spec_from_file_location(
+            "replace_s21",
+            ROOT / "qualification/v010/session-security/replace-s21-protection.py",
+        )
+        assert spec and spec.loader
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        with tempfile.TemporaryDirectory() as work, chdir(work):
+            db = Path(fixture.REQUEST_JOURNAL)
+            # Model a process exit without SQLite's last-close checkpoint.
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-c",
+                    """import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute('PRAGMA page_size=4096')
+db.execute('PRAGMA journal_mode=WAL')
+db.execute('PRAGMA application_id=0x4c4e5251')
+db.execute('CREATE TABLE fixture(id INTEGER PRIMARY KEY)')
+db.execute('INSERT INTO fixture VALUES (7)')
+db.commit()
+os._exit(0)
+""",
+                    str(db),
+                ],
+                check=True,
+                timeout=5,
+            )
+            wal = Path(f"{db}-wal")
+            self.assertGreater(wal.stat().st_size, 0)
+            fixture.checkpoint_request_pages()
+            self.assertFalse(wal.exists())
+            with (
+                closing(sqlite3.connect(db)) as writer,
+                closing(sqlite3.connect(db)) as reader,
+            ):
+                reader.execute("BEGIN")
+                self.assertEqual(
+                    reader.execute("SELECT id FROM fixture").fetchall(), [(7,)]
+                )
+                writer.execute("INSERT INTO fixture VALUES (8)")
+                writer.commit()
+                with self.assertRaisesRegex(
+                    RuntimeError, "complete request journal checkpoint"
+                ):
+                    fixture.checkpoint_request_pages()
+                self.assertGreater(wal.stat().st_size, 0)
+                reader.rollback()
+                writer.execute("PRAGMA application_id=42")
+                with self.assertRaisesRegex(
+                    RuntimeError, "complete request journal checkpoint"
+                ):
+                    fixture.checkpoint_request_pages()
+
     def test_journal_fault_rejects_reinitialized_or_unrelated_evidence(self):
         spec = importlib.util.spec_from_file_location(
             "qualify_s21_layout",
@@ -761,6 +835,7 @@ class LayoutCaseTests(unittest.TestCase):
             "source_sha": SOURCE_SHA,
             "boot_id": boot,
             "initial_bytes": 4096,
+            "checkpoint": "wal-truncated-before-fault",
             "faulted_bytes": 512,
             "before": "1" * 64,
             "faulted": "2" * 64,
@@ -774,6 +849,7 @@ class LayoutCaseTests(unittest.TestCase):
         for field, value in (
             ("after", "1" * 64),
             ("faulted_bytes", 4096),
+            ("checkpoint", "wal-not-empty"),
             ("authority_owned", True),
             ("fault_class", "unknown"),
         ):

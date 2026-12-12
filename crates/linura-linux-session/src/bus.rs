@@ -1,3 +1,6 @@
+mod output_signature;
+pub(crate) use output_signature::has_output_signature;
+
 use std::collections::HashMap;
 use std::fmt::{Debug, Formatter};
 use std::os::unix::net::UnixStream;
@@ -80,7 +83,7 @@ impl NativeCallError {
     fn other(label: impl Into<String>) -> Self {
         Self::Failure(label.into())
     }
-    fn remote(error: &zbus::Error, method: &str) -> Self {
+    pub(crate) fn remote(error: &zbus::Error, method: &str) -> Self {
         if matches!(error, zbus::Error::MethodError(_, _, message) if message.body().len() > MAX_REPLY_BYTES)
         {
             return Self::other("native session reply exceeded its size bound");
@@ -526,7 +529,7 @@ impl NativeSessionChannel {
         started: Instant,
     ) -> Result<HashMap<String, OwnedValue>, String> {
         validate_property_batch(names, names.len())?;
-        let budget = property_batch_budget(started.elapsed())?;
+        let budget = batch_budget(started.elapsed())?;
         let requests = names
             .iter()
             .map(|name| async move {
@@ -542,7 +545,7 @@ impl NativeSessionChannel {
                     )
                     .await
                     .map_err(|error| NativeCallError::remote(&error, "Get"))?;
-                require_property_sender(&reply, owner)?;
+                require_sender(&reply, owner, "Get")?;
                 Ok(reply)
             })
             .collect();
@@ -554,7 +557,11 @@ impl NativeSessionChannel {
     }
 }
 
-fn require_property_sender(reply: &zbus::Message, owner: &str) -> Result<(), NativeCallError> {
+pub(crate) fn require_sender(
+    reply: &zbus::Message,
+    owner: &str,
+    method: &str,
+) -> Result<(), NativeCallError> {
     if reply
         .header()
         .sender()
@@ -562,13 +569,13 @@ fn require_property_sender(reply: &zbus::Message, owner: &str) -> Result<(), Nat
     {
         return Err(NativeCallError::other(native_failure_label(
             "malformed",
-            "Get",
+            method,
         )));
     }
     Ok(())
 }
 
-fn property_batch_budget(elapsed: Duration) -> Result<Duration, String> {
+pub(crate) fn batch_budget(elapsed: Duration) -> Result<Duration, String> {
     PROBE_BUDGET
         .checked_sub(elapsed)
         .filter(|remaining| !remaining.is_zero())
@@ -604,62 +611,75 @@ where
     F: Future<Output = Result<zbus::Message, NativeCallError>>,
 {
     validate_property_batch(names, requests.len())?;
-    if budget.is_zero() || budget > CALL_BUDGET {
-        return Err("native property batch budget is unsupported".into());
+    let values = collect_batch(requests, budget, "Get", |reply| {
+        reply
+            .map_err(NativeCallError::label)?
+            .body()
+            .deserialize::<OwnedValue>()
+            .map_err(|_| "native service properties are malformed".to_owned())
+    })
+    .await?;
+    Ok(names
+        .iter()
+        .map(|name| (*name).to_owned())
+        .zip(values)
+        .collect())
+}
+
+// Poll all calls on the existing authenticated connection. No per-peer
+// threads or repeated timers between listing a peer and querying its UID.
+pub(crate) async fn collect_batch<F, T>(
+    requests: Vec<F>,
+    budget: Duration,
+    method: &'static str,
+    mut decode: impl FnMut(Result<zbus::Message, NativeCallError>) -> Result<T, String>,
+) -> Result<Vec<T>, String>
+where
+    F: Future<Output = Result<zbus::Message, NativeCallError>>,
+{
+    if requests.is_empty() || requests.len() > 32 || budget.is_zero() || budget > CALL_BUDGET {
+        return Err("native batch contract is unsupported".into());
     }
-    // Every request shares one absolute primitive/remainder deadline and one
-    // aggregate reply bound. No sequential timer can renew either allowance.
     let deadline = Instant::now() + budget;
     let mut requests: Vec<_> = requests.into_iter().map(Box::pin).collect();
-    let mut values: Vec<Option<OwnedValue>> = names.iter().map(|_| None).collect();
+    let mut values: Vec<Option<T>> = requests.iter().map(|_| None).collect();
     let mut bytes = 0_usize;
     let result = future::race(
         std::future::poll_fn(|context| {
-            for (index, request) in requests.iter_mut().enumerate() {
-                if values[index].is_some() {
+            for (slot, request) in values.iter_mut().zip(&mut requests) {
+                if slot.is_some() {
                     continue;
                 }
-                let reply = match Future::poll(request.as_mut(), context) {
-                    Poll::Pending => continue,
-                    Poll::Ready(Err(error)) => return Poll::Ready(Err(error.label())),
-                    Poll::Ready(Ok(reply)) => reply,
+                let Poll::Ready(reply) = Future::poll(request.as_mut(), context) else {
+                    continue;
                 };
-                bytes = match bytes.checked_add(reply.body().len()) {
-                    Some(bytes) if bytes <= MAX_REPLY_BYTES => bytes,
-                    _ => {
-                        return Poll::Ready(Err(
-                            "native session reply exceeded its size bound".into()
-                        ));
-                    }
-                };
-                let value = match reply.body().deserialize::<OwnedValue>() {
-                    Ok(value) => value,
-                    Err(_) => {
-                        return Poll::Ready(Err("native service properties are malformed".into()));
-                    }
-                };
-                values[index] = Some(value);
+                if let Ok(message) = &reply {
+                    bytes = bytes
+                        .checked_add(message.body().len())
+                        .filter(|total| *total <= MAX_REPLY_BYTES)
+                        .ok_or("native session reply exceeded its size bound")?;
+                }
+                *slot = Some(decode(reply)?);
             }
             if values.iter().any(Option::is_none) {
                 return Poll::Pending;
             }
             Poll::Ready(
-                names
-                    .iter()
-                    .zip(values.iter_mut())
-                    .map(|(name, value)| value.take().map(|value| ((*name).to_owned(), value)))
-                    .collect::<Option<HashMap<_, _>>>()
-                    .ok_or_else(|| "native property batch is incomplete".into()),
+                values
+                    .iter_mut()
+                    .map(Option::take)
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| "native batch is incomplete".into()),
             )
         }),
         async {
             Timer::after(deadline.saturating_duration_since(Instant::now())).await;
-            Err(native_failure_label("deadline", "Get"))
+            Err(native_failure_label("deadline", method))
         },
     )
     .await;
     if Instant::now() >= deadline {
-        return Err(native_failure_label("deadline", "Get"));
+        return Err(native_failure_label("deadline", method));
     }
     result
 }
@@ -850,13 +870,13 @@ mod diagnostic_tests {
     #[test]
     fn property_replies_require_the_actual_attested_unique_sender() -> Result<(), zbus::Error> {
         let reply = property_reply(1_u32.into())?;
-        assert!(require_property_sender(&reply, ":1.2").is_ok());
-        assert!(require_property_sender(&reply, ":1.3").is_err());
+        assert!(require_sender(&reply, ":1.2", "Get").is_ok());
+        assert!(require_sender(&reply, ":1.3", "Get").is_err());
         let call = zbus::Message::method_call("/org/freedesktop/systemd1/unit/example", "Get")?
             .build(&())?;
         let missing =
             zbus::Message::method_return(&call.header())?.build(&OwnedValue::from(1_u32))?;
-        assert!(require_property_sender(&missing, ":1.2").is_err());
+        assert!(require_sender(&missing, ":1.2", "Get").is_err());
         Ok(())
     }
 
@@ -905,14 +925,14 @@ mod diagnostic_tests {
         assert_eq!(CALL_BUDGET, Duration::from_millis(500));
         assert_eq!(PROBE_BUDGET, Duration::from_secs(2));
         for elapsed in [Duration::ZERO, Duration::from_millis(1_500)] {
-            assert_eq!(property_batch_budget(elapsed), Ok(CALL_BUDGET));
+            assert_eq!(batch_budget(elapsed), Ok(CALL_BUDGET));
         }
         assert_eq!(
-            property_batch_budget(Duration::from_millis(1_999)),
+            batch_budget(Duration::from_millis(1_999)),
             Ok(Duration::from_millis(1))
         );
         for elapsed in [PROBE_BUDGET, PROBE_BUDGET + CALL_BUDGET, Duration::MAX] {
-            assert!(property_batch_budget(elapsed).is_err());
+            assert!(batch_budget(elapsed).is_err());
         }
         for budget in [Duration::ZERO, CALL_BUDGET + Duration::from_millis(1)] {
             let result = async_io::block_on(collect_properties(
