@@ -73,3 +73,4 @@ This repairs the ledger identity while preserving the historical decision text. 
 - [0048 — Authorize display terminal finalization separately](0048-qualified-display-terminal-finalization.md)
 - [0049 — Separate implementation acceptance from deferred workstation qualification](0049-implementation-and-deferred-workstation-qualification.md)
 - [0050 — Compose display qualification inside supervised Authority](0050-exact-source-display-qualification-composition.md)
+- [0051 — Account for namespace-local loopback broadcasts on stock Arch](0051-stock-display-event-continuity.md)

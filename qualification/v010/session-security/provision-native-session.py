@@ -239,6 +239,49 @@ def inspect_display_candidate(compositor_pid: int) -> dict:
     }
 
 
+def stock_observer_digest(source_sha: str) -> str:
+    image = S21_AUTHORITY_INPUTS / "stock-loopback"
+    binding = S21_AUTHORITY_INPUTS / "stock-loopback.txt"
+    for path in (image, binding):
+        require_root_file(path)
+    if not re.fullmatch(r"[0-9a-f]{40}", source_sha) or not int(source_sha, 16):
+        raise RuntimeError("invalid S21 observer source")
+    with image.open("rb") as stream:
+        payload = stream.read(1024 * 1024 + 1)
+    if (
+        not 0 < len(payload) <= 1024 * 1024
+        or stat.S_IMODE(image.stat().st_mode) != 0o700
+    ):
+        raise RuntimeError("S21 observer image has an unsafe size or mode")
+    digest = hashlib.sha256(payload).hexdigest()
+    expected = f"LNS21LO:1\nsource_sha={source_sha}\nobserver_sha256={digest}\n"
+    with binding.open("rb") as stream:
+        if stream.read(257) != expected.encode("ascii"):
+            raise RuntimeError("S21 observer differs from the exact-source bundle")
+    return digest
+
+
+def start_stock_observer(source_sha: str) -> None:
+    require_disposable_guest()
+    expected = stock_observer_digest(source_sha)
+    subprocess.run(
+        [
+            "/usr/bin/setpriv",
+            "--no-new-privs",
+            "--bounding-set=-all,+bpf,+perfmon",
+            "--inh-caps=-all",
+            "--ambient-caps=-all",
+            str(S21_AUTHORITY_INPUTS / "stock-loopback"),
+        ],
+        env={"PATH": "/usr/bin", "LC_ALL": "C"},
+        stdin=subprocess.DEVNULL,
+        check=True,
+        timeout=5,
+    )
+    if stock_observer_digest(source_sha) != expected:
+        raise RuntimeError("S21 observer image changed at launch")
+
+
 def install_s21_authority(candidate, source_sha: str) -> None:
     """Use an explicitly staged qualification executable on this guest boot."""
     require_disposable_guest()
@@ -594,6 +637,14 @@ def provision(*, s21_display: bool = False) -> None:
     )
     subprocess.run(["systemctl", "restart", "polkit.service"], check=True, timeout=15)
     if s21_display:
+        try:
+            start_stock_observer(candidate_metadata["source_sha"])
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            print(
+                "S21 stock continuity observer unavailable", file=sys.stderr, flush=True
+            )
+            raise
+        print("S21 stock continuity observer ready", file=sys.stderr, flush=True)
         install_s21_authority(candidate, candidate_metadata["source_sha"])
     subprocess.run(
         ["systemctl", "start", "linura-authorityd.service"], check=True, timeout=30

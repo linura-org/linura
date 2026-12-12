@@ -24,6 +24,8 @@ FIXED = frozenset(
         b"S21 staging exact-source native runtime",
         b"S21 DRM guest observer verified the initial inventory",
         b"S21 provisioning native owner and compositor",
+        b"S21 stock continuity observer ready",
+        b"S21 stock continuity observer unavailable",
         b"S21 exact-source native session ready",
         b"S21 protected lock",
         b"S21 baseline observation",

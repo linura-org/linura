@@ -197,6 +197,9 @@ class LayoutCaseTests(unittest.TestCase):
             b"S21 display failure stages owner-wire-denied,compositor-wire-status",
             b"S21 display failure stages control-display-consumed,root-checkpoint-witness,executor-owner-refused",
             b"S21 display failure stages root-uevent-power,root-begin-kernel,executor-begin-call",
+            b"S21 display failure stages root-uevent-sequence-conflict,root-uevent-loopback-source",
+            b"S21 stock continuity observer ready",
+            b"S21 stock continuity observer unavailable",
             b"S21 Polkit uevent diagnostic ordinary-release helpers=1 global=3 visible=0 missing=3",
             b"S21 layout qualification refused: S21 display receipt phase refused (indeterminate)",
         ]
@@ -496,11 +499,42 @@ class LayoutCaseTests(unittest.TestCase):
                 "sha256": "4" * 64,
             },
         }
-        report = {"source_sha": SOURCE_SHA, "boot_id": boot, "services": services}
+        report = {
+            "source_sha": SOURCE_SHA,
+            "boot_id": boot,
+            "services": services,
+            "observer_sha256": "5" * 64,
+        }
         self.assertEqual(
             layout.validate_runtime_binding(report, SOURCE_SHA, boot, bootstrap),
             services,
         )
+        for invalid in ("0" * 64, "", None, "A" * 64):
+            with self.assertRaises(RuntimeError):
+                layout.validate_runtime_binding(
+                    {**report, "observer_sha256": invalid}, SOURCE_SHA, boot, bootstrap
+                )
+        verify = importlib.util.spec_from_file_location(
+            "s21_verify",
+            ROOT
+            / "qualification/v010/session-security/verify-s21-layout-observations.py",
+        )
+        assert verify and verify.loader
+        verifier = importlib.util.module_from_spec(verify)
+        verify.loader.exec_module(verifier)
+        native = Mock()
+        native.validate_bootstrap.return_value = {
+            **bootstrap,
+            "s21_runtime_binding": report,
+        }
+        with self.assertRaisesRegex(ValueError, "another stock continuity observer"):
+            verifier.verify_bootstrap_binding(
+                layout,
+                native,
+                Namespace(source_sha=SOURCE_SHA, observer_sha256="b" * 64),
+                boot,
+                {},
+            )
         for field, value in (("pid", 125), ("invocation", "4" * 32)):
             changed = deepcopy(report)
             changed["services"]["owner"][field] = value
@@ -946,6 +980,7 @@ class LayoutCaseTests(unittest.TestCase):
             "integration",
             "authority",
             "executor",
+            "observer",
         ):
             args.extend((f"--{binding}-sha256", "a" * 64))
         with tempfile.TemporaryDirectory() as work:
@@ -1004,6 +1039,7 @@ class LayoutCaseTests(unittest.TestCase):
             "integration",
             "authority",
             "executor",
+            "observer",
         ):
             args.extend((f"--{binding}-sha256", "a" * 64))
         with tempfile.TemporaryDirectory() as work:

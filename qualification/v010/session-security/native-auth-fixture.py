@@ -90,6 +90,8 @@ DISPLAY_STAGES = (
     "root-uevent-bind",
     "root-uevent-power",
     "root-uevent-sequence-gap",
+    "root-uevent-sequence-conflict",
+    "root-uevent-loopback-source",
     "root-uevent-device-change",
     "root-uevent-sequence-race",
     "root-uevent-drain",

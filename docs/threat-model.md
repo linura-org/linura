@@ -1212,6 +1212,19 @@ death are not established by portable component fixtures; startup fencing,
 one-use recovery admission, terminal verification and native acceptance remain
 unfinished.
 
+The [stock Arch observation candidate](adr/0051-stock-display-event-continuity.md)
+adds a trusted one-shot loader in the source-bound disposable guest. The loader
+can observe kernel memory through its tracing privileges, so its fixed program,
+build provenance and bootstrap are security critical. It exits before display
+interaction. Only the exact foreign loopback additions enter a bounded sequence
+array. The protection process has read-only access. It retains both original
+pin identities, checks the mount and private directory, and rejects an unknown
+number even among otherwise valid foreign broadcasts. Count-based inference,
+replacing a missing observer and trusting an earlier boot are forbidden.
+Compromised kernel or privileged bootstrap code lies outside this witness's
+guarantees. Independent kernel review and exact-source KVM evidence remain
+required before acceptance.
+
 The compositor-owned power inhibitor is insufficient on process death. The
 independent protection process acquires and retains a separate original logind blocker only in
 the already-admitted prepared display callback. Its fixed scope/mode/reason
