@@ -171,6 +171,32 @@ config = {
                      ed25519_public=(work / 'host.pub').read_text()),
     'write_files': files,
 }
+if case == 'locked-display-power-and-focus-conflict':
+    # The concurrent CLI and scanout probes and the journal reader all use this
+    # disposable transport. Keep the stock PAM stack and public-key authentication
+    # while keeping these jobs out of the machine-power login inventory.
+    # OpenSSH 10.5p1 accepts PAMServiceName in Match but discards it when copying
+    # the matched options. Set a global service in this single-account guest.
+    # The graphical PAM service still registers the real session with logind.
+    files.extend([
+        root_file('/etc/ssh/sshd_config.d/00-linura-s21-transport.conf', b'''AllowUsers linura
+UsePAM yes
+PAMServiceName linura-s21-transport
+AuthenticationMethods publickey
+DisableForwarding yes
+PermitTTY no
+PermitUserEnvironment no
+'''),
+        root_file('/etc/pam.d/linura-s21-transport', b'''auth include sshd
+account include sshd
+password include sshd
+session required pam_env.so conffile=/etc/security/linura-s21-transport.conf readenv=0 user_readenv=0
+session include sshd
+'''),
+        root_file('/etc/security/linura-s21-transport.conf',
+                  b'XDG_SESSION_CLASS DEFAULT=none OVERRIDE=none\n'),
+    ])
+    config['runcmd'] = [['/usr/bin/systemctl', 'try-reload-or-restart', 'sshd.service']]
 (work / 'user-data').write_text('#cloud-config\n' + json.dumps(config) + '\n')
 PY
 printf 'instance-id: linura-s21-drm-%s\nlocal-hostname: linura-v010-shell\n' "$SOURCE_SHA" >"$working/meta-data"
@@ -245,6 +271,12 @@ except (OSError, ValueError, AttributeError):
     print(f'S21 DRM guest cloud-init refused, exit={sys.argv[1]}, diagnostics unavailable')
 PY
     exit "$status"
+fi
+if [[ "$case_id" == locked-display-power-and-focus-conflict ]] &&
+    ! timeout --kill-after=1s 5s "${guest_ssh[@]}" \
+        'test "$XDG_SESSION_CLASS" = none && test -z "${XDG_SESSION_ID-}"' >/dev/null 2>&1; then
+    echo 'S21 SSH transport session isolation failed' >&2
+    exit 1
 fi
 boot_id="$(timeout --kill-after=1s 5s "${guest_ssh[@]}" 'cat /proc/sys/kernel/random/boot_id')"
 [[ "$boot_id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]

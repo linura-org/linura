@@ -2483,6 +2483,11 @@ def run(args: argparse.Namespace) -> dict:
                 verify_concurrent_scanout(
                     drm, power["concurrent_scanout"], applied, terminal
                 )
+                print(
+                    "S21 concurrent power and focus checks passed",
+                    file=sys.stderr,
+                    flush=True,
+                )
                 observed = guest.run(
                     CLIENT + "display-layout-status " + pending["request_id"]
                 )

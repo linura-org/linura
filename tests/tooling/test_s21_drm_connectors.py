@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from argparse import Namespace
+import base64
 from copy import deepcopy
 import ctypes
 import hashlib
@@ -186,8 +187,10 @@ class LayoutCaseTests(unittest.TestCase):
         long_line = b"x" * 1024 + b"S21 native stage compositor-review-ready\n"
         safe = [
             b"S21 starting disposable DRM guest",
+            b"S21 SSH transport session isolation failed",
             b"S21 protected review page 3/5",
             b"S21 native stage compositor-review-ready",
+            b"S21 concurrent power and focus checks passed",
             b"S21 qualification continuation retire-final",
             b"S21 display failure stages owner-wire-denied,compositor-wire-status",
             b"S21 display failure stages control-display-consumed,root-checkpoint-witness,executor-owner-refused",
@@ -803,6 +806,89 @@ class LayoutCaseTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, b"")
+
+    def test_power_conflict_ssh_keeps_pam_and_uses_a_separate_session_class(self):
+        launcher = ROOT / "qualification/v010/session-security/qualify-s21-drm.sh"
+        generator = launcher.read_text(encoding="utf-8").split(" <<'PY'\n", 1)[1]
+        generator = generator.split("\nPY\n", 1)[0]
+        head = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, timeout=5
+        ).strip()
+        with tempfile.TemporaryDirectory() as work:
+            fixture = Path(work)
+            for name in ("login.pub", "host", "host.pub"):
+                (fixture / name).write_text(f"fixture-{name}\n", encoding="ascii")
+
+            def seed(case):
+                subprocess.run(
+                    [
+                        sys.executable,
+                        "-I",
+                        "-S",
+                        "-",
+                        work,
+                        head,
+                        "b" * 64,
+                        case,
+                        "display-progress",
+                    ],
+                    input=generator,
+                    text=True,
+                    check=True,
+                    cwd=ROOT,
+                    timeout=5,
+                )
+                return json.loads((fixture / "user-data").read_text().split("\n", 1)[1])
+
+            locked = seed("locked-display-power-and-focus-conflict")
+            ordinary = seed("locked-two-output-apply-keep")
+
+        self.assertEqual(locked["users"], ordinary["users"])
+        self.assertEqual(
+            locked["users"][0]["ssh_authorized_keys"], ["fixture-login.pub"]
+        )
+        self.assertFalse(locked["ssh_pwauth"])
+        self.assertTrue(locked["disable_root"])
+        self.assertNotIn("runcmd", ordinary)
+        self.assertEqual(
+            locked["runcmd"],
+            [["/usr/bin/systemctl", "try-reload-or-restart", "sshd.service"]],
+        )
+        existing = ordinary["write_files"]
+        self.assertEqual(locked["write_files"][: len(existing)], existing)
+        transport = locked["write_files"][len(existing) :]
+        self.assertEqual(len(transport), 3)
+        for file in transport:
+            self.assertEqual(
+                (file["owner"], file["permissions"]), ("root:root", "0644")
+            )
+        files = {file["path"]: base64.b64decode(file["content"]) for file in transport}
+        self.assertEqual(
+            files["/etc/ssh/sshd_config.d/00-linura-s21-transport.conf"].splitlines(),
+            [
+                b"AllowUsers linura",
+                b"UsePAM yes",
+                b"PAMServiceName linura-s21-transport",
+                b"AuthenticationMethods publickey",
+                b"DisableForwarding yes",
+                b"PermitTTY no",
+                b"PermitUserEnvironment no",
+            ],
+        )
+        self.assertEqual(
+            files["/etc/pam.d/linura-s21-transport"].splitlines(),
+            [
+                b"auth include sshd",
+                b"account include sshd",
+                b"password include sshd",
+                b"session required pam_env.so conffile=/etc/security/linura-s21-transport.conf readenv=0 user_readenv=0",
+                b"session include sshd",
+            ],
+        )
+        self.assertEqual(
+            files["/etc/security/linura-s21-transport.conf"],
+            b"XDG_SESSION_CLASS DEFAULT=none OVERRIDE=none\n",
+        )
 
     def test_partial_runtime_cases_cannot_satisfy_complete_level_a(self):
         root = ROOT / "qualification/v010/session-security"
