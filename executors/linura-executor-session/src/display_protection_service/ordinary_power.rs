@@ -1,6 +1,11 @@
 //! A separate one-use native-power permission on the genuine ordinary
 //! completion lifetime. Root's own independent power/startup fences stay held.
 use super::*;
+use std::io::{self, Write};
+
+fn stage(name: &'static str) {
+    let _ = writeln!(io::stderr(), "linura-s21-display: {name}");
+}
 
 fn current(record: &NativeDisplayOrdinaryPowerPreparation) -> zbus::fdo::Result<()> {
     let window = record.frames().window();
@@ -42,6 +47,7 @@ impl NativeProtection {
     ) -> zbus::fdo::Result<bool> {
         self.admit_control(sender)?;
         current(&record)?;
+        stage("root-ordinary-power-reservation-current");
         let scope = record.frames().scope();
         let key = scope
             .resource_id()
@@ -70,6 +76,7 @@ impl NativeProtection {
         {
             return Err(unavailable());
         }
+        stage("root-ordinary-power-parent-verified");
         let digest =
             ComponentDigest::from_bytes(sha2::Sha256::digest(record.canonical_bytes()).into());
         // Irreversible reservation before every fallible publication/readback.
@@ -88,6 +95,7 @@ impl NativeProtection {
         if spent || stored.canonical_bytes() != record.canonical_bytes() {
             return Err(unavailable());
         }
+        stage("root-ordinary-power-reservation-retained");
         self.ordinary_power_parent(&admission, record.parent())?;
         current(&record)?;
         self.admit_control(sender)?;
@@ -101,6 +109,7 @@ impl NativeProtection {
         digest: &[u8; 32],
     ) -> zbus::fdo::Result<()> {
         self.admit_control(sender)?;
+        stage("root-ordinary-power-spend-attested");
         let mut admission = super::super::protection_lock::acquire(
             &self.admission,
             super::super::protection_lock::BUDGET,
@@ -141,6 +150,7 @@ impl NativeProtection {
         if held.spent || held.digest != expected {
             return Err(unavailable());
         }
+        stage("root-ordinary-power-spend-current");
         held.spent = true;
         super::super::display_checkpoint::reserve_ordinary_power(&record, true)
             .map_err(|_| unavailable())?;
@@ -151,6 +161,7 @@ impl NativeProtection {
         if !spent || stored.canonical_bytes() != record.canonical_bytes() {
             return Err(unavailable());
         }
+        stage("root-ordinary-power-spend-retained");
         self.ordinary_power_parent(&admission, parent)?;
         current(&record)?;
         self.admit_control(sender)

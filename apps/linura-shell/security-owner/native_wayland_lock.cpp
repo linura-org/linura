@@ -1754,24 +1754,32 @@ NativeWaylandLock::retireOrdinaryDisplayPower(const NativeDisplayOrdinaryRelease
         impl_->ordinaryReleaseMaterial != intent.encode() ||
         requestedSecure() != secureCoverage() || thread() != QThread::currentThread() ||
         impl_->powerRetirementAttempted || !currentOrdinaryDisplayHandoff(bound) ||
-        !impl_->protectedInteraction || digest.size() != 64 ||
+        !impl_->protectedInteraction || !impl_->protectedStatus ||
+        impl_->protectedStatus->phase != NativeDisplayPromptStatus::Phase::Consumed ||
+        digest.size() != 64 ||
         digest == QString(64, QLatin1Char('0')) ||
         !std::all_of(digest.begin(), digest.end(), [](QChar c) {
             return (c >= QLatin1Char('0') && c <= QLatin1Char('9')) ||
                    (c >= QLatin1Char('a') && c <= QLatin1Char('f'));
-        }))
+        })) {
+        std::fputs("linura-s21-display: owner-ordinary-power-binding\n", stderr);
         return std::nullopt;
+    }
     const auto now = NativeDisplayClock::sample();
     if (!now || !bound.valid() || now->unixMs >= bound.deadlineUnixMs ||
-        bound.deadlineUnixMs - now->unixMs > 2000)
+        bound.deadlineUnixMs - now->unixMs > 2000) {
+        std::fputs("linura-s21-display: owner-ordinary-power-deadline\n", stderr);
         return std::nullopt;
+    }
     namespace Codec = Linura::HyprlandDisplay::OriginalPowerRetirementCodec;
     const auto descriptor =
         Linura::HyprlandDisplay::SealedNativeMaterial::create<Codec::MaxPreparation>(
             std::string_view(preparation.constData(),
                              static_cast<std::size_t>(preparation.size())));
-    if (!descriptor)
+    if (!descriptor) {
+        std::fputs("linura-s21-display: owner-ordinary-power-material\n", stderr);
         return std::nullopt;
+    }
     impl_->powerRetirementAttempted = true;
     const auto epoch = impl_->protectedStatus->epoch;
     impl_->protectedStatus.reset();
@@ -1781,12 +1789,16 @@ NativeWaylandLock::retireOrdinaryDisplayPower(const NativeDisplayOrdinaryRelease
     impl_->flush();
     if (!waitForNativeWaylandReady(impl_->display, std::chrono::milliseconds(1000)) ||
         !impl_->protectedStatus || impl_->protectedStatus->epoch != epoch ||
-        impl_->protectedStatus->phase != NativeDisplayPromptStatus::Phase::Consumed)
+        impl_->protectedStatus->phase != NativeDisplayPromptStatus::Phase::Consumed) {
+        std::fputs("linura-s21-display: owner-ordinary-power-ack\n", stderr);
         return std::nullopt;
+    }
     const auto after = NativeDisplayClock::sample();
     if (!after || after->unixMs < now->unixMs || after->bootMs < now->bootMs ||
-        after->unixMs >= bound.deadlineUnixMs || after->bootMs - now->bootMs >= 1000)
+        after->unixMs >= bound.deadlineUnixMs || after->bootMs - now->bootMs >= 1000) {
+        std::fputs("linura-s21-display: owner-ordinary-power-ack-deadline\n", stderr);
         return std::nullopt;
+    }
     return 9; // Effect ACK; Control independently verifies the actual power state.
 }
 

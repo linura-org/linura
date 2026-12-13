@@ -1655,16 +1655,21 @@ std::optional<quint32> NativeRuntime::retireOrdinaryDisplayPower(
         !impl_->currentSession() || intent.currentLock != identity() || impl_->approvalScope ||
         impl_->transitionFence.active() || impl_->sleepFence.active() || impl_->unlockRequestLock ||
         impl_->transitionRequest ||
-        !impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, *peer))
+        !impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, *peer)) {
+        runtimeUnavailable("linura-s21-display: owner-ordinary-power-admission\n");
         return std::nullopt;
-    if (!impl_->backend->heldOrdinaryDisplayRelease(bound))
-        return std::nullopt;
+    }
+    // The backend checks both the held interaction and the current startup
+    // lifetime again before the wire call. Keep that final check and both
+    // peer attestations within the original preparation's window.
     const auto result =
         impl_->backend->retireOrdinaryDisplayPower(intent, bound, digest, preparation);
-    return impl_->currentSession() &&
-                   impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, *peer)
-               ? result
-               : std::nullopt;
+    if (!impl_->currentSession() ||
+        !impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, *peer)) {
+        runtimeUnavailable("linura-s21-display: owner-ordinary-power-peer-recheck\n");
+        return std::nullopt;
+    }
+    return result;
 }
 
 std::optional<quint32> NativeRuntime::commitOrdinaryDisplayCurrent(
