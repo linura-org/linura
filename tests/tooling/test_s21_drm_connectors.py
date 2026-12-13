@@ -807,6 +807,46 @@ class LayoutCaseTests(unittest.TestCase):
             )
         self.assertEqual(port.method_calls, [])
 
+    def test_service_replacement_waits_for_the_original_process_exit(self):
+        spec = importlib.util.spec_from_file_location(
+            "replace_s21",
+            ROOT / "qualification/v010/session-security/replace-s21-protection.py",
+        )
+        assert spec and spec.loader
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        unit, image = fixture.COMPOSITOR
+        with subprocess.Popen(
+            [sys.executable, "-I", "-S", "-c", "import sys; sys.stdin.buffer.read()"],
+            stdin=subprocess.PIPE,
+        ) as child:
+            assert child.stdin is not None
+            original = {"pid": child.pid, "invocation": "a" * 32}
+            changed = original | {"invocation": "b" * 32}
+            kill = [
+                "/usr/bin/systemctl",
+                "kill",
+                "--signal=KILL",
+                "--kill-whom=main",
+                unit,
+            ]
+            with (
+                patch.object(fixture, "unit_identity", side_effect=[changed, original]),
+                patch.object(
+                    fixture.subprocess,
+                    "run",
+                    side_effect=lambda *a, **k: child.stdin.close(),
+                ) as service,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "lost the original lifetime"):
+                    fixture.kill_service(unit, image, original)
+                service.assert_not_called()
+                fixture.kill_service(unit, image, original)
+                service.assert_called_once_with(
+                    kill, stdin=subprocess.DEVNULL, check=True, timeout=5
+                )
+            self.assertEqual(child.wait(timeout=1), 0)
+
     def test_journal_fault_checkpoints_real_committed_pages_and_refuses_busy_wal(self):
         import sqlite3
         from contextlib import chdir, closing

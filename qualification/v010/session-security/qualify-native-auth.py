@@ -199,6 +199,26 @@ SLEEP_GATE_FAILURE_MARKERS = (
 
 FAILURE_MARKERS = (
     *SLEEP_GATE_FAILURE_MARKERS,
+    *(
+        ("s21-replacement-" + stage, f"S21 replacement stage {stage}\n".encode("ascii"))
+        for stage in (
+            "guard",
+            "original-identity",
+            "original-compositor",
+            "old-exit",
+            "new-start",
+            "new-identity",
+            "new-compositor",
+            "replacement-binding",
+            "journal-identity",
+            "journal-directory",
+            "journal-checkpoint",
+            "journal-inject",
+            "journal-cold-start",
+            "journal-refusal",
+            "journal-readback",
+        )
+    ),
     (
         "display-prompt-unobserved",
         b"native display prompt was not independently observed",

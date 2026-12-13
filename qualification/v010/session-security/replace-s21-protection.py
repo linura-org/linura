@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import select
 import stat
 import subprocess
 import sys
@@ -242,18 +243,29 @@ def archive_capacity(action: str) -> dict:
     }
 
 
-def kill_service(unit: str, pid: int) -> None:
-    subprocess.run(
-        ["/usr/bin/systemctl", "kill", "--signal=KILL", "--kill-whom=main", unit],
-        stdin=subprocess.DEVNULL,
-        check=True,
-        timeout=5,
-    )
-    deadline = time.monotonic() + 5
-    while Path(f"/proc/{pid}").exists():
-        if time.monotonic() >= deadline:
+def kill_service(unit: str, image: str, original: dict) -> None:
+    pidfd = os.pidfd_open(original["pid"])
+    try:
+        ready = select.poll()
+        ready.register(pidfd, select.POLLIN)
+        if unit_identity(unit, image) != original or ready.poll(0):
+            raise RuntimeError("S21 service replacement lost the original lifetime")
+        subprocess.run(
+            ["/usr/bin/systemctl", "kill", "--signal=KILL", "--kill-whom=main", unit],
+            stdin=subprocess.DEVNULL,
+            check=True,
+            timeout=5,
+        )
+        if not any(events & select.POLLIN for _, events in ready.poll(5_000)):
             raise RuntimeError("S21 service replacement could not prove exit")
-        time.sleep(0.02)
+    finally:
+        os.close(pidfd)
+
+
+def stage(name: str) -> None:
+    # Call sites provide fixed stage names. The host retains only known labels,
+    # never the remote traceback, file metadata or subprocess output.
+    print(f"S21 replacement stage {name}", file=sys.stderr, flush=True)
 
 
 def journal_snapshot(
@@ -387,6 +399,7 @@ def checkpoint_stopped_journal(
 
 def fault_request_journal(torn: bool) -> dict:
     unit, image = CONTROL
+    stage("journal-identity")
     identity = unit_identity(unit, image)
     account = pwd.getpwnam("linura-authority")
     owner = account.pw_uid
@@ -400,6 +413,7 @@ def fault_request_journal(torn: bool) -> dict:
         raise RuntimeError(
             "S21 request journal fault requires a stopped Control service"
         )
+    stage("journal-directory")
     for path in REQUEST_DIRECTORY.parents:
         info = path.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
@@ -422,7 +436,9 @@ def fault_request_journal(torn: bool) -> dict:
             dir_fd=directory,
         )
         try:
+            stage("journal-checkpoint")
             checkpoint_stopped_journal(directory, fd, account)
+            stage("journal-inject")
             initial, before, header = journal_snapshot(fd, owner, 4096)
             sqlite_header = b"SQLite format 3\0"
             if header != sqlite_header:
@@ -445,6 +461,7 @@ def fault_request_journal(torn: bool) -> dict:
                 or faulted.st_size != expected_size
             ):
                 raise RuntimeError("S21 request journal fault readback differs")
+            stage("journal-cold-start")
             attempt = subprocess.run(
                 ["/usr/bin/systemctl", "start", unit],
                 stdin=subprocess.DEVNULL,
@@ -485,6 +502,7 @@ def fault_request_journal(torn: bool) -> dict:
                     "S21 Control did not refuse the corrupted durable journal"
                 )
             failed_pid = failed[0].removeprefix(b"ExecMainPID=").decode("ascii")
+            stage("journal-refusal")
             failure = subprocess.run(
                 [
                     "/usr/bin/journalctl",
@@ -512,6 +530,7 @@ def fault_request_journal(torn: bool) -> dict:
                 raise RuntimeError(
                     "S21 cold Control refusal lacks the exact SQLite failure"
                 )
+            stage("journal-readback")
             observed = os.stat(REQUEST_JOURNAL, dir_fd=directory, follow_symlinks=False)
             _, after, header = journal_snapshot(fd, owner, expected_size)
             if (
@@ -566,6 +585,7 @@ def main() -> None:
         or Path(__file__) != FIXTURE / "replace-s21-protection.py"
     ):
         raise RuntimeError("S21 protection replacement requires its fixed fixture")
+    stage("guard")
     compositor = sys.argv[1:] == ["compositor"]
     owner = sys.argv[1:] == ["owner"]
     control = sys.argv[1:] == ["control"]
@@ -643,26 +663,32 @@ def main() -> None:
         evidence.update(source_sha=source, boot_id=boot)
         print(json.dumps(evidence, sort_keys=True))
         return
+    stage("original-identity")
     pre = unit_identity(unit, image)
     report: dict[str, object] = {"source_sha": source, "boot_id": boot, "before": pre}
     if compositor:
+        stage("original-compositor")
         provision.inspect_display_candidate(pre["pid"])
         original_login = graphical_login(pre["pid"])
     if compositor or owner or control or root_crash:
-        kill_service(unit, pre["pid"])
+        stage("old-exit")
+        kill_service(unit, image, pre)
         # A fresh service start is permitted after the exact old process died.
         # Do not signal a selected PID or start a client-selected command.
         action = "start"
     else:
         action = "restart"
+    stage("new-start")
     subprocess.run(
         ["/usr/bin/systemctl", action, unit],
         stdin=subprocess.DEVNULL,
         check=True,
         timeout=25,
     )
+    stage("new-identity")
     post = unit_identity(unit, image)
     if compositor:
+        stage("new-compositor")
         provision.inspect_display_candidate(post["pid"])
         replacement_login = graphical_login(post["pid"])
         if unit_identity(unit, image) != post or (
@@ -675,6 +701,7 @@ def main() -> None:
                 "S21 replaced service did not enter a new same-seat login"
             )
         report["login"] = {"before": original_login, "after": replacement_login}
+    stage("replacement-binding")
     if (
         pre["invocation"] == post["invocation"]
         or pre["pid"] == post["pid"]

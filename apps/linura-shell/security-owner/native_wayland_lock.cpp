@@ -247,16 +247,16 @@ class NativeWaylandLock::Impl final
         // The public registry object can disappear during a managed modeset.
         // The consumed private scene remains quarantined until the exact
         // native layout and protected topology corroborate the retirement.
-        if (!ordinaryOriginal || !ordinaryOriginalIntent || !protectedConsumed ||
-            !protectedScope || output.nativeName.isEmpty() ||
+        if (!ordinaryOriginal || !ordinaryOriginalIntent || !protectedConsumed || !protectedScope ||
+            output.nativeName.isEmpty() ||
             (protectedScope->purpose != NativeDisplayPromptScope::Purpose::Apply &&
              protectedScope->purpose != NativeDisplayPromptScope::Purpose::Keep &&
              protectedScope->purpose != NativeDisplayPromptScope::Purpose::Revert))
             return false;
-        const auto head = std::find_if(protectedOutputs.begin(), protectedOutputs.end(),
-                                       [&](const auto &entry) {
-                                           return entry.second->nativeName == output.nativeName;
-                                       });
+        const auto head =
+            std::find_if(protectedOutputs.begin(), protectedOutputs.end(), [&](const auto &entry) {
+                return entry.second->nativeName == output.nativeName;
+            });
         if (head == protectedOutputs.end())
             return false;
         const auto handle = head->first;
@@ -281,9 +281,8 @@ class NativeWaylandLock::Impl final
         if (bound && current && current->fenced && current->compositor == displayInvocation &&
             current->topology.generation == protectedTopology && ordinaryOriginal == bound &&
             owner.requestedSecure() == secure && current->coverage == (secure ? 1U : 0U) &&
-            (!secure || inputCovered()) &&
-            ordinaryOriginalIntent && protectedInteraction && protectedConsumed &&
-            protectedWindow() && pending == pendingPublicRetirements &&
+            (!secure || inputCovered()) && ordinaryOriginalIntent && protectedInteraction &&
+            protectedConsumed && protectedWindow() && pending == pendingPublicRetirements &&
             std::all_of(pending.begin(), pending.end(), [&](const auto &head) {
                 return ordinaryOriginalIntent->retiresPublicOutput(current->current, head.first,
                                                                    head.second);
@@ -1209,8 +1208,7 @@ std::optional<NativeDisplayPromptStatus> NativeWaylandLock::protectedDisplayStat
             const auto verificationBudget =
                 std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
             if (!impl_->revalidatePublicOutputRetirements(verificationBudget) ||
-                !impl_->protectedStatus ||
-                Clock::now() >= deadline)
+                !impl_->protectedStatus || Clock::now() >= deadline)
                 return std::nullopt;
             if (impl_->keyboard)
                 impl_->keyboard->refreshProtectedFocus(impl_->protectedRevisionPending);
@@ -1825,8 +1823,7 @@ NativeWaylandLock::retireOrdinaryDisplayPower(const NativeDisplayOrdinaryRelease
         impl_->powerRetirementAttempted || !currentOrdinaryDisplayHandoff(bound) ||
         !impl_->protectedInteraction || !impl_->protectedStatus ||
         impl_->protectedStatus->phase != NativeDisplayPromptStatus::Phase::Consumed ||
-        digest.size() != 64 ||
-        digest == QString(64, QLatin1Char('0')) ||
+        digest.size() != 64 || digest == QString(64, QLatin1Char('0')) ||
         !std::all_of(digest.begin(), digest.end(), [](QChar c) {
             return (c >= QLatin1Char('0') && c <= QLatin1Char('9')) ||
                    (c >= QLatin1Char('a') && c <= QLatin1Char('f'));

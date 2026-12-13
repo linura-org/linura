@@ -778,6 +778,13 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
             self.assertEqual(
                 runner.failure_categories(b"private-wire-marker"), "unclassified"
             )
+            self.assertEqual(
+                runner.failure_categories(
+                    b"S21 replacement stage journal-checkpoint\n"
+                    b"S21 replacement stage private-wire-marker\n"
+                ),
+                "s21-replacement-journal-checkpoint",
+            )
             for category, marker in (
                 (
                     "native-auth-denied",
