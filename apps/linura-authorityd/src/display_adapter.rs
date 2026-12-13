@@ -344,24 +344,34 @@ impl IndependentDisplayVerifier for FreshSessionVerifier {
             .sequence
             .checked_add(1)
             .ok_or("display verifier sequence exhausted")?;
-        // Both canonical capabilities are projected from one coherent native
-        // sample, preserving its conservative boot-clock timestamp and expiry.
-        let (display, coverage) = self.channel.observe_display_pair(
-            material.topology(),
-            material.lock(),
-            self.sequence,
-        )?;
-        let session = self
-            .transitions
-            .observe_authoritative(
-                &material
-                    .topology()
-                    .session()
-                    .resource_id()
-                    .map_err(|e| e.to_string())?,
-                &CapabilityId::new("session.epoch.observe").map_err(|e| e.to_string())?,
-            )
+        let session_resource = material
+            .topology()
+            .session()
+            .resource_id()
             .map_err(|e| e.to_string())?;
+        let session_capability =
+            CapabilityId::new("session.epoch.observe").map_err(|e| e.to_string())?;
+        let (display, coverage, session) = std::thread::scope(|workers| {
+            let session_worker = std::thread::Builder::new()
+                .spawn_scoped(workers, || {
+                    self.transitions
+                        .observe_authoritative(&session_resource, &session_capability)
+                        .map_err(|e| e.to_string())
+                })
+                .map_err(|_| "display session verifier could not start")?;
+            // Both canonical capabilities come from one coherent native
+            // sample. Independently sample logind within the same budget.
+            let native = self.channel.observe_display_pair(
+                material.topology(),
+                material.lock(),
+                self.sequence,
+            );
+            let session = session_worker
+                .join()
+                .map_err(|_| "display session verifier failed");
+            let (display, coverage) = native?;
+            Ok::<_, String>((display, coverage, session??))
+        })?;
         let now = u64::try_from(
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)

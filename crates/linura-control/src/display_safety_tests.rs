@@ -403,6 +403,17 @@ fn restart_postcondition_requires_exact_lock_layout_and_all_new_native_facts() {
         )
     };
     assert!(verify(&after, &lock, 1200).is_ok());
+    let mut overlapping = after.clone();
+    overlapping.session.observed_at_unix_ms = 1250;
+    assert!(verify(&overlapping, &lock, 1200).is_ok());
+    overlapping
+        .session
+        .attributes
+        .insert("active".into(), ObservedValue::Bool(false));
+    assert_eq!(
+        verify(&overlapping, &lock, 1200),
+        Err(DisplaySafetyError::Session)
+    );
     assert_eq!(
         verify(&before, &lock, 900),
         Err(DisplaySafetyError::Postcondition)
