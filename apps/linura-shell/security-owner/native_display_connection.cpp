@@ -511,9 +511,9 @@ class NativeDisplayConnection::Impl final
     {
         static_cast<Capture *>(data)->invalid = true;
     }
-    bool sync()
+    bool sync(std::chrono::milliseconds budget = ProbeBudget)
     {
-        if (!healthy || !display || !manager || !waitForNativeWaylandReady(display, ProbeBudget)) {
+        if (!healthy || !display || !manager || !waitForNativeWaylandReady(display, budget)) {
             healthy = false;
             return false;
         }
@@ -610,7 +610,13 @@ bool NativeDisplayConnection::securityTransitionAllowed(bool currentlySecure)
 }
 std::optional<NativePinnedDisplaySample> NativeDisplayConnection::sample()
 {
-    if (!impl_->healthy || !impl_->manager)
+    return sample(ProbeBudget);
+}
+std::optional<NativePinnedDisplaySample>
+NativeDisplayConnection::sample(std::chrono::milliseconds budget)
+{
+    if (!impl_->healthy || !impl_->manager || budget <= std::chrono::milliseconds::zero() ||
+        budget > ProbeBudget)
         return std::nullopt;
     impl_->capture = std::make_unique<Impl::Capture>(*impl_);
     auto &capture = *impl_->capture;
@@ -626,7 +632,7 @@ std::optional<NativePinnedDisplaySample> NativeDisplayConnection::sample()
                                                               Impl::ordinaryCurrentPresentation};
     if (!capture.native ||
         linura_display_snapshot_v1_add_listener(capture.native, &listener, &capture) != 0 ||
-        !impl_->sync() || capture.invalid || !capture.done) {
+        !impl_->sync(budget) || capture.invalid || !capture.done) {
         impl_->healthy = false;
         return std::nullopt;
     }
