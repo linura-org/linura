@@ -183,8 +183,21 @@ def bounded_command(arguments: list[str], deadline: float) -> str:
                             raise RuntimeError(
                                 "S21 display control reply exceeds its bound"
                             )
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or process.wait(timeout=remaining) != 0:
+                    # The SSH or busctl reply may close stdout before exiting.
+                    # Wait for the same child's exit event under the original
+                    # budget and require its status before accepting any bytes.
+                    if process.poll() is None:
+                        child = os.pidfd_open(process.pid)
+                        try:
+                            selector.register(child, selectors.EVENT_READ)
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0 or not selector.select(remaining):
+                                raise RuntimeError(
+                                    "S21 display control deadline expired"
+                                )
+                        finally:
+                            os.close(child)
+                if time.monotonic() >= deadline or process.poll() != 0:
                     raise RuntimeError("S21 display control was refused")
                 return output.decode("ascii").strip()
             finally:
