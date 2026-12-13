@@ -189,6 +189,11 @@ fn own_display_query_stops_at_unavailable_or_wrong_owner_mechanisms_without_retr
 
 impl Fixture {
     fn new() -> Self {
+        let mode = id(DisplayMode::new(1920, 1080, 60000));
+        Self::with_modes(mode, mode)
+    }
+
+    fn with_modes(baseline_mode: DisplayMode, desired_mode: DisplayMode) -> Self {
         let epoch = id(SessionEpoch::new(
             id(BootId::new("abcd1234-1234-4567-89ab-0123456789ab")),
             1000,
@@ -209,16 +214,18 @@ impl Fixture {
             topology.clone(),
             vec![one.clone(), two.clone()],
         ));
-        let mode = id(DisplayMode::new(1920, 1080, 60000));
+        let mut modes = vec![baseline_mode, desired_mode];
+        modes.sort_unstable();
+        modes.dedup();
         let caps = vec![
             id(NativeOutputCapabilities::new(
                 one.clone(),
-                vec![mode],
+                modes.clone(),
                 false,
             )),
-            id(NativeOutputCapabilities::new(two.clone(), vec![mode], true)),
+            id(NativeOutputCapabilities::new(two.clone(), modes, true)),
         ];
-        let enabled = |output: DisplayOutputId, x| DisplayOutputLayout::Enabled {
+        let enabled = |output: DisplayOutputId, mode, x| DisplayOutputLayout::Enabled {
             output,
             mode,
             scale: id(DisplayScale::new(1000)),
@@ -230,12 +237,18 @@ impl Fixture {
         let before = id(DisplayLayout::new(
             &inventory,
             &caps,
-            vec![enabled(one.clone(), 0), enabled(two.clone(), 1920)],
+            vec![
+                enabled(one.clone(), baseline_mode, 0),
+                enabled(two.clone(), baseline_mode, 1920),
+            ],
         ));
         let desired = id(DisplayLayout::new(
             &inventory,
             &caps,
-            vec![enabled(one.clone(), -1920), enabled(two.clone(), 0)],
+            vec![
+                enabled(one.clone(), desired_mode, -1920),
+                enabled(two.clone(), desired_mode, 0),
+            ],
         ));
         let envelope = |provider, capability, resource, attributes| ObservationEnvelope {
             provider: id(ProviderId::new(provider)),
@@ -356,6 +369,25 @@ impl Fixture {
             1200,
             1400,
         )
+    }
+}
+
+#[test]
+fn protected_presentation_requires_both_target_and_recovery_modes_to_fit() {
+    let standard = id(DisplayMode::new(1920, 1080, 60000));
+    let within_limit = id(DisplayMode::new(3840, 2160, 60000));
+    let over_limit = id(DisplayMode::new(5120, 2160, 50000));
+    assert!(
+        Fixture::with_modes(standard, within_limit)
+            .review(1100)
+            .is_ok()
+    );
+    for (baseline, desired) in [(standard, over_limit), (over_limit, standard)] {
+        let fixture = Fixture::with_modes(baseline, desired);
+        assert_eq!(
+            fixture.review(1100),
+            Err(DisplaySafetyError::ProtectedFrameSize)
+        );
     }
 }
 

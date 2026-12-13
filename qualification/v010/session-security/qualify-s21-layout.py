@@ -22,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 CLIENT = "/usr/bin/linuractl "
 SOURCE = r"[0-9a-f]{40}"
 BOOT = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+MAX_PROTECTED_FRAME_PIXELS = 8 * 1024 * 1024
 MUTATION_CASES = (
     "unlocked-two-output-apply-keep",
     "locked-two-output-apply-keep",
@@ -258,16 +259,21 @@ def variant_layout(snapshot: dict[str, str], resource: str, case: str) -> str:
     if case == "layout-disable":
         right = [*right[:2], "disabled"]
     elif case == "layout-mirror":
-        common = set(output_modes(snapshot, 0)) & set(output_modes(snapshot, 1))
+        common = [
+            mode
+            for mode in set(output_modes(snapshot, 0)) & set(output_modes(snapshot, 1))
+            if mode[0] * mode[1] <= MAX_PROTECTED_FRAME_PIXELS
+        ]
         if not common:
-            raise RuntimeError("S21 mirror fixture lacks a shared native mode")
+            raise RuntimeError(
+                "S21 mirror fixture lacks a shared protected native mode"
+            )
         width, height, refresh = map(int, left[3:6])
-        selected = max(
+        selected = min(
             common,
             key=lambda mode: (
-                mode == (width, height, refresh),
-                mode[:2] == (width, height),
-                mode[0] * mode[1],
+                abs(mode[0] - width) + abs(mode[1] - height),
+                abs(mode[2] - refresh),
                 mode,
             ),
         )
