@@ -13,12 +13,14 @@ import json
 import os
 from pathlib import Path
 import selectors
+import signal
 import socket
 import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest.mock import ANY, MagicMock, Mock, call, patch
 
@@ -1961,6 +1963,35 @@ class DrmSampleTests(unittest.TestCase):
                         self.fail("substituted socket obtained a channel")
                 self.assertFalse(control.exists())
                 self.assertEqual(master.terminate.call_count, 2)
+
+    def test_console_requires_exit_after_reading_the_complete_reply(self):
+        adapter = drm._display_console_module()
+        pidfd_open = os.pidfd_open
+
+        def finish_child(pid):
+            child = pidfd_open(pid)
+            signal.pidfd_send_signal(child, signal.SIGUSR1)
+            return child
+
+        program = (
+            "import os, signal, sys\n"
+            "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1})\n"
+            "os.write(1, b'complete reply\\n')\n"
+            "os.close(1)\n"
+            "signal.sigwait({signal.SIGUSR1})\n"
+            "raise SystemExit(int(sys.argv[1]))\n"
+        )
+        arguments = [sys.executable, "-c", program]
+        with patch.object(adapter.os, "pidfd_open", side_effect=finish_child) as wait:
+            self.assertEqual(
+                adapter.bounded_command([*arguments, "0"], time.monotonic() + 2),
+                "complete reply",
+            )
+            with self.assertRaisesRegex(RuntimeError, "control was refused"):
+                adapter.bounded_command([*arguments, "9"], time.monotonic() + 2)
+            self.assertEqual(wait.call_count, 2)
+        with self.assertRaisesRegex(RuntimeError, "control deadline expired"):
+            adapter.bounded_command([*arguments, "0"], time.monotonic() + 0.25)
 
     def test_host_scanout_binds_the_disposable_guest_without_console_mutation(self):
         boot_id = BOOT.decode("ascii").strip()
