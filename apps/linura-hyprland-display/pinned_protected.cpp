@@ -56,7 +56,13 @@
 
 namespace Linura::HyprlandDisplay {
 namespace {
-std::optional<NativeFirstFrameGate::Receipt> readHandoffComparison(const Correlation &, bool);
+struct NativeHandoffComparison final
+{
+    NativeFirstFrameGate::Receipt receipt;
+    std::vector<NativeFirstFrameGate::Output> commits;
+    std::vector<NativeFirstFrameGate::NativeScanout> kernel;
+};
+std::optional<NativeHandoffComparison> readHandoffComparison(const Correlation &, bool);
 }
 
 namespace {
@@ -1706,22 +1712,20 @@ class PinnedScene final : public ProtectedScene
         auto grant =
             data->ordinaryRelease
                 ? receiveOrdinaryCompletionGrant(std::move(descriptor), digest,
-                                                 data->nativeReleaseParent, data->bound, *physical)
+                                                 data->nativeReleaseParent, data->bound,
+                                                 physical->receipt)
                 : receiveOriginalCompletionGrant(std::move(descriptor), digest,
-                                                 data->nativeReleaseParent, data->bound, *physical);
+                                                 data->nativeReleaseParent, data->bound,
+                                                 physical->receipt);
         if (!grant)
             return refuse("compositor-ordinary-transfer-grant");
         const auto before = readHandoffComparison(*data->terminalBound, data->ordinaryRelease);
         const auto clock = compositorClock();
-        const auto history = data->ordinaryRelease
-                                 ? nativeOrdinaryOutputHighWater(data->bound, data->stableInventory)
-                                 : nativeOutputHighWater(data->bound, data->stableInventory);
-        const auto kernel = data->ordinaryRelease
-                                ? nativeOrdinaryFrameKernel(data->bound, data->stableInventory)
-                                : nativeFirstFrameKernel(data->bound, data->stableInventory);
-        auto current = before && clock && history && kernel
-                           ? NativeCurrentFrameGate::arm(
-                                 {data->stableInventory, *before, *clock, *history, *kernel})
+        // Arm from the complete native samples just compared on this stack.
+        // Both sources are independently sampled again after the Root spend.
+        auto current = before && clock
+                           ? NativeCurrentFrameGate::arm({data->stableInventory, before->receipt,
+                                                          *clock, before->commits, before->kernel})
                            : std::nullopt;
         if (!current || inputRetirement.phase() != ProtectedInputRetirement::Phase::Private ||
             !data->refresh() || data->mutationFault || data->ownerLost || heldInput().any)
@@ -2551,8 +2555,8 @@ std::optional<OriginalRestorationFrame> originalRestorationFrame(Monitor::CMonit
                                     surface->frame.completedCommit(), data->postWriteEpoch};
 }
 namespace {
-std::optional<NativeFirstFrameGate::Receipt> readHandoffComparison(const Correlation &terminal,
-                                                                   bool ordinary)
+std::optional<NativeHandoffComparison> readHandoffComparison(const Correlation &terminal,
+                                                             bool ordinary)
 {
     const auto data = mutationFence;
     auto *backend = nativeBackend();
@@ -2569,7 +2573,7 @@ std::optional<NativeFirstFrameGate::Receipt> readHandoffComparison(const Correla
         data->mutationFault || heldInput().any || !data->refresh() || data->ownerLost ||
         data->mutationFault || !grantLive())
         return std::nullopt;
-    const auto refuse = [&]() -> std::optional<NativeFirstFrameGate::Receipt> {
+    const auto refuse = [&]() -> std::optional<NativeHandoffComparison> {
         data->mutationFault = true;
         data->nativeReleaseGate->fault();
         data->damage();
@@ -2579,10 +2583,10 @@ std::optional<NativeFirstFrameGate::Receipt> readHandoffComparison(const Correla
     const auto before = backend->snapshot();
     if (!before || *before != held)
         return refuse();
-    const auto kernel = ordinary ? nativeOrdinaryFrameKernel(data->bound, held)
-                                 : nativeFirstFrameKernel(data->bound, held);
-    const auto commits = ordinary ? nativeOrdinaryOutputHighWater(data->bound, held)
-                                  : nativeOutputHighWater(data->bound, held);
+    auto kernel = ordinary ? nativeOrdinaryFrameKernel(data->bound, held)
+                           : nativeFirstFrameKernel(data->bound, held);
+    auto commits = ordinary ? nativeOrdinaryOutputHighWater(data->bound, held)
+                            : nativeOutputHighWater(data->bound, held);
     if (!kernel || !commits || held.heads.size() != data->surfaces.size())
         return refuse();
     std::vector<NativeFirstFrameGate::NativeFrame> frames;
@@ -2624,14 +2628,22 @@ std::optional<NativeFirstFrameGate::Receipt> readHandoffComparison(const Correla
     const auto finished = compositorClock();
     if (!finished || !gate.retain(held, *finished))
         return refuse();
-    return result;
+    if (!result)
+        return std::nullopt;
+    return NativeHandoffComparison{*result, std::move(*commits), std::move(*kernel)};
+}
+std::optional<NativeFirstFrameGate::Receipt> readHandoffReceipt(const Correlation &terminal,
+                                                              bool ordinary)
+{
+    const auto comparison = readHandoffComparison(terminal, ordinary);
+    return comparison ? std::optional{comparison->receipt} : std::nullopt;
 }
 } // namespace
 
 std::optional<NativeFirstFrameGate::Receipt>
 readNativeHandoffComparison(const Correlation &terminal)
 {
-    return readHandoffComparison(terminal, false);
+    return readHandoffReceipt(terminal, false);
 }
 
 namespace {
@@ -2649,7 +2661,7 @@ std::optional<std::string> ordinaryPresentation(bool current)
     if (current && review && review != data)
         return {};
     const auto receipt =
-        current ? readNativeCurrentComparison() : readHandoffComparison(*data->terminalBound, true);
+        current ? readNativeCurrentComparison() : readHandoffReceipt(*data->terminalBound, true);
     if (!receipt || receipt->postWriteEpoch != data->postWriteEpoch ||
         receipt->completedCount != data->stableInventory.heads.size() ||
         (current ? !data->completionGrant->live() : !data->ordinaryGrant->live()))
