@@ -111,7 +111,7 @@ void DisplayTransaction::timerStopped()
 {
     restore();
     if (draining_)
-        dispatchRestore(); // No future timer tick can complete a pending drain.
+        abandonRestoration();
 }
 std::unique_ptr<DisplayTransaction>
 DisplayTransaction::start(Backend &backend, const Correlation &correlation, const Layout &baseline,
@@ -316,28 +316,34 @@ void DisplayTransaction::restore(RestorationCause cause)
 }
 void DisplayTransaction::dispatchRestore()
 {
-    const auto previous = std::exchange(draining_, std::nullopt);
     try {
         const auto sample = backend_.snapshot();
-        if (!sample || (previous && *previous != *sample) || !scopeMatches(*sample) ||
+        if (!sample || (draining_ && draining_->inventory != *sample) || !scopeMatches(*sample) ||
             !validLayout(baseline_, *sample)) {
-            protection_->abandonRestore();
-            phase_ = Phase::RecoveryFailed;
+            abandonRestoration();
             return;
         }
         const auto readiness = protection_->prepareRestore();
-        if (readiness == MutationProtection::RestoreReadiness::FlipPending && !previous) {
-            // Yield once to the existing independent timer. No polling, nested
-            // dispatch, new decision window or replay of a partially issued write.
-            draining_ = *sample;
+        if (readiness == MutationProtection::RestoreReadiness::FlipPending) {
+            const auto now = backend_.clock();
+            if (!now || now->unixMs < armed_.unixMs || now->bootMs < armed_.bootMs ||
+                (draining_ && !drainCurrent(now))) {
+                abandonRestoration();
+                return;
+            }
+            // Another output may still have the original flip pending. Keep
+            // the first inventory and clocks until the final native event.
+            if (!draining_)
+                draining_.emplace(PresentationDrain{*sample, *now});
             return;
         }
         if (readiness != MutationProtection::RestoreReadiness::Ready ||
+            (draining_ && !drainCurrent(backend_.clock())) ||
             !protection_->beginWrite(MutationProtection::Write::Restore, *sample)) {
-            protection_->abandonRestore();
-            phase_ = Phase::RecoveryFailed;
+            abandonRestoration();
             return;
         }
+        draining_.reset();
         bool restored = false;
         restoreDispatched_ = true;
         try {
@@ -349,11 +355,23 @@ void DisplayTransaction::dispatchRestore()
         if (!restored)
             phase_ = Phase::RecoveryFailed;
     } catch (...) {
-        protection_->abandonRestore();
-        phase_ = Phase::RecoveryFailed;
+        abandonRestoration();
     }
     // Even a successful acknowledgement remains Restoring. A later snapshot is
     // required; Rust independently verifies again before durable retirement.
+}
+bool DisplayTransaction::drainCurrent(std::optional<ClockSample> now) const
+{
+    return draining_ && now && now->unixMs >= draining_->started.unixMs &&
+           now->bootMs >= draining_->started.bootMs &&
+           now->unixMs - draining_->started.unixMs < PresentationDrainMs &&
+           now->bootMs - draining_->started.bootMs < PresentationDrainMs;
+}
+void DisplayTransaction::abandonRestoration() noexcept
+{
+    draining_.reset();
+    protection_->abandonRestore();
+    phase_ = Phase::RecoveryFailed;
 }
 bool DisplayTransaction::requestRestore(const Correlation &bound, ClockSample now)
 {
@@ -393,8 +411,9 @@ void DisplayTransaction::verifyRestoration()
 void DisplayTransaction::tick(std::optional<ClockSample> now)
 {
     if (phase_ == Phase::Restoring && draining_) {
-        dispatchRestore();
-        return; // A separate post-write observation is still mandatory.
+        if (!drainCurrent(now))
+            abandonRestoration();
+        return;
     }
     bool healthy = false;
     try {
@@ -409,6 +428,16 @@ void DisplayTransaction::tick(std::optional<ClockSample> now)
                                 : RestorationCause::SafetyCompensation);
     } else
         verifyRestoration();
+}
+void DisplayTransaction::presentationChanged()
+{
+    if (phase_ != Phase::Restoring)
+        return;
+    if (draining_) {
+        dispatchRestore();
+        return; // A separate post-write observation is still mandatory.
+    }
+    verifyRestoration();
 }
 DisplayTransaction::Phase DisplayTransaction::phase() const noexcept
 {

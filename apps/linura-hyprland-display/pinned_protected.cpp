@@ -1868,19 +1868,31 @@ class PinnedScene final : public ProtectedScene
         surface.present = monitor->m_output->events.present.listen(
             [weak, key](const Aquamarine::IOutput::SPresentEvent &event) {
                 const auto live = weak.lock();
-                if (!live || !live->refresh())
+                if (!live)
+                    return;
+                const bool hardwareCompleted = event.presented &&
+                    (event.flags & Aquamarine::IOutput::AQ_OUTPUT_PRESENT_HW_COMPLETION);
+                const auto wakeRecovery = [&] {
+                    if (live == mutationFence)
+                        if (auto *service = nativeTransactions())
+                            service->nativePresentationChanged();
+                };
+                // A drained pre-write flip has deliberately retired its frame
+                // identity. Wake the reserved comparison, never adopt that frame.
+                if (hardwareCompleted && live->drainingRestore)
+                    wakeRecovery();
+                if (!live->refresh())
                     return;
                 auto &surface = live->surfaces.at(key);
-                const auto presentation = surface.frame.presented(
-                    event.commitID,
-                    event.presented &&
-                        (event.flags & Aquamarine::IOutput::AQ_OUTPUT_PRESENT_HW_COMPLETION));
+                const auto presentation = surface.frame.presented(event.commitID, hardwareCompleted);
                 if (presentation == ProtectedFrame::Presentation::Failed) {
                     live->reportFailure("compositor-frame-present");
                     live->cancelInput();
                     live->damage();
                     return;
                 }
+                if (presentation == ProtectedFrame::Presentation::Safety)
+                    wakeRecovery();
                 if (presentation != ProtectedFrame::Presentation::Content)
                     return;
                 if (!live->interactiveContent())

@@ -149,6 +149,8 @@ class DisplayTransaction final
     enum class Phase { Pending, Restoring, Confirmed, Restored, RecoveryFailed };
     enum class RestorationCause { SafetyCompensation, ExplicitRevert, ConfirmationExpired };
     static constexpr std::uint64_t WindowMs = 15'000;
+    // Maximum wait for already submitted flips after compensation is reserved.
+    static constexpr std::uint64_t PresentationDrainMs = 50;
     static constexpr std::size_t MaxHeads = 16, MaxModes = 128;
 
     DisplayTransaction(const DisplayTransaction &) = delete;
@@ -168,6 +170,7 @@ class DisplayTransaction final
     void restore();
     void timerStopped();
     void tick(std::optional<ClockSample> now);
+    void presentationChanged();
     [[nodiscard]] Phase phase() const noexcept;
     [[nodiscard]] bool restoredBy(RestorationCause cause) const noexcept;
     [[nodiscard]] bool fenced() const noexcept;
@@ -184,6 +187,8 @@ class DisplayTransaction final
     [[nodiscard]] bool matches(const Layout &, const Snapshot &) const;
     void restore(RestorationCause);
     void dispatchRestore();
+    [[nodiscard]] bool drainCurrent(std::optional<ClockSample>) const;
+    void abandonRestoration() noexcept;
     void verifyRestoration();
     Backend &backend_;
     std::shared_ptr<MutationProtection> protection_;
@@ -194,7 +199,12 @@ class DisplayTransaction final
     std::uint64_t deadlineBootMs_ = 0;
     Phase phase_ = Phase::Pending;
     RestorationCause restorationCause_ = RestorationCause::SafetyCompensation;
-    std::optional<Snapshot> draining_;
+    struct PresentationDrain final
+    {
+        Snapshot inventory;
+        ClockSample started;
+    };
+    std::optional<PresentationDrain> draining_;
     bool restoreDispatched_ = false;
     bool secureSeen_ = false;
 };

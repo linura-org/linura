@@ -46,6 +46,9 @@ class CompositorDisplayService final
                                              std::string_view);
     [[nodiscard]] bool restore(const Correlation &);
     [[nodiscard]] bool fenced() const noexcept;
+    // A native presentation notification schedules a comparison outside the
+    // backend callback. Only the reserved transaction can issue compensation.
+    void nativePresentationChanged() noexcept;
 
   private:
     struct Reservation final
@@ -55,6 +58,7 @@ class CompositorDisplayService final
         Phase phase = Phase::Pending;
     };
     static int onTimer(int descriptor, std::uint32_t events, void *data) noexcept;
+    static void onPresentationIdle(void *data) noexcept;
     [[nodiscard]] bool armTimer();
     void tick() noexcept;
     void recordPhase();
@@ -62,6 +66,7 @@ class CompositorDisplayService final
     wl_event_loop &loop_;
     int timer_ = -1;
     wl_event_source *source_ = nullptr;
+    wl_event_source *presentationIdle_ = nullptr;
     std::map<std::string, Reservation> reservations_;
     std::set<std::string> dispatches_;
     std::unique_ptr<DisplayTransaction> active_;
