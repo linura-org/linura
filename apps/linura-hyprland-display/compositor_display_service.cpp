@@ -55,6 +55,8 @@ CompositorDisplayService::CompositorDisplayService(wl_event_loop &loop, Backend 
 }
 CompositorDisplayService::~CompositorDisplayService()
 {
+    if (presentationIdle_)
+        wl_event_source_remove(presentationIdle_);
     // The attempt's destructor reserves compensation before the independent
     // timer is removed. This cannot promise recovery after compositor SIGKILL.
     active_.reset();
@@ -180,6 +182,20 @@ bool CompositorDisplayService::restore(const Correlation &correlation)
 bool CompositorDisplayService::fenced() const noexcept
 {
     return starting_ || (active_ && active_->fenced());
+}
+void CompositorDisplayService::nativePresentationChanged() noexcept
+{
+    if (!presentationIdle_ && active_ && active_->phase() == DisplayTransaction::Phase::Restoring)
+        presentationIdle_ = wl_event_loop_add_idle(&loop_, onPresentationIdle, this);
+}
+void CompositorDisplayService::onPresentationIdle(void *data) noexcept
+{
+    auto &self = *static_cast<CompositorDisplayService *>(data);
+    self.presentationIdle_ = nullptr;
+    if (self.active_) {
+        self.active_->presentationChanged();
+        self.recordPhase();
+    }
 }
 void CompositorDisplayService::recordPhase()
 {

@@ -133,7 +133,7 @@ void independentTimerAfterClientDeath()
     }
     wl_event_loop_destroy(loop);
 }
-void onlyTheIndependentTimerResumesReservedRestoration()
+void onlyNativePresentationResumesReservedRestoration()
 {
     using Phase = CompositorDisplayService::Phase;
     using Ready = MutationProtection::RestoreReadiness;
@@ -161,6 +161,11 @@ void onlyTheIndependentTimerResumesReservedRestoration()
         assert(begin(service, native, correlation, baseline, desired) ==
                CompositorDisplayService::Begin::Existing);
         assert(service.status(correlation) == Phase::Restoring && native.writes == 1);
+        service.nativePresentationChanged();
+        service.nativePresentationChanged();
+        assert(native.writes == 1); // No nested write in the hardware event callback.
+        wl_event_loop_dispatch_idle(loop);
+        assert(service.status(correlation) == Phase::Restoring && native.writes == 2);
         while (service.status(correlation) == Phase::Restoring &&
                compositorClock()->bootMs < deadline)
             assert(wl_event_loop_dispatch(loop, 100) == 0);
@@ -318,7 +323,7 @@ void replacementKeepsExactPriorTerminalStatus()
 int main()
 {
     independentTimerAfterClientDeath();
-    onlyTheIndependentTimerResumesReservedRestoration();
+    onlyNativePresentationResumesReservedRestoration();
     admissionAndReservationLimits();
     rejectedReservationLimitsWithoutNativeWrite();
     exclusionPrecedesEveryInitialBackendCallback();

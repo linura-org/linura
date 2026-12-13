@@ -657,6 +657,8 @@ void lockedRestoreWaitsForTheOutstandingFlipOnlyBeforeDispatch()
         assert(attempt && native.writes == 1);
         protection->readiness = Ready::FlipPending;
         protection->restorePresented = false;
+        if (cause == Cause::ConfirmationExpired)
+            native.now = ClockSample{115'000, 65'000};
         if (cause == Cause::ExplicitRevert)
             assert(attempt->requestRestore(Bound, Start));
         else if (cause == Cause::SafetyCompensation) {
@@ -668,15 +670,23 @@ void lockedRestoreWaitsForTheOutstandingFlipOnlyBeforeDispatch()
         assert(native.writes == 1 && protection->restores == 0 && protection->restoreProbes == 1);
         assert(!attempt->confirm(Bound, Start) && !attempt->requestRestore(Bound, Start));
         attempt->restore();
+        // The periodic watchdog can fire before either connector completes.
+        ++native.now.unixMs;
+        ++native.now.bootMs;
+        attempt->tick(native.now);
         assert(protection->restoreProbes == 1);
+        // The first connector completed while the second one was still busy.
+        attempt->presentationChanged();
+        assert(attempt->phase() == Phase::Restoring && native.writes == 1);
+        assert(protection->restoreProbes == 2);
         protection->readiness = Ready::Ready;
-        attempt->tick(ClockSample{115'050, 65'050});
+        attempt->presentationChanged();
         assert(native.baseline() == baseline && native.restores == 1 && protection->restores == 1);
-        assert(protection->ends == 2 && protection->restoreProbes == 2);
-        attempt->tick(Start);
+        assert(protection->ends == 2 && protection->restoreProbes == 3);
+        attempt->presentationChanged();
         assert(attempt->phase() == Phase::Restoring && !attempt->restoredBy(cause));
         protection->restorePresented = true;
-        attempt->tick(Start);
+        attempt->presentationChanged();
         assert(attempt->restoredBy(cause) && native.inhibited && attempt->fenced());
         assert(native.restores == 1 && protection->abandoned == 0 && protection->releases == 0);
     }
@@ -685,7 +695,7 @@ void lockedRestoreWaitsForTheOutstandingFlipOnlyBeforeDispatch()
 void stalledFlipOrChangedInventoryCannotWriteOrClaimRestoration()
 {
     using Ready = MutationProtection::RestoreReadiness;
-    for (int fault = 0; fault != 8; ++fault) {
+    for (int fault = 0; fault != 11; ++fault) {
         Fixture native;
         const auto before = native.facts;
         const auto protection = std::make_shared<Test::MutationFixture>();
@@ -693,7 +703,8 @@ void stalledFlipOrChangedInventoryCannotWriteOrClaimRestoration()
                                                  before, Start, protection);
         assert(attempt);
         protection->readiness = Ready::FlipPending;
-        attempt->tick(ClockSample{115'000, 65'000});
+        native.now = ClockSample{115'000, 65'000};
+        attempt->tick(native.now);
         assert(attempt->phase() == DisplayTransaction::Phase::Restoring && !native.restores);
         if (fault == 1)
             protection->readiness = Ready::Unavailable;
@@ -714,13 +725,24 @@ void stalledFlipOrChangedInventoryCannotWriteOrClaimRestoration()
             assert(protection->abandoned == 1);
             protection->readiness = Ready::Ready;
         }
-        attempt->tick(ClockSample{115'050, 65'050});
+        if (fault == 0)
+            attempt->tick(ClockSample{115'050, 65'050});
+        else {
+            if (fault == 8)
+                native.now.unixMs += DisplayTransaction::PresentationDrainMs;
+            if (fault == 9)
+                native.now.bootMs += DisplayTransaction::PresentationDrainMs;
+            if (fault == 10)
+                --native.now.bootMs;
+            attempt->presentationChanged();
+        }
         assert(attempt->phase() == DisplayTransaction::Phase::RecoveryFailed);
         assert(protection->abandoned == 1 && !protection->restores);
         native.available = true;
         native.facts = before; // A later matching observation cannot replace the skipped write.
         protection->readiness = Ready::Ready;
         attempt->restore();
+        attempt->presentationChanged();
         attempt->tick(Start);
         assert(attempt->phase() == DisplayTransaction::Phase::RecoveryFailed && attempt->fenced());
         attempt.reset();
