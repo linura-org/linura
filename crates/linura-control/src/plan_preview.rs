@@ -656,6 +656,18 @@ impl PlanPreviewControl {
         self.coordinator.observe(request)
     }
 
+    pub(crate) fn observe_independent_pair(
+        &mut self,
+        first: &ObservationRequest,
+        second: &ObservationRequest,
+        deadline: std::time::Instant,
+    ) -> Result<(ObservationEnvelope, ObservationEnvelope), ObservationControlError> {
+        let (first, second) = self
+            .coordinator
+            .observe_independent_pair(first, second, deadline)?;
+        Ok((first.observation, second.observation))
+    }
+
     pub fn graph_snapshot(&self) -> Result<SystemGraph, ObservationControlError> {
         self.coordinator.graph_snapshot()
     }

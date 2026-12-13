@@ -11,6 +11,7 @@ use linura_observation::{
 };
 use linura_protocol::ObservationRequest;
 use linura_transaction::TransactionSnapshot;
+use std::time::{Duration, Instant};
 pub(super) mod proof;
 pub use proof::OrdinaryDisplayHandoffVerification;
 
@@ -154,29 +155,40 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             io::stderr(),
             "linura-s21-display: control-ordinary-spend-read"
         );
-        let display = observe(
-            self,
-            &query(
-                DISPLAY_PROVIDER,
-                DISPLAY_OUTPUTS_CAPABILITY,
-                scope
-                    .topology()
-                    .resource_id()
-                    .map_err(|_| invalid_original())?,
-            )?,
-        )?;
-        let session = observe(
-            self,
-            &query(
-                "logind",
-                "session.epoch.observe",
-                scope
-                    .topology()
-                    .session()
-                    .resource_id()
-                    .map_err(|_| invalid_original())?,
-            )?,
-        )?;
+        let started = Instant::now();
+        let now = now_ms()?;
+        let root_facts = DisplayOrdinaryReleaseFacts::from_envelope(&root, &scope, now)
+            .map_err(|_| unavailable_at("Root spend comparison"))?;
+        let remaining = root
+            .observed_at_unix_ms
+            .checked_add(root.valid_for_ms)
+            .and_then(|expiry| expiry.checked_sub(now))
+            .ok_or_else(|| unavailable_at("Root spend comparison"))?;
+        // The layout and the logind session are independent reads. Both still
+        // fall between the Root spend and the unchanged frame revalidation.
+        let (display, session) = self
+            .previews
+            .observe_independent_pair(
+                &query(
+                    DISPLAY_PROVIDER,
+                    DISPLAY_OUTPUTS_CAPABILITY,
+                    scope
+                        .topology()
+                        .resource_id()
+                        .map_err(|_| invalid_original())?,
+                )?,
+                &query(
+                    "logind",
+                    "session.epoch.observe",
+                    scope
+                        .topology()
+                        .session()
+                        .resource_id()
+                        .map_err(|_| invalid_original())?,
+                )?,
+                started + Duration::from_millis(remaining),
+            )
+            .map_err(|_| unavailable_at("independent layout and logind session reads"))?;
         let coverage = observe(
             self,
             &query(
@@ -198,7 +210,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             "linura-s21-display: control-ordinary-frame-read"
         );
         let now = now_ms()?;
-        let root_facts = DisplayOrdinaryReleaseFacts::from_envelope(&root, &scope, now)
+        root.require_current(now)
             .map_err(|_| unavailable_at("Root spend comparison"))?;
         let native = DisplayOrdinaryHandoffFacts::from_envelope(&frames, &scope, now)
             .map_err(|_| unavailable_at("native first-frame comparison"))?;
