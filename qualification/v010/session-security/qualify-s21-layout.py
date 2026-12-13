@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 import hashlib
 import importlib.util
 import json
@@ -2258,8 +2259,8 @@ def run(args: argparse.Namespace) -> dict:
     guest.ssh = drm._guest_ssh(args)[:-1]
     identity = console._process_identity(args.qemu_pid)
 
-    def observe(deadline: float | None = None) -> dict:
-        value = drm._host_scanout(args, deadline)
+    def observe(deadline: float | None = None, *, ssh: list[str] | None = None) -> dict:
+        value = drm._host_scanout(args, deadline, ssh=ssh)
         if console._process_identity(args.qemu_pid) != identity:
             raise RuntimeError("S21 QEMU lifetime changed across display observations")
         return value
@@ -2655,18 +2656,21 @@ def run(args: argparse.Namespace) -> dict:
                 or storage_case
                 or owner_loss
             ):
-                released = ordinary_release(
-                    guest,
-                    native,
-                    observe,
-                    late_keep["after"] if late_keep is not None else terminal,
-                    pending["request_id"],
-                    lock_resource,
-                    protected_input,
-                    response,
-                    ORDINARY_RESTART_POINTS.get(args.case),
-                    timing=args.diagnostic_ordinary_release,
-                )
+                with drm.ordinary_ssh(args) as transport:
+                    ordinary_guest = native.Guest(args.ssh_identity)
+                    ordinary_guest.ssh = transport
+                    released = ordinary_release(
+                        ordinary_guest,
+                        native,
+                        partial(observe, ssh=transport),
+                        late_keep["after"] if late_keep is not None else terminal,
+                        pending["request_id"],
+                        lock_resource,
+                        protected_input,
+                        response,
+                        ORDINARY_RESTART_POINTS.get(args.case),
+                        timing=args.diagnostic_ordinary_release,
+                    )
             if args.case in (
                 ROOT_REPLACEMENT_CASE,
                 COMPOSITOR_KEPT_CASE,

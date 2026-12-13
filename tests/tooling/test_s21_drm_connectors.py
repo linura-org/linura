@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import selectors
+import socket
 import struct
 import subprocess
 import sys
@@ -1055,6 +1056,73 @@ os._exit(0)
             "shared-reference-retirement-and-bounded-archival", missing_variants
         )
 
+    def test_single_case_diagnostic_uses_canonical_validation_without_level_a(self):
+        spec = importlib.util.spec_from_file_location(
+            "s21_verify",
+            ROOT
+            / "qualification/v010/session-security/verify-s21-layout-observations.py",
+        )
+        assert spec and spec.loader
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        args = ["verify", "--source-sha", SOURCE_SHA]
+        for binding in (
+            "substrate",
+            "bundle",
+            "compositor",
+            "integration",
+            "authority",
+            "executor",
+            "observer",
+        ):
+            args.extend((f"--{binding}-sha256", "a" * 64))
+        with tempfile.TemporaryDirectory() as work:
+            args.extend(("--observations", work))
+            path = Path(work) / "layout-scale.json"
+            path.write_text('{"schema":1}', encoding="ascii")
+            path.chmod(0o600)
+            diagnostic = args + ["--diagnostic-case", "layout-scale"]
+            output = io.StringIO()
+            with (
+                patch.object(sys, "argv", diagnostic),
+                patch.object(sys, "stdout", output),
+                patch.object(
+                    verifier, "validate_case", return_value="boot"
+                ) as validate,
+                patch.object(verifier, "level_a_coverage") as acceptance,
+            ):
+                verifier.main()
+                acceptance.assert_not_called()
+                validate.assert_called_once()
+                self.assertEqual(validate.call_args.args[4], "layout-scale")
+            value = json.loads(output.getvalue())
+            self.assertEqual(value["claim"], "s21-single-case-diagnostic-only")
+            self.assertEqual(set(value["diagnostic_case"]), {"layout-scale"})
+            with (
+                patch.object(sys, "argv", diagnostic),
+                self.assertRaisesRegex(SystemExit, "differs from its source"),
+            ):
+                verifier.main()
+            with (
+                patch.object(sys, "argv", args + ["--diagnostic-case", "unknown"]),
+                self.assertRaisesRegex(SystemExit, "outside the canonical inventory"),
+            ):
+                verifier.main()
+            with (
+                patch.object(sys, "argv", diagnostic + ["--require-level-a"]),
+                patch.object(sys, "stderr", io.StringIO()),
+                self.assertRaises(SystemExit) as conflict,
+            ):
+                verifier.main()
+            self.assertEqual(conflict.exception.code, 2)
+            extra = Path(work) / "layout-transform.json"
+            extra.write_text('{"schema":1}', encoding="ascii")
+            with (
+                patch.object(sys, "argv", diagnostic),
+                self.assertRaisesRegex(SystemExit, "unknown entry"),
+            ):
+                verifier.main()
+
     def test_unlocked_diagnostic_repetitions_cannot_be_level_a_evidence(self):
         root = ROOT / "qualification/v010/session-security"
         script = importlib.util.spec_from_file_location(
@@ -1820,6 +1888,54 @@ class DrmSampleTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "expired"):
                         drm.sample(SOURCE_SHA, scanout=True)
 
+    def test_ordinary_ssh_binds_private_transport_and_cleans_up_on_refusal(self):
+        with (
+            tempfile.TemporaryDirectory() as work,
+            socket.socket(socket.AF_UNIX) as listener,
+        ):
+            args = Namespace(qmp_socket=Path(work) / "qmp.sock")
+            master = MagicMock()
+            master.poll.return_value = None
+            process = MagicMock()
+            process.__enter__.return_value = master
+            control = None
+
+            def start(command, **_):
+                nonlocal control
+                option = next(
+                    flag for flag in command if flag.startswith("ControlPath=")
+                )
+                control = Path(option.removeprefix("ControlPath="))
+                self.assertEqual(control.parent.parent, args.qmp_socket.parent)
+                self.assertEqual(control.parent.stat().st_mode & 0o777, 0o700)
+                if refused:
+                    control.write_text("substituted socket")
+                else:
+                    listener.bind(str(control))
+                    control.chmod(0o600)
+                return process
+
+            base = ["/usr/bin/ssh", "linura@127.0.0.1", drm.GUEST_OBSERVER]
+            with (
+                patch.object(drm, "_guest_ssh", return_value=base),
+                patch.object(drm.subprocess, "Popen", side_effect=start) as launch,
+            ):
+                refused = False
+                with drm.ordinary_ssh(args) as transport:
+                    self.assertIn("ProxyCommand=/usr/bin/false", transport)
+                    self.assertEqual(transport[-1], base[-2])
+                    self.assertNotIn("-M", transport)
+                    self.assertIn("-M", launch.call_args.args[0])
+                    self.assertIn("-N", launch.call_args.args[0])
+                self.assertIsNotNone(control)
+                self.assertFalse(control.exists())
+                refused = True
+                with self.assertRaisesRegex(RuntimeError, "socket is untrusted"):
+                    with drm.ordinary_ssh(args):
+                        self.fail("substituted socket obtained a channel")
+                self.assertFalse(control.exists())
+                self.assertEqual(master.terminate.call_count, 2)
+
     def test_host_scanout_binds_the_disposable_guest_without_console_mutation(self):
         boot_id = BOOT.decode("ascii").strip()
         mode = dict(
@@ -1875,6 +1991,14 @@ class DrmSampleTests(unittest.TestCase):
                 console.require_disposable_launch.assert_called_once_with(deadline)
                 console.require_current.assert_called_once_with(deadline)
                 console.change.assert_not_called()
+                transport = command[:-1] + ["-o", "ProxyCommand=/usr/bin/false"]
+                self.assertEqual(
+                    drm._host_scanout(args, deadline, ssh=transport), report
+                )
+                self.assertEqual(
+                    adapter.bounded_command.call_args.args,
+                    (transport + [drm.GUEST_OBSERVER + " observe-scanout"], deadline),
+                )
                 for wrong in (
                     dict(report, source_sha="f" * 40),
                     dict(report, boot_id="33332222-1234-4567-89ab-0123456789ab"),

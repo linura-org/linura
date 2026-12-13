@@ -2077,6 +2077,7 @@ TOOLCHAIN_DATA_ENV_KEYS = frozenset(
         "SHARD_ID",
         "SHARD_ROOT",
         "SOURCE_SHA",
+        "S21_DIAGNOSTIC_CASE",
         "S21_DIAGNOSTIC_ORDINARY_RELEASE",
         "S21_DIAGNOSTIC_UNLOCKED",
         "S21_EXPLICIT_SOURCE",
@@ -3620,7 +3621,8 @@ def check(root: Path = ROOT) -> list[str]:
     )
     runtime_job_condition = (
         "${{ github.event_name != 'workflow_dispatch' || "
-        "(!inputs.s21_diagnostic_unlocked && !inputs.s21_diagnostic_ordinary_release) }}"
+        "(!inputs.s21_diagnostic_unlocked && !inputs.s21_diagnostic_ordinary_release "
+        "&& !inputs.s21_diagnostic_case) }}"
     )
     for job_name, assertion in (
         ("substrate", "Assert exact source and substrate contract"),
@@ -3719,13 +3721,21 @@ def check(root: Path = ROOT) -> list[str]:
             "  exit 0",
             "fi",
         )
+    ) + (
+        'if [[ -n "$S21_DIAGNOSTIC_CASE" ]]; then',
+        '  evidence="$LINURA_WORK_DIR/s21-single-case-diagnostic"',
+        '  install -d -m 0700 "$evidence"',
+        '  run_layout_case "$S21_DIAGNOSTIC_CASE" "$S21_DIAGNOSTIC_CASE"',
+        "  exit 0",
+        "fi",
     )
     require(
         re.findall(r"(?m)^    if: (.+)$", layout_cases)
         == [
             "${{ github.event_name == 'workflow_dispatch' && "
             "(inputs.s21_native_layout || inputs.s21_require_level_a || "
-            "inputs.s21_diagnostic_unlocked || inputs.s21_diagnostic_ordinary_release) }}"
+            "inputs.s21_diagnostic_unlocked || inputs.s21_diagnostic_ordinary_release "
+            "|| inputs.s21_diagnostic_case) }}"
         ]
         and re.findall(r"(?m)^    needs: (.+)$", layout_cases)
         == ["[substrate, display-build]"]
@@ -3733,11 +3743,27 @@ def check(root: Path = ROOT) -> list[str]:
             layout_cases, 4, "ref: ${{ inputs.source_sha || github.sha }}"
         )
         and step_is_unconditional(layout_source, 4)
-        and executable_run_block(layout_source, 4)[:3]
+        and "S21_DIAGNOSTIC_CASE: ${{ inputs.s21_diagnostic_case }}"
+        in (layout_source or "")
+        and executable_run_block(layout_source, 4)
         == (
             "set -euo pipefail",
             '[[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]',
             'test "$(git rev-parse HEAD)" = "$SOURCE_SHA"',
+            'if [[ "$S21_DIAGNOSTIC_UNLOCKED" == true || '
+            '"$S21_DIAGNOSTIC_ORDINARY_RELEASE" == true || -n "$S21_DIAGNOSTIC_CASE" ]]; then',
+            '  test "$S21_DIAGNOSTIC_UNLOCKED/$S21_DIAGNOSTIC_ORDINARY_RELEASE" != true/true',
+            '  test "$S21_EXPLICIT_SOURCE" = "$SOURCE_SHA"',
+            '  test "$S21_NATIVE_LAYOUT/$S21_REQUIRE_LEVEL_A/$S21_KERNEL_HOTPLUG" = false/false/false',
+            "fi",
+            'if [[ -n "$S21_DIAGNOSTIC_CASE" ]]; then',
+            '  test "$S21_DIAGNOSTIC_UNLOCKED/$S21_DIAGNOSTIC_ORDINARY_RELEASE" = false/false',
+            '  [[ "$S21_DIAGNOSTIC_CASE" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]',
+            '  case_inventory="$(python3 -I -S '
+            'qualification/v010/session-security/qualify-s21-layout.py --list-cases)"',
+            '  grep -Fxq -- "$S21_DIAGNOSTIC_CASE" <<< "$case_inventory"',
+            "fi",
+            "python3 tools/check_v010_shell_runtime_qualification.py",
         )
         and '"$LINURA_WORK_DIR/s21-candidate" --source-sha "$SOURCE_SHA"'
         in layout_cases
@@ -3763,17 +3789,9 @@ def check(root: Path = ROOT) -> list[str]:
             'exit "$result"',
         )
         and all(
-            command in (line.strip() for line in executable_run_block(layout_source, 4))
-            for command in (
-                'if [[ "$S21_DIAGNOSTIC_UNLOCKED" == true || "$S21_DIAGNOSTIC_ORDINARY_RELEASE" == true ]]; then',
-                'test "$S21_DIAGNOSTIC_UNLOCKED/$S21_DIAGNOSTIC_ORDINARY_RELEASE" != true/true',
-                'test "$S21_EXPLICIT_SOURCE" = "$SOURCE_SHA"',
-                'test "$S21_NATIVE_LAYOUT/$S21_REQUIRE_LEVEL_A/$S21_KERNEL_HOTPLUG" = false/false/false',
-            )
-        )
-        and all(
             flag in (layout_run or "")
             for flag in (
+                "S21_DIAGNOSTIC_CASE: ${{ inputs.s21_diagnostic_case }}",
                 "S21_DIAGNOSTIC_UNLOCKED: ${{ inputs.s21_diagnostic_unlocked }}",
                 "S21_DIAGNOSTIC_ORDINARY_RELEASE: ${{ inputs.s21_diagnostic_ordinary_release }}",
                 'qualify-s21-drm.sh "$@"',
@@ -3792,12 +3810,14 @@ def check(root: Path = ROOT) -> list[str]:
         and all(
             flag in (layout_verification or "")
             for flag in (
+                "S21_DIAGNOSTIC_CASE: ${{ inputs.s21_diagnostic_case }}",
                 "S21_REQUIRE_LEVEL_A: ${{ inputs.s21_require_level_a }}",
                 "S21_DIAGNOSTIC_UNLOCKED: ${{ inputs.s21_diagnostic_unlocked }}",
                 "S21_DIAGNOSTIC_ORDINARY_RELEASE: ${{ inputs.s21_diagnostic_ordinary_release }}",
                 "acceptance+=(--require-level-a)",
                 "acceptance+=(--diagnostic-unlocked)",
                 "acceptance+=(--diagnostic-ordinary-release)",
+                'acceptance+=(--diagnostic-case "$S21_DIAGNOSTIC_CASE")',
                 '"${acceptance[@]}"',
                 "--authority-sha256",
                 "--executor-sha256",

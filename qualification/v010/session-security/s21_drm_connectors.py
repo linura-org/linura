@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import ctypes
 import fcntl
 import importlib.util
@@ -12,11 +13,14 @@ from pathlib import Path
 import re
 import stat
 import struct
+import subprocess
 import sys
+import tempfile
 import time
-from typing import Callable
+from typing import Callable, Iterator
 
 SOURCE = Path("/opt/linura-source/qualification/v010/session-security")
+GUEST_OBSERVER = f"sudo -n /usr/bin/python3 -I -S {SOURCE}/s21_drm_connectors.py"
 DRM = Path("/sys/class/drm")
 DRM_NODES = Path("/dev/dri")
 DEVICES = Path("/sys/devices")
@@ -718,9 +722,64 @@ def _guest_ssh(args: argparse.Namespace) -> list[str]:
         "-o",
         "UpdateHostKeys=no",
         "linura@127.0.0.1",
-        "sudo -n /usr/bin/python3 -I -S "
-        "/opt/linura-source/qualification/v010/session-security/s21_drm_connectors.py",
+        GUEST_OBSERVER,
     ]
+
+
+@contextmanager
+def ordinary_ssh(args: argparse.Namespace) -> Iterator[list[str]]:
+    """Authenticate transport before the two-second ordinary release window."""
+    *ssh, destination, _ = _guest_ssh(args)
+    with tempfile.TemporaryDirectory(prefix="ssh-", dir=args.qmp_socket.parent) as tmp:
+        socket = Path(tmp) / "control"
+        control = ["-o", f"ControlPath={socket}"]
+        deadline = time.monotonic() + 3
+        with subprocess.Popen(
+            [
+                *ssh,
+                *control,
+                "-M",
+                "-N",
+                "-o",
+                "ControlPersist=no",
+                "-o",
+                "ConnectTimeout=3",
+                destination,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+        ) as master:
+            try:
+                # OpenSSH exposes its control socket only after authentication.
+                while True:
+                    if master.poll() is not None or time.monotonic() >= deadline:
+                        raise RuntimeError("S21 ordinary SSH transport unavailable")
+                    try:
+                        info = socket.lstat()
+                    except FileNotFoundError:
+                        time.sleep(0.01)
+                        continue
+                    if (
+                        not stat.S_ISSOCK(info.st_mode)
+                        or info.st_uid != os.getuid()
+                        or info.st_mode & 0o077
+                    ):
+                        raise RuntimeError("S21 ordinary SSH socket is untrusted")
+                    break
+                # Separate remote commands still open new SSH channels. A
+                # disconnected master fails closed instead of dialing again
+                # during an already-spent native window.
+                yield [*ssh, *control, "-o", "ProxyCommand=/usr/bin/false", destination]
+            finally:
+                if master.poll() is None:
+                    master.terminate()
+                    try:
+                        master.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        master.kill()
+                        master.wait(timeout=1)
 
 
 def _host_hotplug(args: argparse.Namespace) -> dict:
@@ -879,15 +938,20 @@ def verify_scanout(report: dict, source_sha: str, boot_id: str) -> None:
             raise RuntimeError("S21 DRM scanout mode evidence is invalid")
 
 
-def _host_scanout(args: argparse.Namespace, deadline: float | None = None) -> dict:
+def _host_scanout(
+    args: argparse.Namespace,
+    deadline: float | None = None,
+    *,
+    ssh: list[str] | None = None,
+) -> dict:
     adapter = _display_console_module()
-    ssh = _guest_ssh(args)
-    ssh[-1] += " observe-scanout"
+    command = _guest_ssh(args) if ssh is None else [*ssh, GUEST_OBSERVER]
+    command[-1] += " observe-scanout"
     if deadline is None:
         deadline = time.monotonic() + DEADLINE_NS / 1_000_000_000
     with adapter.DisplayConsole(args.display_bus_socket, args.qemu_pid) as console:
         console.require_disposable_launch(deadline)
-        raw = adapter.bounded_command(ssh, deadline)
+        raw = adapter.bounded_command(command, deadline)
         report = json.loads(raw, object_pairs_hook=_closed_pairs)
         if not isinstance(report, dict):
             raise RuntimeError("S21 DRM guest response must be a single observation")

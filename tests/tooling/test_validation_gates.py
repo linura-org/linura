@@ -5743,6 +5743,30 @@ class ValidationGateTests(unittest.TestCase):
                 self.assertTrue(any("layout-cases:" in e for e in errors), errors)
         path.write_text(original)
 
+    def test_single_case_diagnostic_cannot_bypass_inventory_or_level_a(self):
+        path = self.root / ".github/workflows/v010-shell-runtime-qualification.yml"
+        original = path.read_text()
+        for old, new in (
+            (
+                'grep -Fxq -- "$S21_DIAGNOSTIC_CASE" <<< "$case_inventory"',
+                "true",
+            ),
+            (
+                'run_layout_case "$S21_DIAGNOSTIC_CASE" "$S21_DIAGNOSTIC_CASE"',
+                'run_layout_case "$S21_DIAGNOSTIC_CASE" "$S21_DIAGNOSTIC_CASE" || true',
+            ),
+            (
+                'acceptance+=(--diagnostic-case "$S21_DIAGNOSTIC_CASE")',
+                "acceptance+=(--require-level-a)",
+            ),
+        ):
+            with self.subTest(old=old):
+                self.assertIn(old, original)
+                path.write_text(original.replace(old, new, 1))
+                errors = gates.check(self.root)
+                self.assertTrue(any("layout-cases:" in e for e in errors), errors)
+        path.write_text(original)
+
     def test_display_build_cannot_be_substituted_or_skipped(self):
         path = self.root / ".github/workflows/v010-shell-runtime-qualification.yml"
         original = path.read_text()

@@ -583,6 +583,23 @@ Host durations include the authenticated SSH and observer work. Never
 subtract a host timestamp from a guest timestamp. These measurements do
 not participate in evidence admission.
 
+The ordinary-release sequence authenticates its SSH connection before the
+producer window opens. The fixture runs each native continuation and
+independent KMS observation as a separate command over that connection.
+It preserves the pinned host key and the observer's QEMU, boot, source
+and KMS checks. A private control socket belongs to that one sequence.
+Losing the connection fails the case and cannot trigger a new SSH handshake
+or replay the last command inside the native window.
+
+Use `s21_diagnostic_case` and an exact `source_sha` to execute one canonical
+case and independently verify its evidence as soon as the guest finishes.
+For a completed case from a focused run, the same verifier supports
+`--diagnostic-case <canonical-case>` with the case JSON and optional stderr
+in a private directory. Supply the source and artifact digests recorded for
+that run. The verifier applies the full case assertions and emits a
+`s21-single-case-diagnostic-only` claim. Level A still requires the complete
+inventory in a single qualification run.
+
 The locked display power-and-focus case keeps its disposable SSH probes out of
 logind's session inventory through a case-specific PAM service. The disposable
 guest admits only the fixture account over SSH, with its ephemeral public key.
