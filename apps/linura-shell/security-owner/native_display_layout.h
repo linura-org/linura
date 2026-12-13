@@ -41,8 +41,8 @@ struct NativeDisplayIntent final
                                      const NativeLockIdentity &exactLock) const;
     // Compare output rows within an independently attested native topology.
     // A public output can disappear when the native head becomes disabled or a mirror.
-    [[nodiscard]] bool retiresPublicOutput(const NativeDisplayLayout &current,
-                                          quint64 handle, quint64 generation) const;
+    [[nodiscard]] bool retiresPublicOutput(const NativeDisplayLayout &current, quint64 handle,
+                                           quint64 generation) const;
 };
 
 } // namespace Linura::SecurityOwner

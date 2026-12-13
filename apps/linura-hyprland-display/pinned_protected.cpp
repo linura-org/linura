@@ -63,7 +63,7 @@ struct NativeHandoffComparison final
     std::vector<NativeFirstFrameGate::NativeScanout> kernel;
 };
 std::optional<NativeHandoffComparison> readHandoffComparison(const Correlation &, bool);
-}
+} // namespace
 
 namespace {
 class PrivateRole final : public ISurfaceRole
@@ -434,10 +434,9 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
             }
             if (ordinaryRelease && nativeReleaseSpent &&
                 (!ordinaryGrant || !ordinaryGrant->live())) {
-                const bool expired =
-                    ordinaryGrant && clock &&
-                    (clock->unixMs >= ordinaryGrant->window().deadline.unixMs ||
-                     clock->bootMs >= ordinaryGrant->window().deadline.bootMs);
+                const bool expired = ordinaryGrant && clock &&
+                                     (clock->unixMs >= ordinaryGrant->window().deadline.unixMs ||
+                                      clock->bootMs >= ordinaryGrant->window().deadline.bootMs);
                 reportFailure(expired ? "compositor-ordinary-window-expired"
                                       : "compositor-ordinary-grant-lost");
                 mutationFault = true;
@@ -1709,14 +1708,13 @@ class PinnedScene final : public ProtectedScene
         const auto physical = readHandoffComparison(*data->terminalBound, data->ordinaryRelease);
         if (!physical || !data->refresh() || data->mutationFault || data->ownerLost)
             return refuse("compositor-ordinary-transfer-physical");
-        auto grant =
-            data->ordinaryRelease
-                ? receiveOrdinaryCompletionGrant(std::move(descriptor), digest,
-                                                 data->nativeReleaseParent, data->bound,
-                                                 physical->receipt)
-                : receiveOriginalCompletionGrant(std::move(descriptor), digest,
-                                                 data->nativeReleaseParent, data->bound,
-                                                 physical->receipt);
+        auto grant = data->ordinaryRelease
+                         ? receiveOrdinaryCompletionGrant(std::move(descriptor), digest,
+                                                          data->nativeReleaseParent, data->bound,
+                                                          physical->receipt)
+                         : receiveOriginalCompletionGrant(std::move(descriptor), digest,
+                                                          data->nativeReleaseParent, data->bound,
+                                                          physical->receipt);
         if (!grant)
             return refuse("compositor-ordinary-transfer-grant");
         const auto before = readHandoffComparison(*data->terminalBound, data->ordinaryRelease);
@@ -1884,7 +1882,8 @@ class PinnedScene final : public ProtectedScene
                 const auto live = weak.lock();
                 if (!live)
                     return;
-                const bool hardwareCompleted = event.presented &&
+                const bool hardwareCompleted =
+                    event.presented &&
                     (event.flags & Aquamarine::IOutput::AQ_OUTPUT_PRESENT_HW_COMPLETION);
                 const auto wakeRecovery = [&] {
                     if (live == mutationFence)
@@ -1898,7 +1897,8 @@ class PinnedScene final : public ProtectedScene
                 if (!live->refresh())
                     return;
                 auto &surface = live->surfaces.at(key);
-                const auto presentation = surface.frame.presented(event.commitID, hardwareCompleted);
+                const auto presentation =
+                    surface.frame.presented(event.commitID, hardwareCompleted);
                 if (presentation == ProtectedFrame::Presentation::Failed) {
                     live->reportFailure("compositor-frame-present");
                     live->cancelInput();
@@ -2633,7 +2633,7 @@ std::optional<NativeHandoffComparison> readHandoffComparison(const Correlation &
     return NativeHandoffComparison{*result, std::move(*commits), std::move(*kernel)};
 }
 std::optional<NativeFirstFrameGate::Receipt> readHandoffReceipt(const Correlation &terminal,
-                                                              bool ordinary)
+                                                                bool ordinary)
 {
     const auto comparison = readHandoffComparison(terminal, ordinary);
     return comparison ? std::optional{comparison->receipt} : std::nullopt;
