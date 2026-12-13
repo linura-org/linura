@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -1356,6 +1357,44 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
             identity.chmod(0o644)
             with self.assertRaises(RuntimeError):
                 runner.Guest(identity)
+
+    def test_runner_waits_for_exit_without_polling_closed_output_pipes(self):
+        class OutputSelector(runner.selectors.DefaultSelector):
+            def select(self, timeout=None):
+                if not self.get_map():
+                    raise AssertionError("polled after both output pipes closed")
+                return super().select(timeout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            identity = Path(directory) / "component-identity"
+            identity.touch(mode=0o600)
+            guest = runner.Guest(identity)
+            stdout_read, stdout_write = os.pipe()
+            stderr_read, stderr_write = os.pipe()
+            os.write(stdout_write, b"bounded\n")
+            os.close(stdout_write)
+            os.close(stderr_write)
+            process = Mock(returncode=None, stdin=None)
+            with (
+                os.fdopen(stdout_read, "rb") as stdout,
+                os.fdopen(stderr_read, "rb") as stderr,
+            ):
+                process.stdout = stdout
+                process.stderr = stderr
+                process.poll.side_effect = lambda: process.returncode
+
+                def wait(timeout):
+                    self.assertGreater(timeout, 0)
+                    process.returncode = 0
+                    return 0
+
+                process.wait.side_effect = wait
+                with (
+                    patch.object(runner.subprocess, "Popen", return_value=process),
+                    patch.object(runner.selectors, "DefaultSelector", OutputSelector),
+                ):
+                    self.assertEqual(guest.run("component-only"), b"bounded\n")
+                process.kill.assert_not_called()
 
     def test_denial_mismatch_keeps_only_the_closed_reason(self):
         with tempfile.TemporaryDirectory() as directory:

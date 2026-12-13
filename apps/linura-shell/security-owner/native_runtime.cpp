@@ -1747,13 +1747,25 @@ std::optional<quint32> NativeRuntime::transferOrdinaryDisplayCompletion(
         bound.deadlineUnixMs - clock->unixMs > 2000 || intent.currentLock != identity() ||
         !impl_->currentSession() || impl_->approvalScope || impl_->transitionFence.active() ||
         impl_->sleepFence.active() || impl_->unlockRequestLock || impl_->transitionRequest ||
-        !impl_->backend || !impl_->display ||
-        !impl_->display->continuesOrdinaryRelease(intent, bound, *peer) ||
-        !impl_->backend->heldOrdinaryDisplayRelease(bound) ||
-        !impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, *peer))
+        !impl_->backend || !impl_->display) {
+        runtimeUnavailable("linura-s21-display: owner-ordinary-transfer-admission\n");
         return {};
+    }
+    if (!impl_->display->continuesOrdinaryRelease(intent, bound, *peer) ||
+        !impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, *peer)) {
+        runtimeUnavailable("linura-s21-display: owner-ordinary-transfer-review\n");
+        return {};
+    }
+    // The backend obtains the fresh consumed status just before submitting the
+    // grant. Polling it here as well adds a second round trip to the same
+    // interaction. The observation after submission is distinct and remains
+    // necessary even when the acknowledgement is lost.
     const auto phase = impl_->backend->transferDisplayCompletion(bound, digest, grant);
+    if (!phase)
+        runtimeUnavailable("linura-s21-display: owner-ordinary-transfer-ack\n");
     const bool observed = impl_->display->retireAfterCurrentHandoff(bound);
+    if (!observed)
+        runtimeUnavailable("linura-s21-display: owner-ordinary-transfer-readback\n");
     return observed ? phase : std::nullopt;
 }
 

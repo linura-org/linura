@@ -53,8 +53,11 @@ class LayoutCaseTests(unittest.TestCase):
         allowed = tuple(label.decode("ascii") for label in progress.NATIVE)
         stage = "control-ordinary-transfer-owner-replied"
         self.assertIn(stage, allowed)
+        refused = "compositor-ordinary-transfer-revalidation"
+        self.assertIn(refused, allowed)
         self.assertEqual(
-            parse([stage, "owner-window"], allowed), stage + ",owner-window"
+            parse([stage, refused, "owner-ordinary-transfer-readback"], allowed),
+            stage + "," + refused + ",owner-ordinary-transfer-readback",
         )
         for invalid in (
             [stage + "\n::error::secret"],
