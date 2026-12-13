@@ -2774,9 +2774,24 @@ def run(args: argparse.Namespace) -> dict:
     )
 
 
+def selected_diagnostic_cases(value: str) -> tuple[str, ...]:
+    cases = tuple(value.split(","))
+    if len(cases) != len(set(cases)) or any(case not in CASES for case in cases):
+        raise ValueError(
+            "S21 diagnostic selection must contain distinct canonical cases"
+        )
+    return cases
+
+
 def main() -> None:
     if sys.argv[1:] == ["--list-cases"]:
         print(*CASES, sep="\n")
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--list-diagnostic-cases":
+        try:
+            print(*selected_diagnostic_cases(sys.argv[2]), sep="\n")
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(

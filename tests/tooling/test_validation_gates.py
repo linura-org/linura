@@ -5743,21 +5743,26 @@ class ValidationGateTests(unittest.TestCase):
                 self.assertTrue(any("layout-cases:" in e for e in errors), errors)
         path.write_text(original)
 
-    def test_single_case_diagnostic_cannot_bypass_inventory_or_level_a(self):
+    def test_focused_cases_cannot_bypass_inventory_or_level_a(self):
         path = self.root / ".github/workflows/v010-shell-runtime-qualification.yml"
         original = path.read_text()
         for old, new in (
             (
-                'grep -Fxq -- "$S21_DIAGNOSTIC_CASE" <<< "$case_inventory"',
+                "python3 -I -S qualification/v010/session-security/qualify-s21-layout.py "
+                '--list-diagnostic-cases "$S21_DIAGNOSTIC_CASE" > /dev/null',
                 "true",
             ),
             (
-                'run_layout_case "$S21_DIAGNOSTIC_CASE" "$S21_DIAGNOSTIC_CASE"',
-                'run_layout_case "$S21_DIAGNOSTIC_CASE" "$S21_DIAGNOSTIC_CASE" || true',
+                'run_layout_case "$case_id" "$case_id" || result=1',
+                'run_layout_case "$case_id" "$case_id" || true',
             ),
             (
-                'acceptance+=(--diagnostic-case "$S21_DIAGNOSTIC_CASE")',
-                "acceptance+=(--require-level-a)",
+                '"$LINURA_WORK_DIR/s21-case-diagnostic/$case_id" --diagnostic-case "$case_id" || result=1',
+                '"$LINURA_WORK_DIR/s21-case-diagnostic/$case_id" --require-level-a || result=1',
+            ),
+            (
+                "steps.s21_layout_run.outcome == 'failure' && inputs.s21_diagnostic_case",
+                "true",
             ),
         ):
             with self.subTest(old=old):

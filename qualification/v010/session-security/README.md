@@ -598,7 +598,10 @@ Losing the connection fails the case and cannot trigger a new SSH handshake
 or replay the last command inside the native window.
 
 Use `s21_diagnostic_case` and an exact `source_sha` to execute one canonical
-case and independently verify its evidence as soon as the guest finishes.
+case or a comma-separated selection against a single exact-source build.
+Each case boots a fresh guest and gets a separate artifact directory. The
+workflow independently verifies each selected case and fails if any execution
+or verification fails. Successful sibling cases retain their verification.
 For a completed case from a focused run, the same verifier supports
 `--diagnostic-case <canonical-case>` with the case JSON and optional stderr
 in a private directory. Supply the source and artifact digests recorded for
