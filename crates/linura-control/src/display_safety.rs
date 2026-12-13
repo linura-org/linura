@@ -11,6 +11,10 @@ use linura_observation::{DisplayObservationFacts, ObservationEnvelope, ObservedV
 use crate::AuthenticatedPrincipal;
 use crate::session_safety::{validate_active_session, validate_native_lock_capability};
 
+// Match the pinned compositor's opaque modeset buffer and the native owner's
+// 32 MiB RGBA frame budget. Reported modes remain available for discovery.
+const MAX_PROTECTED_FRAME_PIXELS: u64 = 8 * 1024 * 1024;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DisplayLayoutSafetyReview {
     desired: DisplayLayout,
@@ -193,6 +197,17 @@ impl DisplayLayoutSafetyReview {
         if validated != *desired {
             return Err(DisplaySafetyError::Layout);
         }
+        if desired
+            .outputs()
+            .iter()
+            .chain(facts.layout().outputs())
+            .any(|entry| {
+                matches!(entry, DisplayOutputLayout::Enabled { mode, .. }
+                if u64::from(mode.width()) * u64::from(mode.height()) > MAX_PROTECTED_FRAME_PIXELS)
+            })
+        {
+            return Err(DisplaySafetyError::ProtectedFrameSize);
+        }
         if !facts.has_powered_independent_output() {
             return Err(DisplaySafetyError::NoVisibleRecoveryOutput);
         }
@@ -333,6 +348,7 @@ pub enum DisplaySafetyError {
     Session,
     Display,
     Layout,
+    ProtectedFrameSize,
     LockCoverage,
     NoVisibleRecoveryOutput,
     Freshness,
@@ -348,6 +364,9 @@ impl Display for DisplaySafetyError {
             Self::Display => "display observation is stale, unsupported or from another topology",
             Self::Layout => {
                 "display layout does not match the complete native inventory and options"
+            }
+            Self::ProtectedFrameSize => {
+                "display layout or recovery mode exceeds the protected presentation size limit"
             }
             Self::LockCoverage => {
                 "independent native lock coverage does not bind this exact output topology"

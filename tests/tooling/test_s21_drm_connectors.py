@@ -1741,6 +1741,23 @@ os._exit(0)
             "9:1:enabled:800:600:60000:1000:0:0:0:-;"
             "12:1:enabled:800:600:60000:1000:0:0:0:9,1;",
         )
+        new_modes = "800,600,60000;5120,2160,50000"
+        protected = {
+            **slower,
+            "output.0.modes": "1024,768,60000;" + new_modes,
+            "output.1.modes": "1024,768,59940;" + new_modes,
+        }
+        self.assertEqual(
+            layout.variant_layout(protected, resource, "layout-mirror"),
+            layout.variant_layout(slower, resource, "layout-mirror"),
+        )
+        protected.update(
+            {"output.0.modes": "5120,2160,50000", "output.1.modes": "5120,2160,50000"}
+        )
+        with self.assertRaisesRegex(
+            RuntimeError, "lacks a shared protected native mode"
+        ):
+            layout.variant_layout(protected, resource, "layout-mirror")
         new_topology = topology.replace(":c2:42:seat0:", ":c3:73:seat0:").replace(
             f":seat0:{boot}:", ":seat0:33333333-1234-4567-89ab-0123456789ab:"
         )
