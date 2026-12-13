@@ -1,6 +1,6 @@
 //! Separate one-use ordinary native-power retirement. Fresh comparison is
 //! required before and after the effect; Root's own power fence remains held.
-use super::*;
+use super::{original::ordinary_verification, *};
 use crate::durable_authority::DisplayReviewPurpose;
 use linura_observation::{
     DISPLAY_ORDINARY_POWER_RETIREMENT_CAPABILITY, DISPLAY_RECOVERY_PROVIDER,
@@ -197,7 +197,7 @@ impl PowerPrepared {
         current
             .observation()
             .require_current(created)
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| ordinary_verification("power-current-freshness"))?;
         let window = current.frames().window();
         let expiry = current
             .observation()
@@ -211,12 +211,14 @@ impl PowerPrepared {
                     .ok_or_else(invalid_original)?,
             )
             .min(deadline);
-        if !current.frames().input_retired()
-            || !current.frames().power_fence_held()
-            || created >= expiry
-            || created > now_ms()?
-        {
-            return Err(invalid_original());
+        if !current.frames().input_retired() {
+            return Err(ordinary_verification("power-input-not-drained"));
+        }
+        if !current.frames().power_fence_held() {
+            return Err(ordinary_verification("power-fence-unavailable"));
+        }
+        if created >= expiry || created > now_ms()? {
+            return Err(ordinary_verification("power-preparation-freshness"));
         }
         let bytes = Self::encode(
             principal,
@@ -325,7 +327,7 @@ impl PowerPrepared {
     fn current(&self) -> Result<(), ManagedLifecycleError> {
         let now = now_ms()?;
         if now < self.created || now >= self.expiry {
-            Err(invalid_original())
+            Err(ordinary_verification("power-preparation-freshness"))
         } else {
             Ok(())
         }
@@ -339,12 +341,12 @@ impl PowerPrepared {
         let key = key(request)?;
         let stored = journal
             .load(principal, &key)
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| ordinary_verification("power-preparation-readback"))?;
         if stored.principal() != principal
             || stored.request_id() != &key
             || stored.canonical() != self.bytes
         {
-            return Err(invalid_original());
+            return Err(ordinary_verification("power-preparation-readback"));
         }
         Ok(())
     }
@@ -361,7 +363,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             || now < review.created_unix_ms
             || now >= review.deadline_unix_ms
         {
-            return Err(invalid_original());
+            return Err(ordinary_verification("power-review-freshness"));
         }
         let floor = self.registered_managed_risk_floor(current.request())?;
         self.validate_registered_managed_plan(review.review.plan(), review.review.risk())?;
@@ -425,7 +427,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         if current.root().lineage().preparation != completion.hex()
             || current.root().lineage().verification != verification.hex()
         {
-            return Err(invalid_original());
+            return Err(ordinary_verification("power-completion-review"));
         }
         self.require_ordinary_power_review(&principal, &current, &review)?;
         let prepared = PowerPrepared::capture(&principal_id, &current, review.deadline_unix_ms)?;
@@ -436,7 +438,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .as_mut()
             .ok_or_else(invalid_original)?
             .retain(&retained)
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| ordinary_verification("power-preparation-write"))?;
         {
             let _checked = self.checked_display_history()?;
             prepared.readback(self.display_journal()?, &principal_id, request)?;
@@ -452,7 +454,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             || fresh.release() != current.release()
             || !fresh.frames().reconciles(&prepared.frames)
         {
-            return Err(invalid_original());
+            return Err(ordinary_verification("power-current-drift"));
         }
         self.require_ordinary_power_review(&principal, &fresh, &review)?;
         {

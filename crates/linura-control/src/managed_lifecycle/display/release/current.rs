@@ -215,10 +215,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         let native = DisplayOrdinaryCurrentFacts::from_envelope(&frames, &scope, now)
             .map_err(|_| unavailable_at("native first-frame comparison"))?;
         let current = DisplayObservationFacts::from_envelope(&display, scope.topology(), now)
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| unavailable_at("current layout evidence"))?;
         let target = material
             .validate_native(current.inventory(), current.capabilities())
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| unavailable_at("recorded layout and native inventory"))?;
         let final_sample = if let Some(digest) = native.final_retirement_digest() {
             if !root_retired || actual.state != TransactionState::Committed {
                 return Err(invalid_original());
@@ -294,7 +294,8 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 &request,
                 &snapshot,
                 &root_facts,
-            )?;
+            )
+            .map_err(|_| unavailable_at("retained completion preparation"))?;
         }
         crate::DisplayLayoutSafetyReview::review(
             &principal, &target, &display, &session, &coverage, now,
@@ -304,10 +305,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         let after_root = observe(self, &root_query)?;
         let checked_frames =
             DisplayOrdinaryCurrentFacts::from_envelope(&after_frames, &scope, now_ms()?)
-                .map_err(|_| invalid_original())?;
+                .map_err(|_| unavailable_at("post-read native frame evidence"))?;
         let checked_root =
             DisplayOrdinaryCompletionFacts::from_envelope(&after_root, &scope, now_ms()?)
-                .map_err(|_| invalid_original())?;
+                .map_err(|_| unavailable_at("post-read Root completion evidence"))?;
         if after_frames.sequence <= frames.sequence
             || after_root.sequence <= root.sequence
             || after_frames.observed_at_unix_ms < frames.observed_at_unix_ms
@@ -349,7 +350,8 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             &request,
             &snapshot,
             &checked_root,
-        )?;
+        )
+        .map_err(|_| unavailable_at("retained completion preparation after native probes"))?;
         drop(checked);
         let now = now_ms()?;
         for (label, source) in [
@@ -362,7 +364,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             ("rechecked_root", &after_root),
         ] {
             crate::plan_preview::restrict_session_validity(&mut root, source, now)
-                .map_err(|_| invalid_original())?;
+                .map_err(|_| unavailable_at("independent evidence freshness"))?;
             root.attributes.insert(
                 format!("control.ordinary-current.{label}_digest"),
                 ObservedValue::Text(
@@ -385,7 +387,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             );
         }
         root.require_current(now_ms()?)
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| unavailable_at("final current evidence freshness"))?;
         Ok(OrdinaryDisplayCurrentInspection {
             observation: root,
             frames: checked_frames,

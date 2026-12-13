@@ -396,16 +396,19 @@ impl ManagedRuntime {
                     })?;
             }
             S21QualificationStep::RetireNativePower => {
-                control
-                    .retire_ordinary_display_native_power(
-                        principal,
-                        actor,
-                        &request,
-                        &mut self.session_executor,
-                        &mut self.session_verifier,
-                        &mut native,
-                    )
-                    .map_err(|e| e.to_string())?;
+                self.session_channel
+                    .with_display_decision_peer(&approval.principal, || {
+                        control
+                            .retire_ordinary_display_native_power(
+                                principal,
+                                actor,
+                                &request,
+                                &mut self.session_executor,
+                                &mut self.session_verifier,
+                                &mut native,
+                            )
+                            .map_err(|e| e.to_string())
+                    })?;
             }
             S21QualificationStep::RetireRootPower => {
                 control

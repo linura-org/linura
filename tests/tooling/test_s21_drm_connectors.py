@@ -47,6 +47,25 @@ ROWS = [
 
 
 class LayoutCaseTests(unittest.TestCase):
+    def test_retained_failure_preserves_long_canonical_stages(self):
+        layout = progress.LAYOUT
+        parse = layout["display_failure_stages"]
+        allowed = tuple(label.decode("ascii") for label in progress.NATIVE)
+        stage = "control-ordinary-transfer-owner-replied"
+        self.assertIn(stage, allowed)
+        self.assertEqual(
+            parse([stage, "owner-window"], allowed), stage + ",owner-window"
+        )
+        for invalid in (
+            [stage + "\n::error::secret"],
+            ["control-stage-not-in-inventory"],
+            [stage] * 17,
+            [None],
+            stage,
+        ):
+            with self.assertRaisesRegex(ValueError, "malformed"):
+                parse(invalid, allowed)
+
     def test_variant_evidence_binds_requested_physical_connector_and_original_modes(
         self,
     ):

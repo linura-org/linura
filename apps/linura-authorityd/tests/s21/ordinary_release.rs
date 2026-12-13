@@ -3297,6 +3297,12 @@ fn ordinary_power_requires_original_review_and_independent_physical_postconditio
                 dispatched && fault != 1,
                 "{action:?} power fault {fault}: {result:?}"
             );
+            if fault == 11 {
+                assert!(matches!(
+                    &result,
+                    Err(error) if error.to_string().ends_with("ordinary release refused at power-input-not-drained")
+                ));
+            }
             assert!(
                 now_unix_ms().saturating_sub(start) < 1900,
                 "fault must finish inside its independent original power window, not expire: {action:?}/{fault}"

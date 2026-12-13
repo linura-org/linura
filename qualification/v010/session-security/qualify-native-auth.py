@@ -415,6 +415,40 @@ FAILURE_MARKERS = (
             "dispatched-record",
             "dispatched-intent",
             "root-dispatch-correlation",
+            "power-current-freshness",
+            "power-input-not-drained",
+            "power-fence-unavailable",
+            "power-preparation-freshness",
+            "power-preparation-readback",
+            "power-preparation-write",
+            "power-review-freshness",
+            "power-completion-review",
+            "power-current-drift",
+        )
+    ),
+    *(
+        (
+            "ordinary-current-" + code,
+            f"ordinary current completion unavailable at {stage}; no completion authority".encode(
+                "ascii"
+            ),
+        )
+        for code, stage in (
+            ("ancestry", "original signed terminal ancestry"),
+            ("root-read", "display.ordinary-completion.observe"),
+            ("frame-read", "display.ordinary-current.observe"),
+            ("root-spend", "Root spend comparison"),
+            ("native-frame", "native first-frame comparison"),
+            ("layout-evidence", "current layout evidence"),
+            ("layout-inventory", "recorded layout and native inventory"),
+            ("lineage", "Root, native, layout and original lineage join"),
+            ("preparation", "retained completion preparation"),
+            ("post-frame", "post-read native frame evidence"),
+            ("post-root", "post-read Root completion evidence"),
+            ("reconciliation", "post-read frame and Root reconciliation"),
+            ("post-preparation", "retained completion preparation after native probes"),
+            ("freshness", "independent evidence freshness"),
+            ("post-freshness", "final current evidence freshness"),
         )
     ),
     (
