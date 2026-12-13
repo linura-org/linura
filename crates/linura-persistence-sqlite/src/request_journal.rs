@@ -809,6 +809,34 @@ mod tests {
     }
 
     #[test]
+    fn cold_start_refuses_and_preserves_a_corrupt_header_or_torn_page() {
+        for torn in [false, true] {
+            let database = Database::new();
+            drop(database.open());
+            let mut damaged = fs::read(&database.path).unwrap_or_else(|e| unreachable!("{e}"));
+            assert!(damaged.starts_with(b"SQLite format 3\0"));
+            if torn {
+                damaged.truncate(512);
+            } else {
+                damaged[..16].copy_from_slice(b"LNS21-BAD-SQLITE");
+            }
+            fs::write(&database.path, &damaged).unwrap_or_else(|e| unreachable!("{e}"));
+            let failure = SqliteApprovedRequestJournal::open(&database.path, key(0x61))
+                .err()
+                .unwrap_or_else(|| unreachable!("damaged storage must refuse cold startup"));
+            assert!(matches!(
+                failure.to_string().as_str(),
+                "durable transaction storage failure: file is not a database"
+                    | "durable transaction storage failure: database disk image is malformed"
+            ));
+            assert_eq!(
+                fs::read(&database.path).unwrap_or_else(|e| unreachable!("{e}")),
+                damaged
+            );
+        }
+    }
+
+    #[test]
     fn restart_retains_exact_material_without_granting_authority() {
         let database = Database::new();
         let request = record(
