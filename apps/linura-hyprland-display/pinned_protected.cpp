@@ -155,14 +155,21 @@ bool supportedPresentation()
 // that exact future-size scanout buffer before it can reach the backend. The
 // pinned FULL_FAKE path binds the supplied FB without importing the ordinary
 // scene or committing an output; no nested render pass is permitted here.
-bool renderOpaqueBuffer(Monitor::CMonitor *monitor, const SP<Aquamarine::IBuffer> &buffer)
+bool renderOpaqueBuffer(Monitor::CMonitor *monitor, const SP<Aquamarine::IBuffer> &buffer,
+                        bool reportModesetFailure = false)
 {
+    const auto refuse = [reportModesetFailure](const char *stage) {
+        if (reportModesetFailure)
+            std::fprintf(stderr, "linura-s21-display: %s\n", stage);
+        return false;
+    };
     if (!monitor || !monitor->m_output || !buffer || !buffer->good() || !g_pHyprRenderer ||
         !Render::GL::g_pHyprOpenGL || g_pHyprRenderer->renderData().pMonitor)
-        return false;
+        return refuse("compositor-opaque-renderer");
+    // Never modify a client buffer or an existing scanout in place.
     if (!monitor->m_output->swapchain || !monitor->m_output->swapchain->contains(buffer) ||
         buffer->locked() || buffer->lockedByBackend || buffer->backendPinCount() != 0)
-        return false; // Never modify a client buffer or an existing scanout in place.
+        return refuse("compositor-opaque-buffer-ownership");
     const auto &state = monitor->m_output->state->state();
     const auto mode = state.mode ? state.mode : state.customMode;
     if (!state.enabled || !mode || buffer->size != mode->pixelSize || buffer->size.x < 1 ||
@@ -170,17 +177,17 @@ bool renderOpaqueBuffer(Monitor::CMonitor *monitor, const SP<Aquamarine::IBuffer
         buffer->size.x * buffer->size.y > 8 * 1024 * 1024 ||
         buffer->size.x != std::floor(buffer->size.x) ||
         buffer->size.y != std::floor(buffer->size.y))
-        return false;
+        return refuse("compositor-opaque-buffer-size");
     Render::GL::g_pHyprOpenGL->makeEGLCurrent();
     if (glGetError() != GL_NO_ERROR || glGetGraphicsResetStatus() != GL_NO_ERROR)
-        return false;
+        return refuse("compositor-opaque-context");
     const auto renderbuffer = g_pHyprRenderer->getOrCreateRenderbuffer(buffer, state.drmFormat);
     const auto framebuffer = renderbuffer ? renderbuffer->getFB() : nullptr;
     if (!framebuffer || framebuffer->m_size != buffer->size)
-        return false;
+        return refuse("compositor-opaque-framebuffer");
     CRegion damage{0, 0, static_cast<int>(buffer->size.x), static_cast<int>(buffer->size.y)};
     if (!g_pHyprRenderer->beginFullFakeRender(monitor->m_self.lock(), damage, framebuffer))
-        return false;
+        return refuse("compositor-opaque-render-begin");
     // Clear is independent of the old monitor transform, viewport, damage,
     // color management and scene contents. Restrictive inherited write masks
     // cannot leave uninitialized pixels outside the old output geometry.
@@ -189,7 +196,10 @@ bool renderOpaqueBuffer(Monitor::CMonitor *monitor, const SP<Aquamarine::IBuffer
     // This path has no renderer-produced acquire fence. Complete the actual
     // write before handing the buffer to queued native submission. Completion
     // here is NOT a hardware presentation acknowledgement.
-    return cleared && glGetError() == GL_NO_ERROR && glGetGraphicsResetStatus() == GL_NO_ERROR;
+    if (!cleared)
+        return refuse("compositor-opaque-clear");
+    return (glGetError() == GL_NO_ERROR && glGetGraphicsResetStatus() == GL_NO_ERROR) ||
+           refuse("compositor-opaque-render-end");
 }
 bool draining()
 {
@@ -2459,7 +2469,7 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor, bool init
             data->reportFailure("compositor-modeset-target-refused");
             return false;
         }
-        if (!renderOpaqueBuffer(monitor, buffer)) {
+        if (!renderOpaqueBuffer(monitor, buffer, true)) {
             data->reportFailure("compositor-modeset-opaque-refused");
             return false;
         }
