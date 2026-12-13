@@ -791,6 +791,10 @@ def main() -> None:
     scope.add_argument("--require-level-a", action="store_true")
     scope.add_argument("--diagnostic-unlocked", action="store_true")
     scope.add_argument("--diagnostic-ordinary-release", action="store_true")
+    scope.add_argument(
+        "--diagnostic-case",
+        help="Verify one canonical case in its own directory for diagnosis",
+    )
     bindings = (
         "substrate",
         "bundle",
@@ -821,9 +825,15 @@ def main() -> None:
         evidence = {}
         boots = set()
         diagnostic_case = "unlocked-two-output-apply-keep"
-        diagnostic = args.diagnostic_unlocked or args.diagnostic_ordinary_release
-        if diagnostic:
+        repeated = args.diagnostic_unlocked or args.diagnostic_ordinary_release
+        if repeated:
             entries = tuple(f"{diagnostic_case}-{attempt}" for attempt in range(1, 4))
+        elif args.diagnostic_case is not None:
+            if args.diagnostic_case not in layout.CASES:
+                raise ValueError(
+                    "S21 diagnostic case is outside the canonical inventory"
+                )
+            entries = (args.diagnostic_case,)
         else:
             entries = layout.CASES
         directory_fd = os.open(
@@ -834,7 +844,7 @@ def main() -> None:
             directory_identity = file_identity(os.fstat(directory_fd))
             inventory = case_inventory(directory_fd, entries)
             for entry in entries:
-                case = diagnostic_case if diagnostic else entry
+                case = diagnostic_case if repeated else entry
                 observation, digest = read_observation(
                     Path(entry + ".json"),
                     native.unique_object,
@@ -860,16 +870,21 @@ def main() -> None:
                 )
         finally:
             os.close(directory_fd)
-        if diagnostic:
+        if repeated or args.diagnostic_case is not None:
+            claim = (
+                expected_claim(args) if repeated else "s21-single-case-diagnostic-only"
+            )
             print(
                 json.dumps(
                     {
-                        "claim": expected_claim(args),
+                        "claim": claim,
                         "source_sha": args.source_sha,
                         "bindings": {
                             name: getattr(args, f"{name}_sha256") for name in bindings
                         },
-                        "diagnostic_repetitions": evidence,
+                        (
+                            "diagnostic_repetitions" if repeated else "diagnostic_case"
+                        ): evidence,
                     },
                     sort_keys=True,
                 )
