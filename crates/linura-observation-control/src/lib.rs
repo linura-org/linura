@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{Debug, Display, Formatter};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use linura_core::{CapabilityId, ProviderId, ResourceId};
 use linura_graph::{NodeId, ObservationRecordOutcome, SystemGraph};
@@ -35,6 +35,9 @@ pub enum ObservationControlError {
         max_resources: usize,
     },
     RetentionOrderExhausted,
+    IndependentProbePair,
+    ProbeWorker,
+    ProbeDeadline,
     ProviderIdentityMismatch {
         expected: ProviderId,
         actual: ProviderId,
@@ -83,6 +86,13 @@ impl Display for ObservationControlError {
                 "observed resource limit must be greater than zero, got {max_resources}"
             ),
             Self::RetentionOrderExhausted => f.write_str("observation retention order exhausted"),
+            Self::IndependentProbePair => f.write_str(
+                "independent observation probes require distinct providers and resources",
+            ),
+            Self::ProbeWorker => f.write_str("independent observation probe worker failed"),
+            Self::ProbeDeadline => {
+                f.write_str("independent observation probes exceeded their deadline")
+            }
             Self::ProviderIdentityMismatch { expected, actual } => write!(
                 f,
                 "observer identity mismatch: expected {}, got {}",
@@ -273,6 +283,46 @@ impl ObservationCoordinator {
         self.observe_with_clock(request, current_unix_ms)
     }
 
+    /// Sample two independent, bounded probes. Both envelopes must be current
+    /// before either is retained, and local history retains them in query order.
+    pub fn observe_independent_pair(
+        &mut self,
+        first: &ObservationRequest,
+        second: &ObservationRequest,
+        deadline: Instant,
+    ) -> Result<(ObservationResponse, ObservationResponse), ObservationControlError> {
+        if first.provider == second.provider || first.resource == second.resource {
+            return Err(ObservationControlError::IndependentProbePair);
+        }
+        if Instant::now() >= deadline {
+            return Err(ObservationControlError::ProbeDeadline);
+        }
+        let reader = &*self;
+        let (first_evidence, second_evidence) = std::thread::scope(|probes| {
+            let worker = std::thread::Builder::new()
+                .spawn_scoped(probes, || reader.probe(second))
+                .map_err(|_| ObservationControlError::ProbeWorker)?;
+            let first = reader.probe(first);
+            let second = worker
+                .join()
+                .map_err(|_| ObservationControlError::ProbeWorker)?;
+            Ok::<_, ObservationControlError>((first?, second?))
+        })?;
+        let now = current_unix_ms()?;
+        if Instant::now() >= deadline {
+            return Err(ObservationControlError::ProbeDeadline);
+        }
+        for evidence in [&first_evidence, &second_evidence] {
+            evidence
+                .require_current(now)
+                .map_err(ObservationControlError::InvalidObservation)?;
+        }
+        Ok((
+            self.retain_current(first_evidence)?,
+            self.retain_current(second_evidence)?,
+        ))
+    }
+
     fn observe_with_clock<F>(
         &mut self,
         request: &ObservationRequest,
@@ -281,6 +331,19 @@ impl ObservationCoordinator {
     where
         F: FnOnce() -> Result<u64, ObservationControlError>,
     {
+        let observation = self.probe(request)?;
+        // Providers timestamp their own evidence. Check freshness against a
+        // local clock acquired only after the authoritative read completes.
+        observation
+            .require_current(clock()?)
+            .map_err(ObservationControlError::InvalidObservation)?;
+        self.retain_current(observation)
+    }
+
+    fn probe(
+        &self,
+        request: &ObservationRequest,
+    ) -> Result<ObservationEnvelope, ObservationControlError> {
         let observer = self.observers.get(&request.provider).ok_or_else(|| {
             ObservationControlError::UnknownProvider {
                 provider: request.provider.clone(),
@@ -326,16 +389,13 @@ impl ObservationCoordinator {
         observation
             .validate(&request.provider, &request.resource, &request.capability)
             .map_err(ObservationControlError::InvalidObservation)?;
+        Ok(observation)
+    }
 
-        // The provider timestamps its evidence while performing the authoritative
-        // read, so freshness must be evaluated against a clock sampled after that
-        // read completes. Sampling before the provider call can misclassify fresh
-        // evidence as FutureEvidence.
-        let now_unix_ms = clock()?;
-        observation
-            .require_current(now_unix_ms)
-            .map_err(ObservationControlError::InvalidObservation)?;
-
+    fn retain_current(
+        &mut self,
+        observation: ObservationEnvelope,
+    ) -> Result<ObservationResponse, ObservationControlError> {
         // Allocate process-local retention order before mutating graph state.
         // This order is monotonic even when the realtime clock moves backwards.
         let retention_order = self.next_retention_order()?;
@@ -345,12 +405,12 @@ impl ObservationCoordinator {
         self.retain_observation_history(&observation, retention_order);
         if outcome == ObservationRecordOutcome::HistoricalEvidenceRetained {
             return Err(ObservationControlError::SupersededEvidence {
-                resource: request.resource.clone(),
+                resource: observation.resource.clone(),
                 evidence_id: observation.evidence_id(),
             });
         }
         self.latest
-            .insert(request.resource.clone(), observation.clone());
+            .insert(observation.resource.clone(), observation.clone());
         Ok(ObservationResponse {
             observation,
             freshness: FreshnessState::Current,
@@ -808,6 +868,64 @@ mod tests {
             resource: id(ResourceId::new(resource)),
             capability: id(CapabilityId::new("systemd.unit.observe")),
         }
+    }
+
+    #[test]
+    fn independent_probe_pair_requires_fresh_evidence_from_both_providers() {
+        use std::time::Duration;
+
+        let now = current_unix_ms().unwrap_or_else(|error| unreachable!("{error}"));
+        let first = request();
+        let second = ObservationRequest {
+            provider: id(ProviderId::new("logind")),
+            resource: id(ResourceId::new("logind:session:c2")),
+            capability: id(CapabilityId::new("session.epoch.observe")),
+        };
+        let display = envelope(now, 1, "active");
+        let mut session = ObservationEnvelope {
+            provider: second.provider.clone(),
+            resource: second.resource.clone(),
+            capability: second.capability.clone(),
+            ..display.clone()
+        };
+        let stale_session = ObservationEnvelope {
+            observed_at_unix_ms: now - 2_000,
+            ..session.clone()
+        };
+        session.sequence = 2;
+        let mut observer = QueueObserver::new(vec![stale_session, session.clone()]);
+        observer.provider = second.provider.clone();
+        observer.health.provider = second.provider.clone();
+        observer.capability.provider = Some(second.provider.clone());
+        observer.capability.id = second.capability.clone();
+        let mut coordinator = ObservationCoordinator::new();
+        assert_eq!(coordinator.register_observer(Box::new(observer)), Ok(()));
+        assert_eq!(
+            coordinator.register_observer(Box::new(QueueObserver::new(vec![
+                display.clone(),
+                display.clone(),
+            ]))),
+            Ok(())
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        assert_eq!(
+            coordinator.observe_independent_pair(&first, &first, deadline),
+            Err(ObservationControlError::IndependentProbePair)
+        );
+        assert_eq!(
+            coordinator.observe_independent_pair(&first, &second, Instant::now()),
+            Err(ObservationControlError::ProbeDeadline)
+        );
+        assert!(matches!(
+            coordinator.observe_independent_pair(&first, &second, deadline),
+            Err(ObservationControlError::InvalidObservation(_))
+        ));
+        assert_eq!(coordinator.latest_observation(&first.resource), None);
+        let (result, independent) = coordinator
+            .observe_independent_pair(&first, &second, deadline)
+            .unwrap_or_else(|error| unreachable!("{error}"));
+        assert_eq!(result.observation, display);
+        assert_eq!(independent.observation, session);
     }
 
     #[test]
