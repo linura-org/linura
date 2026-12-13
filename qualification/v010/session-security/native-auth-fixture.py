@@ -32,6 +32,8 @@ DISPLAY_STAGES = (
     "owner-wire-poll-expired",
     "owner-wire-denied",
     "owner-wire-invalid-status",
+    "owner-wire-output-global-removed",
+    "owner-wire-protected-global-removed",
     "owner-wire-roundtrip",
     "owner-wire-incomplete",
     "owner-ready-regressed",
