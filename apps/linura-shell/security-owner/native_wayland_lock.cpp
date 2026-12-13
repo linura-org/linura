@@ -676,14 +676,18 @@ class NativeWaylandLock::Impl final
             if (name == self.desktopGlobal)
                 failClosed();
             if (name == self.protectedGlobal) {
+                if (self.protectedInteraction)
+                    std::fputs("linura-s21-display: owner-wire-protected-global-removed\n", stderr);
                 self.cancelProtected();
                 linura_protected_display_manager_v1_destroy(self.protectedManager);
                 self.protectedManager = nullptr;
                 self.protectedGlobal = 0;
             }
             if (self.outputs.contains(name)) {
-                if (self.protectedInteraction)
+                if (self.protectedInteraction) {
+                    std::fputs("linura-s21-display: owner-wire-output-global-removed\n", stderr);
                     self.cancelProtected();
+                }
                 self.invalidateOutputConfiguration();
             }
             self.outputs.erase(

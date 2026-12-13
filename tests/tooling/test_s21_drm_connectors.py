@@ -219,6 +219,8 @@ class LayoutCaseTests(unittest.TestCase):
             b"S21 native stage compositor-restore-unavailable",
             b"S21 native stage compositor-opaque-buffer-ownership",
             b"S21 native stage compositor-opaque-context",
+            b"S21 native stage owner-wire-output-global-removed",
+            b"S21 native stage owner-wire-protected-global-removed",
             b"S21 native stage compositor-ordinary-window-expired",
             b"S21 native stage compositor-ordinary-grant-lost",
             b"S21 native stage compositor-ordinary-frame-retention",
