@@ -5,9 +5,14 @@ use super::*;
 use crate::{NativeDisplayOrdinaryCompletionPreparation, NativeDisplayOrdinaryPowerPreparation};
 use linura_observation::{DisplayOrdinaryCompletionFacts, DisplayOrdinaryCurrentFacts};
 use linura_provider_sdk::ComponentDigest;
+use std::io::{self, Write};
 
 fn unavailable() -> String {
     "ordinary native power retirement unavailable; no replay".into()
+}
+
+fn stage(name: &'static str) {
+    let _ = writeln!(io::stderr(), "linura-s21-display: {name}");
 }
 
 impl NativeSessionChannel {
@@ -20,6 +25,7 @@ impl NativeSessionChannel {
         expires_at_unix_ms: u64,
     ) -> Result<(), String> {
         self.require_role(NativeSessionRole::Control)?;
+        stage("control-ordinary-power-entered");
         let scope = frames.scope();
         let key = scope.resource_id().map_err(|_| unavailable())?;
         let window = frames.window();
@@ -41,6 +47,7 @@ impl NativeSessionChannel {
         let root = self.trusted_service(NativeSessionRole::DisplayProtection, started)?;
         let boot = current_boot()?;
         let owner = self.discover(scope.topology().session().uid(), started)?;
+        stage("control-ordinary-power-peers-attested");
         let read = |method: &str, limit: usize| -> Result<(Vec<u8>, u32), String> {
             let reply = self.call(
                 &root.sender,
@@ -77,6 +84,7 @@ impl NativeSessionChannel {
         {
             return Err(unavailable());
         }
+        stage("control-ordinary-power-parent-verified");
         let record = NativeDisplayOrdinaryPowerPreparation::new(
             &parent,
             preparation,
@@ -84,12 +92,14 @@ impl NativeSessionChannel {
             frames,
             expires_at_unix_ms,
         )?;
+        stage("control-ordinary-power-record-prepared");
         let sample = self.observe_ordinary_display_current(scope, 1)?;
         let fresh = DisplayOrdinaryCurrentFacts::from_envelope(&sample, scope, unix_ms()?)
             .map_err(|_| unavailable())?;
         if !fresh.reconciles(frames) {
             return Err(unavailable());
         }
+        stage("control-ordinary-power-current-verified");
         self.revalidate_observation(&owner, &boot, started)?;
         current()?;
         if self.trusted_service(NativeSessionRole::DisplayProtection, started)? != root {
@@ -97,6 +107,7 @@ impl NativeSessionChannel {
         }
         let bytes = record.canonical_bytes();
         // No retry after this reservation, including an absent reply.
+        stage("control-ordinary-power-root-reserving");
         let reply = self.call(
             &root.sender,
             "/org/linura/DisplayProtection1",
@@ -117,12 +128,14 @@ impl NativeSessionChannel {
         {
             return Err(unavailable());
         }
+        stage("control-ordinary-power-root-reserved");
         self.revalidate_observation(&owner, &boot, started)?;
         current()?;
         if self.trusted_service(NativeSessionRole::DisplayProtection, started)? != root {
             return Err(unavailable());
         }
         let bound = parent.parent().binding();
+        stage("control-ordinary-power-owner-call");
         let reply = self.call_with_budget(
             &owner.unique_name,
             ENDPOINT,
@@ -154,6 +167,7 @@ impl NativeSessionChannel {
         {
             return Err(unavailable());
         }
+        stage("control-ordinary-power-owner-replied");
         self.revalidate_observation(&owner, &boot, started)?;
         let (retained, phase) = read(
             "ReadOrdinaryPowerRetirement",
@@ -166,6 +180,7 @@ impl NativeSessionChannel {
             return Err(unavailable());
         }
         current()?;
+        stage("control-ordinary-power-root-readback");
         Ok(()) // Grant ACK only. Control independently observes the actual effect.
     }
 }

@@ -224,6 +224,8 @@ class LayoutCaseTests(unittest.TestCase):
             b"S21 native stage control-ordinary-reconciled",
             b"S21 native stage control-ordinary-transferring",
             b"S21 guest timing 25631 ms control-ordinary-transfer-owner-call",
+            b"S21 guest timing 27500 ms control-ordinary-power-root-reserved",
+            b"S21 native stage compositor-ordinary-power-root-spend",
             b"S21 runner timing 405 ms ordinary-interstage-kms",
             b"S21 concurrent power and focus checks passed",
             b"S21 layout qualification refused: S21 concurrent unlock failed: native action did not return the required authoritative denial: categories=owner-discovery-churn,authority,observation,planning,provider,native",

@@ -1637,20 +1637,22 @@ class PinnedScene final : public ProtectedScene
     }
     bool retirePower(OwnedNativeFd descriptor, std::string_view digest) override
     {
-        const auto refuse = [&] {
+        const auto refuse = [&](const char *stage) {
+            if (data->ordinaryRelease)
+                data->reportFailure(stage);
             data->mutationFault = true;
             data->damage();
             return false;
         };
         if (data->powerRetirementAttempted)
-            return refuse();
+            return refuse("compositor-ordinary-power-precondition");
         data->powerRetirementAttempted = true;
         const auto bytes = SealedNativeMaterial::read<OriginalPowerRetirementCodec::MaxPreparation>(
             std::move(descriptor));
         if (!bytes || nativeSha256(*bytes) != std::optional{std::string(digest)} ||
             !data->refreshCurrent() || data->nativePowerRetired ||
             inputRetirement.phase() != ProtectedInputRetirement::Phase::Open || heldInput().any)
-            return refuse();
+            return refuse("compositor-ordinary-power-precondition");
         const auto current = [&]() {
             const auto frame = readNativeCurrentComparison();
             const auto now = compositorClock();
@@ -1660,12 +1662,15 @@ class PinnedScene final : public ProtectedScene
                                                          *frame, *now, data->ordinaryRelease)
                        .has_value();
         };
-        if (!current() || !data->completionGrant->retirePower(digest) || !data->refreshCurrent() ||
-            heldInput().any || !current() || !retireNativePowerFence())
-            return refuse();
+        if (!current())
+            return refuse("compositor-ordinary-power-physical");
+        if (!data->completionGrant->retirePower(digest))
+            return refuse("compositor-ordinary-power-root-spend");
+        if (!data->refreshCurrent() || heldInput().any || !current() || !retireNativePowerFence())
+            return refuse("compositor-ordinary-power-post-spend");
         data->nativePowerRetired = true;
         data->damage();
-        return data->refreshCurrent() ? true : refuse();
+        return data->refreshCurrent() || refuse("compositor-ordinary-power-readback");
     }
     bool transferCompletion(OwnedNativeFd descriptor, std::string_view digest) override
     {
