@@ -296,7 +296,7 @@ struct NativeData final : std::enable_shared_from_this<NativeData>
     Snapshot mutationInventory, stableInventory;
     Layout baseline, desired;
     Correlation bound;
-    std::uint64_t mutationEpoch = 0, mutationDeadlineBootMs = 0;
+    std::uint64_t retainedReviewEpoch = 0, mutationDeadlineBootMs = 0;
     ClockSample mutationClock;
     bool escapeDown = false;
     bool failureReported = false;
@@ -947,6 +947,11 @@ class PinnedMutation final : public MutationProtection
             data_->interaction.phase() != ProtectedInteraction::Phase::Consumed ||
             data_->interaction.scope().purpose != purpose || !presented(Write::Apply))
             return false;
+        // A rollback retires the rendered review frames. Keep the epoch of the
+        // consumed decision for status while the native mutation fence survives.
+        // The owner still binds that exact epoch and must start a fresh review
+        // for ordinary release.
+        data_->retainedReviewEpoch = data_->interaction.epoch();
         data_->decisionUsed = true;
         return true;
     }
@@ -1032,7 +1037,7 @@ class PinnedScene final : public ProtectedScene
         data->baseline = baseline;
         data->desired = desired;
         data->bound = bound;
-        data->mutationEpoch = data->interaction.epoch();
+        data->retainedReviewEpoch = data->interaction.epoch();
         data->mutationDeadlineBootMs = deadlineBoot;
         data->mutationClock = capturedClock;
         data->predecessor = prior;
@@ -1096,7 +1101,7 @@ class PinnedScene final : public ProtectedScene
         data->baseline = baseline;
         data->desired = desired;
         data->bound = bound;
-        data->mutationEpoch = data->interaction.epoch();
+        data->retainedReviewEpoch = data->interaction.epoch();
         data->mutationDeadlineBootMs =
             capturedClock.bootMs + bound.deadlineUnixMs - capturedClock.unixMs;
         data->mutationClock = capturedClock;
@@ -1190,7 +1195,7 @@ class PinnedScene final : public ProtectedScene
         data->baseline = original ? desired : baseline;
         data->desired = desired;
         data->bound = bound;
-        data->mutationEpoch = data->interaction.epoch();
+        data->retainedReviewEpoch = data->interaction.epoch();
         data->mutationDeadlineBootMs =
             capturedClock.bootMs + bound.deadlineUnixMs - capturedClock.unixMs;
         data->mutationClock = capturedClock;
@@ -1947,7 +1952,7 @@ class PinnedScene final : public ProtectedScene
         return facts ? std::optional(ProtectedSceneStatus{
                            compositorInstance(), facts->generation,
                            data->mutation && !data->decisionActive && !data->terminalActive
-                               ? data->mutationEpoch
+                               ? data->retainedReviewEpoch
                                : data->interaction.epoch(),
                            data->mutation && !data->decisionActive && !data->terminalActive
                                ? ProtectedInteraction::Phase::Consumed
