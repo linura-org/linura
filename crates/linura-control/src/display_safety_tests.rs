@@ -194,6 +194,12 @@ impl Fixture {
     }
 
     fn with_modes(baseline_mode: DisplayMode, desired_mode: DisplayMode) -> Self {
+        Self::with_presentation((baseline_mode, 1000), (desired_mode, 1000))
+    }
+
+    fn with_presentation(baseline: (DisplayMode, u32), desired: (DisplayMode, u32)) -> Self {
+        let (baseline_mode, baseline_scale) = baseline;
+        let (desired_mode, desired_scale) = desired;
         let epoch = id(SessionEpoch::new(
             id(BootId::new("abcd1234-1234-4567-89ab-0123456789ab")),
             1000,
@@ -225,10 +231,10 @@ impl Fixture {
             )),
             id(NativeOutputCapabilities::new(two.clone(), modes, true)),
         ];
-        let enabled = |output: DisplayOutputId, mode, x| DisplayOutputLayout::Enabled {
+        let enabled = |output: DisplayOutputId, mode, scale, x| DisplayOutputLayout::Enabled {
             output,
             mode,
-            scale: id(DisplayScale::new(1000)),
+            scale: id(DisplayScale::new(scale)),
             transform: DisplayTransform::Normal,
             x,
             y: 0,
@@ -238,16 +244,16 @@ impl Fixture {
             &inventory,
             &caps,
             vec![
-                enabled(one.clone(), baseline_mode, 0),
-                enabled(two.clone(), baseline_mode, 1920),
+                enabled(one.clone(), baseline_mode, baseline_scale, 0),
+                enabled(two.clone(), baseline_mode, baseline_scale, 1920),
             ],
         ));
         let desired = id(DisplayLayout::new(
             &inventory,
             &caps,
             vec![
-                enabled(one.clone(), desired_mode, -1920),
-                enabled(two.clone(), desired_mode, 0),
+                enabled(one.clone(), desired_mode, desired_scale, -1920),
+                enabled(two.clone(), desired_mode, desired_scale, 0),
             ],
         ));
         let envelope = |provider, capability, resource, attributes| ObservationEnvelope {
@@ -376,18 +382,23 @@ impl Fixture {
 fn protected_presentation_requires_both_target_and_recovery_modes_to_fit() {
     let standard = id(DisplayMode::new(1920, 1080, 60000));
     let within_limit = id(DisplayMode::new(3840, 2160, 60000));
-    let over_limit = id(DisplayMode::new(5120, 2160, 50000));
+    let standard = (standard, 1000);
     assert!(
-        Fixture::with_modes(standard, within_limit)
+        Fixture::with_presentation(standard, (within_limit, 1000))
             .review(1100)
             .is_ok()
     );
-    for (baseline, desired) in [(standard, over_limit), (over_limit, standard)] {
-        let fixture = Fixture::with_modes(baseline, desired);
-        assert_eq!(
-            fixture.review(1100),
-            Err(DisplaySafetyError::ProtectedFrameSize)
-        );
+    for unsupported in [
+        (id(DisplayMode::new(5120, 2160, 50000)), 1000),
+        (id(DisplayMode::new(9000, 800, 60000)), 1000),
+        (within_limit, 750),
+    ] {
+        for (baseline, desired) in [(standard, unsupported), (unsupported, standard)] {
+            assert_eq!(
+                Fixture::with_presentation(baseline, desired).review(1100),
+                Err(DisplaySafetyError::ProtectedFrameSize)
+            );
+        }
     }
 }
 

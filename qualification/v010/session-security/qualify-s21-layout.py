@@ -23,6 +23,7 @@ CLIENT = "/usr/bin/linuractl "
 SOURCE = r"[0-9a-f]{40}"
 BOOT = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 MAX_PROTECTED_FRAME_PIXELS = 8 * 1024 * 1024
+MAX_PROTECTED_OWNER_AXIS = 8192
 MUTATION_CASES = (
     "unlocked-two-output-apply-keep",
     "locked-two-output-apply-keep",
@@ -259,10 +260,25 @@ def variant_layout(snapshot: dict[str, str], resource: str, case: str) -> str:
     if case == "layout-disable":
         right = [*right[:2], "disabled"]
     elif case == "layout-mirror":
+        scale = int(left[6])
+        if not 500 <= scale <= 4000:
+            raise RuntimeError("S21 mirror fixture has an unsupported native scale")
+
+        def protected_mode_fits(mode: tuple[int, int, int]) -> bool:
+            width, height, _ = mode
+            logical_width = (width * 1000 + scale // 2) // scale
+            logical_height = (height * 1000 + scale // 2) // scale
+            return (
+                width * height <= MAX_PROTECTED_FRAME_PIXELS
+                and 0 < logical_width <= MAX_PROTECTED_OWNER_AXIS
+                and 0 < logical_height <= MAX_PROTECTED_OWNER_AXIS
+                and logical_width * logical_height <= MAX_PROTECTED_FRAME_PIXELS
+            )
+
         common = [
             mode
             for mode in set(output_modes(snapshot, 0)) & set(output_modes(snapshot, 1))
-            if mode[0] * mode[1] <= MAX_PROTECTED_FRAME_PIXELS
+            if protected_mode_fits(mode)
         ]
         if not common:
             raise RuntimeError(

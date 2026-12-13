@@ -1816,6 +1816,21 @@ os._exit(0)
             RuntimeError, "lacks a shared protected native mode"
         ):
             layout.variant_layout(protected, resource, "layout-mirror")
+        for mode, root_scale in (("9000,800,60000", 1000), ("3840,2160,60000", 750)):
+            protected.update(
+                {
+                    "layout": baseline.replace(":1000:0:0:0:", f":{root_scale}:0:0:0:"),
+                    "output.0.modes": mode,
+                    "output.1.modes": mode,
+                }
+            )
+            with (
+                self.subTest(mode=mode, root_scale=root_scale),
+                self.assertRaisesRegex(
+                    RuntimeError, "lacks a shared protected native mode"
+                ),
+            ):
+                layout.variant_layout(protected, resource, "layout-mirror")
         new_topology = topology.replace(":c2:42:seat0:", ":c3:73:seat0:").replace(
             f":seat0:{boot}:", ":seat0:33333333-1234-4567-89ab-0123456789ab:"
         )
