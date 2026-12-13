@@ -766,6 +766,12 @@ SPECIALIZED_REQUIRED_JOBS = {
     "evidence-publication": ("verify",),
 }
 
+S21_LAYOUT_VERIFY_STEP = "Independently bind the retained S21 layout cases to their exact source and KMS observations"
+S21_LAYOUT_VERIFY_CONDITION = (
+    "${{ success() || (failure() && steps.toolchain_data.outcome == 'success' "
+    "&& steps.s21_layout_run.outcome == 'failure' && inputs.s21_diagnostic_case) }}"
+)
+
 # Exact allowed step conditions, bound to reviewed step identities.
 # Qualification and exact-source steps otherwise execute unconditionally.
 REVIEWED_STEP_CONDITIONS = {
@@ -1859,7 +1865,10 @@ def _workflow_jobs(workflow: str, relative: str) -> tuple[str, bool] | None:
             ):
                 return None
             step_lines = steps.splitlines()
+            step_heading = ""
             for index, line in enumerate(step_lines):
+                if line.startswith("      - "):
+                    step_heading = line
                 condition_match = re.fullmatch(
                     r"(?:        |      - )if:[ \t]*(.*)", line
                 )
@@ -1879,10 +1888,17 @@ def _workflow_jobs(workflow: str, relative: str) -> tuple[str, bool] | None:
                 if following and len(following) - len(following.lstrip()) > 8:
                     return None
                 if re.search(r"\b(?:always|failure|cancelled|success)\s*\(", condition):
-                    if condition not in TOOLCHAIN_SUCCESS_CONDITIONS | {
-                        "success()",
-                        "${{ success() }}",
-                    }:
+                    if (
+                        condition not in TOOLCHAIN_SUCCESS_CONDITIONS
+                        and condition not in {"success()", "${{ success() }}"}
+                        and (relative, name, step_heading, condition)
+                        != (
+                            ".github/workflows/v010-shell-runtime-qualification.yml",
+                            "layout-cases",
+                            f"      - name: {S21_LAYOUT_VERIFY_STEP}",
+                            S21_LAYOUT_VERIFY_CONDITION,
+                        )
+                    ):
                         return None
             executable = True
         filtered += jobs[header.start() : ending]
@@ -3702,7 +3718,11 @@ def check(root: Path = ROOT) -> list[str]:
         layout_cases,
         4,
         "name",
-        "Independently bind the retained S21 layout cases to their exact source and KMS observations",
+        S21_LAYOUT_VERIFY_STEP,
+    )
+    diagnostic_selection = (
+        "python3 -I -S qualification/v010/session-security/qualify-s21-layout.py "
+        '--list-diagnostic-cases "$S21_DIAGNOSTIC_CASE"'
     )
     diagnostics = tuple(
         line
@@ -3723,10 +3743,27 @@ def check(root: Path = ROOT) -> list[str]:
         )
     ) + (
         'if [[ -n "$S21_DIAGNOSTIC_CASE" ]]; then',
-        '  evidence="$LINURA_WORK_DIR/s21-single-case-diagnostic"',
-        '  install -d -m 0700 "$evidence"',
-        '  run_layout_case "$S21_DIAGNOSTIC_CASE" "$S21_DIAGNOSTIC_CASE"',
-        "  exit 0",
+        f'  case_inventory="$({diagnostic_selection})"',
+        '  mapfile -t cases <<< "$case_inventory"',
+        "  result=0",
+        '  for case_id in "${cases[@]}"; do',
+        '    evidence="$LINURA_WORK_DIR/s21-case-diagnostic/$case_id"',
+        '    install -d -m 0700 "$evidence"',
+        '    run_layout_case "$case_id" "$case_id" || result=1',
+        "  done",
+        '  exit "$result"',
+        "fi",
+    )
+    diagnostic_verification = (
+        'if [[ -n "$S21_DIAGNOSTIC_CASE" ]]; then',
+        f'  case_inventory="$({diagnostic_selection})"',
+        '  mapfile -t cases <<< "$case_inventory"',
+        "  result=0",
+        '  for case_id in "${cases[@]}"; do',
+        '    verify_layout_cases "$LINURA_WORK_DIR/s21-case-diagnostic/$case_id" '
+        '--diagnostic-case "$case_id" || result=1',
+        "  done",
+        '  exit "$result"',
         "fi",
     )
     require(
@@ -3758,10 +3795,7 @@ def check(root: Path = ROOT) -> list[str]:
             "fi",
             'if [[ -n "$S21_DIAGNOSTIC_CASE" ]]; then',
             '  test "$S21_DIAGNOSTIC_UNLOCKED/$S21_DIAGNOSTIC_ORDINARY_RELEASE" = false/false',
-            '  [[ "$S21_DIAGNOSTIC_CASE" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]',
-            '  case_inventory="$(python3 -I -S '
-            'qualification/v010/session-security/qualify-s21-layout.py --list-cases)"',
-            '  grep -Fxq -- "$S21_DIAGNOSTIC_CASE" <<< "$case_inventory"',
+            f"  {diagnostic_selection} > /dev/null",
             "fi",
             "python3 tools/check_v010_shell_runtime_qualification.py",
         )
@@ -3772,6 +3806,8 @@ def check(root: Path = ROOT) -> list[str]:
         in (layout_bundle or "")
         and "S21_OBSERVER_SHA256=%s" in (layout_bundle or "")
         and step_is_unconditional(layout_run, 4)
+        and re.findall(r"(?m)^        id: (.+)$", layout_run or "")
+        == ["s21_layout_run"]
         and executable_run_block(layout_run, 4)[:1] == ("set -euo pipefail",)
         and executable_run_block(layout_run, 4)[-len(diagnostics) - 10 :]
         == (
@@ -3806,7 +3842,31 @@ def check(root: Path = ROOT) -> list[str]:
             re.MULTILINE,
         )
         is not None
-        and step_is_unconditional(layout_verification, 4)
+        and re.findall(r"(?m)^        if: (.+)$", layout_verification or "")
+        == [S21_LAYOUT_VERIFY_CONDITION]
+        and re.search(
+            r"(?m)^        (?:continue-on-error|shell):", layout_verification or ""
+        )
+        is None
+        and executable_run_block(layout_verification, 4)[
+            -len(diagnostic_verification) - 13 :
+        ]
+        == (
+            *diagnostic_verification,
+            'evidence="$LINURA_WORK_DIR/s21-layout-observations"',
+            "acceptance=()",
+            'if [[ "$S21_REQUIRE_LEVEL_A" == true ]]; then',
+            "  acceptance+=(--require-level-a)",
+            "fi",
+            'if [[ "$S21_DIAGNOSTIC_UNLOCKED" == true ]]; then',
+            '  evidence="$LINURA_WORK_DIR/s21-unlocked-diagnostic"',
+            "  acceptance+=(--diagnostic-unlocked)",
+            'elif [[ "$S21_DIAGNOSTIC_ORDINARY_RELEASE" == true ]]; then',
+            '  evidence="$LINURA_WORK_DIR/s21-ordinary-release-diagnostic"',
+            "  acceptance+=(--diagnostic-ordinary-release)",
+            "fi",
+            'verify_layout_cases "$evidence" "${acceptance[@]}"',
+        )
         and all(
             flag in (layout_verification or "")
             for flag in (
@@ -3817,13 +3877,15 @@ def check(root: Path = ROOT) -> list[str]:
                 "acceptance+=(--require-level-a)",
                 "acceptance+=(--diagnostic-unlocked)",
                 "acceptance+=(--diagnostic-ordinary-release)",
-                'acceptance+=(--diagnostic-case "$S21_DIAGNOSTIC_CASE")',
                 '"${acceptance[@]}"',
+                "verify-s21-layout-observations.py \\",
+                '--observations "$directory" --source-sha "$SOURCE_SHA"',
                 "--authority-sha256",
                 "--executor-sha256",
                 '--observer-sha256 "$S21_OBSERVER_SHA256"',
             )
         )
+        and "'s21-case-diagnostic' || 's21-layout-observations'" in layout_cases
         and "-attempt-${{ github.run_attempt }}-unqualified" in layout_cases,
         "v0.10 shell-runtime layout-cases: missing exact-source executable binding or unqualified case isolation",
     )

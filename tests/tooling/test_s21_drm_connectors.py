@@ -1088,6 +1088,24 @@ os._exit(0)
             b"XDG_SESSION_CLASS DEFAULT=none OVERRIDE=none\n",
         )
 
+    def test_focused_case_selection_uses_distinct_canonical_identities(self):
+        select_cases = progress.LAYOUT["selected_diagnostic_cases"]
+        self.assertEqual(select_cases("layout-disable"), ("layout-disable",))
+        self.assertEqual(
+            select_cases("layout-mirror,layout-disable"),
+            ("layout-mirror", "layout-disable"),
+        )
+        for invalid in (
+            "",
+            "layout-mirror,layout-mirror",
+            "layout-mirror,",
+            "layout-mirror,../layout-disable",
+            "layout-mirror\nlayout-disable",
+            "layout-mirror, layout-disable",
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                select_cases(invalid)
+
     def test_partial_runtime_cases_cannot_satisfy_complete_level_a(self):
         root = ROOT / "qualification/v010/session-security"
         script = importlib.util.spec_from_file_location(
