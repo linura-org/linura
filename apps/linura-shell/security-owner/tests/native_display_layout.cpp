@@ -134,6 +134,34 @@ int main()
         QStringLiteral("LNDI:1;") + lock->resource + QLatin1Char(';') + baseline + desired;
     const auto intent = NativeDisplayIntent::parse(text);
     assert(intent && intent->encode() == text && intent->nativeOptions(observed, scope, *lock));
+    auto other = intent->baseline.outputs.front();
+    other.handle = 2;
+    other.generation = 3;
+    other.x = 1920;
+    auto transition = *intent;
+    transition.baseline.outputs.push_back(other);
+    transition.desired = transition.baseline;
+    NativeDisplayTarget disabledTarget;
+    disabledTarget.handle = 2;
+    disabledTarget.generation = 3;
+    transition.desired.outputs.back() = disabledTarget;
+    assert(transition.retiresPublicOutput(transition.desired, 2, 3));
+    assert(!transition.retiresPublicOutput(transition.baseline, 2, 3));
+    assert(!transition.retiresPublicOutput(transition.desired, 2, 4));
+    assert(!transition.retiresPublicOutput(transition.desired, 1, 2));
+    auto mismatched = transition.desired;
+    mismatched.outputs.front().x += 10;
+    assert(!transition.retiresPublicOutput(mismatched, 2, 3));
+    std::swap(transition.baseline, transition.desired);
+    assert(transition.retiresPublicOutput(transition.baseline, 2, 3));
+    transition.baseline = transition.desired;
+    auto &mirror = transition.desired.outputs.back();
+    mirror.mirror = std::pair<quint64, quint64>{1, 2};
+    mirror.x = 0;
+    assert(transition.retiresPublicOutput(transition.desired, 2, 3));
+    mismatched = transition.desired;
+    mismatched.outputs.pop_back();
+    assert(!transition.retiresPublicOutput(mismatched, 2, 3));
     NativeApprovalScope review{*lock,
                                QStringLiteral("unix:uid:1000"),
                                QStringLiteral("request:v010:display-layout:review"),

@@ -263,6 +263,24 @@ bool NativeDisplayIntent::nativeOptions(const NativeDisplaySnapshot &snapshot,
            desired.topology == exactTopology && baseline.nativeOptions(snapshot) &&
            desired.nativeOptions(snapshot);
 }
+bool NativeDisplayIntent::retiresPublicOutput(const NativeDisplayLayout &current, quint64 handle,
+                                             quint64 generation) const
+{
+    const auto exposes = [&](const NativeDisplayLayout &layout) -> std::optional<bool> {
+        const auto row = std::find_if(layout.outputs.begin(), layout.outputs.end(),
+                                      [&](const NativeDisplayTarget &target) {
+                                          return target.handle == handle &&
+                                                 target.generation == generation;
+                                      });
+        if (row == layout.outputs.end())
+            return std::nullopt;
+        return row->enabled && !row->mirror;
+    };
+    const auto before = exposes(baseline), after = exposes(desired);
+    return before && after && *before != *after &&
+           ((current.outputs == desired.outputs && !*after) ||
+            (current.outputs == baseline.outputs && !*before));
+}
 bool NativeDisplayLayout::matchesGeometry(const NativeDisplaySnapshot &snapshot) const
 {
     if (!nativeOptions(snapshot))

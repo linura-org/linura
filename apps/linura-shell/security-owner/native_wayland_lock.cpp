@@ -227,6 +227,8 @@ class NativeWaylandLock::Impl final
     bool keptProtectionRetained = false;
     bool keptRetirementFinished = false;
     std::optional<NativeDisplayCorrelation> ordinaryOriginal;
+    std::optional<NativeDisplayIntent> ordinaryOriginalIntent;
+    std::set<std::pair<quint64, quint64>> pendingPublicRetirements;
     bool ordinaryProtectionRetained = false;
     QString ordinaryReleaseMaterial;
     std::optional<NativeDisplayCorrelation> ordinaryReleaseDispatched;
@@ -239,6 +241,60 @@ class NativeWaylandLock::Impl final
          currentCommitAttempted = false, finalRetirementAttempted = false;
     std::map<quint64, std::unique_ptr<Output>> protectedOutputs;
     QTimer protectedTimer;
+
+    bool deferPublicOutputRetirement(const Output &output)
+    {
+        // The public registry object can disappear during a managed modeset.
+        // The consumed private scene remains quarantined until the exact
+        // native layout and protected topology corroborate the retirement.
+        if (!ordinaryOriginal || !ordinaryOriginalIntent || !protectedConsumed ||
+            !protectedScope || output.nativeName.isEmpty() ||
+            (protectedScope->purpose != NativeDisplayPromptScope::Purpose::Apply &&
+             protectedScope->purpose != NativeDisplayPromptScope::Purpose::Keep &&
+             protectedScope->purpose != NativeDisplayPromptScope::Purpose::Revert))
+            return false;
+        const auto head = std::find_if(protectedOutputs.begin(), protectedOutputs.end(),
+                                       [&](const auto &entry) {
+                                           return entry.second->nativeName == output.nativeName;
+                                       });
+        if (head == protectedOutputs.end())
+            return false;
+        const auto handle = head->first;
+        const auto generation = head->second->displayGeneration;
+        const auto &intent = *ordinaryOriginalIntent;
+        if (!intent.retiresPublicOutput(intent.desired, handle, generation) &&
+            !intent.retiresPublicOutput(intent.baseline, handle, generation))
+            return false;
+        protectedStatus.reset();
+        return pendingPublicRetirements.emplace(handle, generation).second;
+    }
+
+    bool revalidatePublicOutputRetirements(
+        std::chrono::milliseconds budget = std::chrono::milliseconds(250))
+    {
+        if (pendingPublicRetirements.empty())
+            return true;
+        const auto pending = pendingPublicRetirements;
+        const auto bound = ordinaryOriginal;
+        const auto current = displayConnection->sample(budget);
+        const bool secure = owner.secureCoverage();
+        if (bound && current && current->fenced && current->compositor == displayInvocation &&
+            current->topology.generation == protectedTopology && ordinaryOriginal == bound &&
+            owner.requestedSecure() == secure && current->coverage == (secure ? 1U : 0U) &&
+            (!secure || inputCovered()) &&
+            ordinaryOriginalIntent && protectedInteraction && protectedConsumed &&
+            protectedWindow() && pending == pendingPublicRetirements &&
+            std::all_of(pending.begin(), pending.end(), [&](const auto &head) {
+                return ordinaryOriginalIntent->retiresPublicOutput(current->current, head.first,
+                                                                   head.second);
+            })) {
+            pendingPublicRetirements.clear();
+            return true;
+        }
+        cancelProtected();
+        flush();
+        return false;
+    }
 
     bool protectedWindow()
     {
@@ -291,6 +347,8 @@ class NativeWaylandLock::Impl final
         keptAdoption.reset();
         keptProtectionRetained = keptRetirementFinished = false;
         ordinaryOriginal.reset();
+        ordinaryOriginalIntent.reset();
+        pendingPublicRetirements.clear();
         ordinaryProtectionRetained = false;
         ordinaryReleaseMaterial.clear();
         ordinaryReleaseDispatched.reset();
@@ -684,7 +742,8 @@ class NativeWaylandLock::Impl final
                 self.protectedGlobal = 0;
             }
             if (self.outputs.contains(name)) {
-                if (self.protectedInteraction) {
+                if (self.protectedInteraction &&
+                    !self.deferPublicOutputRetirement(*self.outputs.at(name))) {
                     std::fputs("linura-s21-display: owner-wire-output-global-removed\n", stderr);
                     self.cancelProtected();
                 }
@@ -1147,6 +1206,12 @@ std::optional<NativeDisplayPromptStatus> NativeWaylandLock::protectedDisplayStat
         if (!impl_->protectedInteraction || !impl_->protectedWindow())
             return std::nullopt;
         if (impl_->protectedStatus && !impl_->protectedPollPending) {
+            const auto verificationBudget =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+            if (!impl_->revalidatePublicOutputRetirements(verificationBudget) ||
+                !impl_->protectedStatus ||
+                Clock::now() >= deadline)
+                return std::nullopt;
             if (impl_->keyboard)
                 impl_->keyboard->refreshProtectedFocus(impl_->protectedRevisionPending);
             return impl_->protectedStatus;
@@ -1340,7 +1405,7 @@ bool NativeWaylandLock::beginProtectedOrdinaryDisplayRelease(
         std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
     if (!descriptor || !waitForNativeWaylandReady(impl_->display, std::chrono::milliseconds(250)) ||
         !impl_->protectedInteraction || !impl_->protectedConsumed ||
-        observeDisplayAttempt(original) != phase)
+        observeDisplayAttempt(original) != phase || !impl_->revalidatePublicOutputRetirements())
         return false;
     for (const auto &head : sample->topology.heads) {
         const auto at = impl_->protectedOutputs.find(head.handle);
@@ -1876,7 +1941,7 @@ bool NativeWaylandLock::beginProtectedDisplayDecision(const NativeDisplayPromptS
     // Drain old status replies before changing purpose. No old Consumed Apply
     // reply can qualify the new conversation or cancel a correctly queued one.
     if (!waitForNativeWaylandReady(impl_->display, std::chrono::milliseconds(250)) ||
-        !impl_->protectedInteraction)
+        !impl_->protectedInteraction || !impl_->revalidatePublicOutputRetirements())
         return false;
     for (const auto &head : sample->topology.heads) {
         const auto at = impl_->protectedOutputs.find(head.handle);
@@ -2119,6 +2184,7 @@ std::optional<quint32> NativeWaylandLock::dispatchPreparedDisplay(
     if (impl_->ordinaryOriginal)
         return std::nullopt;
     impl_->ordinaryOriginal = correlation;
+    impl_->ordinaryOriginalIntent = intent;
     return impl_->displayConnection->apply(correlation, intent.baseline, intent.desired,
                                            impl_->protectedInteraction);
 }
@@ -2157,6 +2223,7 @@ std::optional<quint32> NativeWaylandLock::dispatchPreparedSuccessorDisplay(
     if (impl_->ordinaryOriginal)
         return std::nullopt;
     impl_->ordinaryOriginal = correlation;
+    impl_->ordinaryOriginalIntent = intent;
     return impl_->displayConnection->applySuccessor(correlation, intent.baseline, intent.desired,
                                                     descriptor->get(), impl_->protectedInteraction);
 }

@@ -370,7 +370,9 @@ void identityAndContinuationOwnership()
     assert(owner.connection->securityTransitionAllowed(false));
     assert(observer.connection->securityTransitionAllowed(false));
     auto correlation = bound(QStringLiteral("transaction:private-client"));
-    const auto captured = owner.connection->sample(), other = observer.connection->sample();
+    assert(!owner.connection->sample(0ms));
+    assert(!owner.connection->sample(251ms));
+    const auto captured = owner.connection->sample(250ms), other = observer.connection->sample();
     assert(captured && other && captured->compositor == other->compositor &&
            captured->topology == other->topology && captured->sampledBootMs != 0);
     auto prior = baseline(*captured), desired = prior;

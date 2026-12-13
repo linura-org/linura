@@ -16,6 +16,7 @@ struct NativeDisplayTarget final
     qint32 x = 0, y = 0;
     std::optional<std::pair<quint64, quint64>> mirror;
     [[nodiscard]] QString encode() const;
+    bool operator==(const NativeDisplayTarget &) const = default;
 };
 struct NativeDisplayLayout final
 {
@@ -38,6 +39,10 @@ struct NativeDisplayIntent final
     [[nodiscard]] bool nativeOptions(const NativeDisplaySnapshot &snapshot,
                                      const QString &exactTopology,
                                      const NativeLockIdentity &exactLock) const;
+    // Compare output rows within an independently attested native topology.
+    // A public output can disappear when the native head becomes disabled or a mirror.
+    [[nodiscard]] bool retiresPublicOutput(const NativeDisplayLayout &current,
+                                          quint64 handle, quint64 generation) const;
 };
 
 } // namespace Linura::SecurityOwner

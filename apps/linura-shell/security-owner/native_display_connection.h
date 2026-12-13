@@ -1,6 +1,7 @@
 #pragma once
 
 #include "native_display_layout.h"
+#include <chrono>
 #include <memory>
 
 struct wl_display;
@@ -76,6 +77,7 @@ class NativeDisplayConnection final
     void removed(quint32 name);
     [[nodiscard]] bool advertised() const noexcept;
     [[nodiscard]] std::optional<NativePinnedDisplaySample> sample();
+    [[nodiscard]] std::optional<NativePinnedDisplaySample> sample(std::chrono::milliseconds budget);
     [[nodiscard]] bool admitStartup(int lease, bool ordinaryAllowed, quint32 guardPid,
                                     const QString &root, const QString &compositorInstance);
     [[nodiscard]] std::optional<NativeReplacementProtectionSample> replacementProtection();
