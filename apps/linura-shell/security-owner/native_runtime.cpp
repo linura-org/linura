@@ -1230,9 +1230,11 @@ std::optional<QString> NativeRuntime::observeDisplayPresentation(const QDBusMess
     if (!peer || !impl_->binding || impl_->binding->seat.isEmpty())
         return std::nullopt;
     const auto sample = impl_->backend->displayStartupSample();
-    const auto independent = impl_->independentState();
     if (!sample)
         return std::nullopt;
+    // independentState brackets its compositor probe with fresh session
+    // checks. The rest of the comparison before peer revalidation is local.
+    const auto independent = impl_->independentState();
     const auto &presentation =
         kind == DisplayPresentation::Restoration       ? sample->originalRestorationPresentation
         : kind == DisplayPresentation::First           ? sample->nativeHandoffPresentation
@@ -1254,7 +1256,7 @@ std::optional<QString> NativeRuntime::observeDisplayPresentation(const QDBusMess
             : (sample->startupPhase == expectedPhase || (current && sample->startupPhase == 5));
     if (!independent || !sample->fenced || !expectedStartup || presentation.isEmpty() ||
         presentation.size() > 16 * 1024 || presentationCount != 1 ||
-        sample->compositor != impl_->backend->displayInvocation() || !impl_->currentSession() ||
+        sample->compositor != impl_->backend->displayInvocation() ||
         !impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, *peer))
         return std::nullopt;
     const auto settled = nativeObservedLockState(*independent, impl_->protocol->inspect(),
@@ -1826,9 +1828,10 @@ NativeRuntime::observeDisplayAttempt(const QDBusMessage &received,
     if (!intent.nativeOptions(*before, topology, lock))
         return std::nullopt;
     const auto phase = impl_->backend->observeDisplayAttempt(correlation);
+    if (!phase || *phase < 2 || *phase > 7)
+        return std::nullopt;
     const auto independent = impl_->independentState();
-    if (!phase || *phase < 2 || *phase > 7 || !independent || !impl_->currentSession() ||
-        !impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, *peer))
+    if (!independent || !impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, *peer))
         return std::nullopt;
     const auto after = impl_->backend->observeDisplayTopology();
     const auto settled = nativeObservedLockState(*independent, impl_->protocol->inspect(),

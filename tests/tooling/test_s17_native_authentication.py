@@ -1416,6 +1416,27 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
             ).encode("ascii")
             self.assertEqual(runner.failure_categories(error), "verification" + suffix)
 
+    def test_ordinary_power_diagnostics_distinguish_input_and_history(self):
+        for detail, category in (
+            (
+                "ordinary release refused at power-input-not-drained",
+                "ordinary-release-power-input-not-drained",
+            ),
+            (
+                "ordinary current completion unavailable at retained completion preparation; no completion authority",
+                "ordinary-current-preparation",
+            ),
+            (
+                "ordinary current completion unavailable at private marker; no completion authority",
+                "",
+            ),
+        ):
+            wire = f"independent verification failed: {detail}".encode("ascii")
+            self.assertEqual(
+                runner.failure_categories(wire),
+                ",".join(filter(None, ("verification", category))),
+            )
+
     def test_focused_display_timing_accepts_only_bounded_journal_stages(self):
         stage = "control-ordinary-transferring"
         row = {

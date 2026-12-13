@@ -146,6 +146,16 @@ def sibling(name: str):
     return module
 
 
+def display_failure_stages(report: object, allowed: tuple[str, ...]) -> str:
+    if (
+        not isinstance(report, list)
+        or len(report) > 16
+        or any(not isinstance(label, str) or label not in allowed for label in report)
+    ):
+        raise ValueError("S21 failure categories are malformed")
+    return ",".join(report)
+
+
 def output_modes(snapshot: dict[str, str], index: int) -> list[tuple[int, int, int]]:
     modes = snapshot.get(f"output.{index}.modes", "").split(";")
     if len(modes) > 128 or any(
@@ -2719,21 +2729,10 @@ def run(args: argparse.Namespace) -> dict:
                 report = json.loads(
                     guest.run(native.FIXTURE_COMMAND + "display-diagnostics", budget=5)
                 )
-                if (
-                    not isinstance(report, list)
-                    or len(report) > 16
-                    or any(
-                        not isinstance(label, str)
-                        or re.fullmatch(
-                            r"(?:owner|compositor|control|executor|root)-[a-z-]{1,24}",
-                            label,
-                        )
-                        is None
-                        for label in report
-                    )
-                ):
-                    raise ValueError("S21 failure categories are malformed")
-                print("S21 display failure stages " + ",".join(report), file=sys.stderr)
+                stages = display_failure_stages(
+                    report, sibling("native-auth-fixture").DISPLAY_STAGES
+                )
+                print("S21 display failure stages " + stages, file=sys.stderr)
             except (RuntimeError, ValueError):
                 print("S21 display failure stages unavailable", file=sys.stderr)
             raise
