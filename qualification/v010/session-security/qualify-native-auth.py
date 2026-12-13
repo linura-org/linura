@@ -1039,12 +1039,13 @@ class Guest:
                             ended_before_interaction = True
                     else:
                         interaction()
-                while process.poll() is None or reader.get_map():
-                    if time.monotonic() >= deadline:
+                while reader.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
                         raise RuntimeError(
                             "native action exceeded its original deadline or output bound"
                         )
-                    for key, _ in reader.select(0.05):
+                    for key, _ in reader.select(remaining):
                         chunk = os.read(
                             key.fd,
                             min(
@@ -1062,6 +1063,17 @@ class Guest:
                                 raise RuntimeError(
                                     "native action output exceeds its bound"
                                 )
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError("native action exceeded its original deadline")
+                try:
+                    process.wait(timeout=remaining)
+                except subprocess.TimeoutExpired:
+                    raise RuntimeError(
+                        "native action exceeded its original deadline"
+                    ) from None
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("native action exceeded its original deadline")
                 if ended_before_interaction:
                     raise RuntimeError(
                         "native action ended before the required real interaction: "

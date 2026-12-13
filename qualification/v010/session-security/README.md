@@ -583,6 +583,12 @@ Host durations include the authenticated SSH and observer work. Never
 subtract a host timestamp from a guest timestamp. These measurements do
 not participate in evidence admission.
 
+The failure trace distinguishes owner admission and review, the compositor's
+physical comparison and grant transfer, and the owner's acknowledgement and
+current-lifetime readback. The owner polls the exact consumed interaction at
+the wire submission boundary. After a lost acknowledgement it still observes
+the same current lifetime once. A failed transfer remains indeterminate.
+
 The ordinary-release sequence authenticates its SSH connection before the
 producer window opens. The fixture runs each native continuation and
 independent KMS observation as a separate command over that connection.
@@ -599,6 +605,16 @@ in a private directory. Supply the source and artifact digests recorded for
 that run. The verifier applies the full case assertions and emits a
 `s21-single-case-diagnostic-only` claim. Level A still requires the complete
 inventory in a single qualification run.
+
+For iterative qualification, reproduce one failing case on the candidate
+source, then repeat the ordinary-release chain across three fresh boots once
+the first case succeeds. Prepared Arch substrate and pinned SDK input caches
+may serve subsequent runs after their normal digest and runtime checks.
+Native binaries, guests and observations still bind each run's exact source.
+After the focused cases pass, dispatch `s21_require_level_a=true` on the
+consolidated source to exercise the kernel, native runtime and complete case
+routes together. Preserve failed diagnostic artifacts with their original
+run identities for comparison.
 
 The locked display power-and-focus case keeps its disposable SSH probes out of
 logind's session inventory through a case-specific PAM service. The disposable

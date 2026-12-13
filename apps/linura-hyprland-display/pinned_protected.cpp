@@ -1664,32 +1664,34 @@ class PinnedScene final : public ProtectedScene
     }
     bool transferCompletion(OwnedNativeFd descriptor, std::string_view digest) override
     {
-        const auto refuse = [&] {
+        const auto refuse = [&](const char *stage) {
+            if (data->ordinaryRelease)
+                data->reportFailure(stage);
             data->mutationFault = true;
             data->damage();
             return false;
         };
         if (data->completionAttempted)
-            return refuse();
+            return refuse("compositor-ordinary-transfer-precondition");
         data->completionAttempted = true; // Consume before reading or sending.
         if (!data->terminalBound ||
             (data->ordinaryRelease ? !data->ordinaryGrant : !data->terminalGrant) ||
             data->completionGrant || !data->nativeReleaseSpent ||
             data->nativeReleaseParent.empty() || !OriginalGrantCodec::digest(digest) ||
             data->writing || heldInput().any)
-            return refuse();
+            return refuse("compositor-ordinary-transfer-precondition");
         const auto physical = readHandoffComparison(*data->terminalBound, data->ordinaryRelease);
         if (!physical || !data->refresh() || data->mutationFault || data->ownerLost)
-            return refuse();
+            return refuse("compositor-ordinary-transfer-physical");
         auto grant =
             data->ordinaryRelease
                 ? receiveOrdinaryCompletionGrant(std::move(descriptor), digest,
                                                  data->nativeReleaseParent, data->bound, *physical)
                 : receiveOriginalCompletionGrant(std::move(descriptor), digest,
                                                  data->nativeReleaseParent, data->bound, *physical);
-        const auto before = grant
-                                ? readHandoffComparison(*data->terminalBound, data->ordinaryRelease)
-                                : std::nullopt;
+        if (!grant)
+            return refuse("compositor-ordinary-transfer-grant");
+        const auto before = readHandoffComparison(*data->terminalBound, data->ordinaryRelease);
         const auto clock = compositorClock();
         const auto history = data->ordinaryRelease
                                  ? nativeOrdinaryOutputHighWater(data->bound, data->stableInventory)
@@ -1701,11 +1703,11 @@ class PinnedScene final : public ProtectedScene
                            ? NativeCurrentFrameGate::arm(
                                  {data->stableInventory, *before, *clock, *history, *kernel})
                            : std::nullopt;
-        if (!grant || !current ||
-            inputRetirement.phase() != ProtectedInputRetirement::Phase::Private ||
-            !data->refresh() || data->mutationFault || data->ownerLost || heldInput().any ||
-            !grant->transferLifetime())
-            return refuse();
+        if (!current || inputRetirement.phase() != ProtectedInputRetirement::Phase::Private ||
+            !data->refresh() || data->mutationFault || data->ownerLost || heldInput().any)
+            return refuse("compositor-ordinary-transfer-revalidation");
+        if (!grant->transferLifetime())
+            return refuse("compositor-ordinary-transfer-lifetime");
         // The original Root moves, rather than reconstructs, its live anchor
         // before ACK. Replace the local watcher atomically on the compositor
         // thread before the old channel's expected EOF is observed.
@@ -1723,7 +1725,7 @@ class PinnedScene final : public ProtectedScene
         if (!activated || !afterCommits || !afterKernel || heldInput().any ||
             !data->completionGrant->handoffWindowCurrent() ||
             !current->activate(data->stableInventory, *activated, *afterCommits, *afterKernel))
-            return refuse();
+            return refuse("compositor-ordinary-transfer-activate");
         data->currentFrames.emplace(std::move(*current));
         data->currentMode = true;
         // No synthetic "physical exit" boolean: pending and newly queued
@@ -1736,16 +1738,16 @@ class PinnedScene final : public ProtectedScene
                     return live && live->refreshCurrent();
                 },
                 data->successorCurrent.get()))
-            return refuse();
+            return refuse("compositor-ordinary-transfer-current");
         if (activeNative != data.get() || active.lock() != data)
-            return refuse();
+            return refuse("compositor-ordinary-transfer-current");
         activeNative = nullptr;
         active.reset();
         // Native output observers and the original Root lifetime remain in
         // mutationFence; this is intentional handoff, never owner-loss close.
         startupAdmissionChanged();
         data->damage();
-        return data->refreshCurrent() ? true : refuse();
+        return data->refreshCurrent() || refuse("compositor-ordinary-transfer-current");
     }
     bool reconfigureReview()
     {
