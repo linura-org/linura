@@ -899,6 +899,12 @@ def ordinary_release(
         started = time.monotonic_ns()
         after = observe()
         require_same_routed_modes(previous, after)
+        if step == "complete-ordinary" and timing:
+            print(
+                "S21 ordinary completion correlated with independent scanout",
+                file=sys.stderr,
+                flush=True,
+            )
         if first and timing:
             elapsed_ms = (time.monotonic_ns() - started) // 1_000_000
             print(

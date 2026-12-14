@@ -105,23 +105,6 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             io::stderr(),
             "linura-s21-display: control-ordinary-history-read"
         );
-        let original =
-            self.compare_ordinary_display_original(principal.clone(), history, attempt, verifier)?;
-        let eligibility = original.eligibility();
-        if material.original_text() != original.request().desired_state["layout"]
-            || material.lineage().original_dispatch != eligibility.dispatch_digest()
-            || material.lineage().terminal_record
-                != linura_transaction::ContentDigest::new(eligibility.terminal_record_digest())
-                    .map_err(|_| invalid_original())?
-                    .hex()
-            || material.lineage().signed_binding
-                != original.original_snapshot().binding_digest.hex()
-            || material.lineage().generation != original.original_snapshot().current_generation
-            || material.lineage().state_version != original.original_snapshot().state_version
-            || material.lineage().original_checkpoint != original.root().comparison().checkpoint
-        {
-            return Err(unavailable_at("original signed terminal ancestry"));
-        }
         let query = |provider: &str, capability: &str, resource: ResourceId| {
             Ok::<_, ManagedLifecycleError>(ObservationRequest {
                 provider: ProviderId::new(provider).map_err(|_| invalid_original())?,
@@ -146,10 +129,6 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             DISPLAY_ORDINARY_HANDOFF_CAPABILITY,
             resource,
         )?;
-        let _ = writeln!(
-            io::stderr(),
-            "linura-s21-display: control-ordinary-original-read"
-        );
         let mut root = observe(self, &root_query)?;
         let _ = writeln!(
             io::stderr(),
@@ -164,11 +143,12 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .checked_add(root.valid_for_ms)
             .and_then(|expiry| expiry.checked_sub(now))
             .ok_or_else(|| unavailable_at("Root spend comparison"))?;
-        // The layout and the logind session are independent reads. Both still
-        // fall between the Root spend and the unchanged frame revalidation.
-        let (display, session) = self
+        // These observations bind the release target and logind session;
+        // neither depends on the original-transaction comparison. Keep the
+        // original's ordered Root and native bracket intact while they run.
+        let pending = self
             .previews
-            .observe_independent_pair(
+            .start_independent_observations(
                 &query(
                     DISPLAY_PROVIDER,
                     DISPLAY_OUTPUTS_CAPABILITY,
@@ -188,6 +168,31 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 )?,
                 started + Duration::from_millis(remaining),
             )
+            .map_err(|_| unavailable_at("independent layout and logind session reads"))?;
+        let original =
+            self.compare_ordinary_display_original(principal.clone(), history, attempt, verifier)?;
+        let eligibility = original.eligibility();
+        if material.original_text() != original.request().desired_state["layout"]
+            || material.lineage().original_dispatch != eligibility.dispatch_digest()
+            || material.lineage().terminal_record
+                != linura_transaction::ContentDigest::new(eligibility.terminal_record_digest())
+                    .map_err(|_| invalid_original())?
+                    .hex()
+            || material.lineage().signed_binding
+                != original.original_snapshot().binding_digest.hex()
+            || material.lineage().generation != original.original_snapshot().current_generation
+            || material.lineage().state_version != original.original_snapshot().state_version
+            || material.lineage().original_checkpoint != original.root().comparison().checkpoint
+        {
+            return Err(unavailable_at("original signed terminal ancestry"));
+        }
+        let _ = writeln!(
+            io::stderr(),
+            "linura-s21-display: control-ordinary-original-read"
+        );
+        let (display, session) = self
+            .previews
+            .finish_independent_observations(pending)
             .map_err(|_| unavailable_at("independent layout and logind session reads"))?;
         let coverage = observe(
             self,

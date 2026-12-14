@@ -4,7 +4,9 @@ use std::fmt::{Display, Formatter};
 use linura_core::{Actor, PlanId};
 use linura_graph::SystemGraph;
 use linura_observation::{FreshnessState, ObservationEnvelope};
-use linura_observation_control::{ObservationControlError, ObservationCoordinator};
+use linura_observation_control::{
+    ObservationControlError, ObservationCoordinator, PendingIndependentObservations,
+};
 use linura_planner::{
     DesiredResource, DesiredState, DeterministicPlanner, PlanFindingLevel, PlanStatus,
     PlanningFreshness, PlanningObservation, ReconciliationPlan,
@@ -656,15 +658,21 @@ impl PlanPreviewControl {
         self.coordinator.observe(request)
     }
 
-    pub(crate) fn observe_independent_pair(
+    pub(crate) fn start_independent_observations(
         &mut self,
         first: &ObservationRequest,
         second: &ObservationRequest,
         deadline: std::time::Instant,
+    ) -> Result<PendingIndependentObservations, ObservationControlError> {
+        self.coordinator
+            .start_independent_pair(first, second, deadline)
+    }
+
+    pub(crate) fn finish_independent_observations(
+        &mut self,
+        pending: PendingIndependentObservations,
     ) -> Result<(ObservationEnvelope, ObservationEnvelope), ObservationControlError> {
-        let (first, second) = self
-            .coordinator
-            .observe_independent_pair(first, second, deadline)?;
+        let (first, second) = self.coordinator.finish_independent_pair(pending)?;
         Ok((first.observation, second.observation))
     }
 

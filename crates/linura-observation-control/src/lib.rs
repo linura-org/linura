@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{Debug, Display, Formatter};
+use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use linura_core::{CapabilityId, ProviderId, ResourceId};
@@ -38,6 +40,7 @@ pub enum ObservationControlError {
     IndependentProbePair,
     ProbeWorker,
     ProbeDeadline,
+    ProbeInFlight,
     ProviderIdentityMismatch {
         expected: ProviderId,
         actual: ProviderId,
@@ -92,6 +95,9 @@ impl Display for ObservationControlError {
             Self::ProbeWorker => f.write_str("independent observation probe worker failed"),
             Self::ProbeDeadline => {
                 f.write_str("independent observation probes exceeded their deadline")
+            }
+            Self::ProbeInFlight => {
+                f.write_str("a previous independent observation is still running")
             }
             Self::ProviderIdentityMismatch { expected, actual } => write!(
                 f,
@@ -159,7 +165,9 @@ impl std::error::Error for ObservationControlError {}
 /// provider identity, freshness and monotonicity before evidence becomes current
 /// graph state.
 pub struct ObservationCoordinator {
-    observers: BTreeMap<ProviderId, Box<dyn Observer>>,
+    observers: BTreeMap<ProviderId, Arc<dyn Observer>>,
+    independent_workers: BTreeMap<ProviderId, JoinHandle<()>>,
+    independent_pair: Option<Arc<()>>,
     graph: SystemGraph,
     latest: BTreeMap<ResourceId, ObservationEnvelope>,
     history: BTreeMap<ResourceId, BTreeMap<u64, ObservationEnvelope>>,
@@ -167,6 +175,13 @@ pub struct ObservationCoordinator {
     max_evidence_per_resource: usize,
     max_resources: usize,
     retention_order: u64,
+}
+
+#[derive(Debug)]
+pub struct PendingIndependentObservations {
+    pair: Arc<()>,
+    deadline: Instant,
+    replies: mpsc::Receiver<(usize, Result<ObservationEnvelope, ObservationControlError>)>,
 }
 
 impl Debug for ObservationCoordinator {
@@ -198,6 +213,8 @@ impl ObservationCoordinator {
     pub fn new() -> Self {
         Self {
             observers: BTreeMap::new(),
+            independent_workers: BTreeMap::new(),
+            independent_pair: None,
             graph: SystemGraph::default(),
             latest: BTreeMap::new(),
             history: BTreeMap::new(),
@@ -228,6 +245,8 @@ impl ObservationCoordinator {
         }
         Ok(Self {
             observers: BTreeMap::new(),
+            independent_workers: BTreeMap::new(),
+            independent_pair: None,
             graph: SystemGraph::default(),
             latest: BTreeMap::new(),
             history: BTreeMap::new(),
@@ -247,7 +266,7 @@ impl ObservationCoordinator {
             return Err(ObservationControlError::DuplicateProvider { provider });
         }
         validate_observer_identity(observer.as_ref(), &provider)?;
-        self.observers.insert(provider, observer);
+        self.observers.insert(provider, Arc::from(observer));
         Ok(())
     }
 
@@ -283,35 +302,104 @@ impl ObservationCoordinator {
         self.observe_with_clock(request, current_unix_ms)
     }
 
-    /// Sample two independent, bounded probes. Both envelopes must be current
-    /// before either is retained, and local history retains them in query order.
+    /// Sample two independent, bounded probes. The caller waits only until its
+    /// absolute deadline. An overdue provider cannot retain evidence or obtain
+    /// another worker slot until its existing read exits.
     pub fn observe_independent_pair(
         &mut self,
         first: &ObservationRequest,
         second: &ObservationRequest,
         deadline: Instant,
     ) -> Result<(ObservationResponse, ObservationResponse), ObservationControlError> {
+        let pending = self.start_independent_pair(first, second, deadline)?;
+        self.finish_independent_pair(pending)
+    }
+
+    /// Begin read-only probes before an independent comparison. The handle
+    /// cannot carry or retain provider evidence across coordinator instances.
+    pub fn start_independent_pair(
+        &mut self,
+        first: &ObservationRequest,
+        second: &ObservationRequest,
+        deadline: Instant,
+    ) -> Result<PendingIndependentObservations, ObservationControlError> {
         if first.provider == second.provider || first.resource == second.resource {
             return Err(ObservationControlError::IndependentProbePair);
         }
         if Instant::now() >= deadline {
             return Err(ObservationControlError::ProbeDeadline);
         }
-        let reader = &*self;
-        let (first_evidence, second_evidence) = std::thread::scope(|probes| {
+        self.independent_workers
+            .retain(|_, worker| !worker.is_finished());
+        if !self.independent_workers.is_empty() {
+            return Err(ObservationControlError::ProbeInFlight);
+        }
+        self.independent_pair = None;
+        let probes = [
+            (first.clone(), Arc::clone(self.observer(first)?)),
+            (second.clone(), Arc::clone(self.observer(second)?)),
+        ];
+        let (completed, replies) = mpsc::channel();
+        for (index, (request, observer)) in probes.into_iter().enumerate() {
+            let completed = completed.clone();
+            let provider = request.provider.clone();
             let worker = std::thread::Builder::new()
-                .spawn_scoped(probes, || reader.probe(second))
+                .spawn(move || {
+                    let result = if Instant::now() >= deadline {
+                        Err(ObservationControlError::ProbeDeadline)
+                    } else {
+                        Self::probe(observer.as_ref(), &request)
+                    };
+                    let _ = completed.send((index, result));
+                })
                 .map_err(|_| ObservationControlError::ProbeWorker)?;
-            let first = reader.probe(first);
-            let second = worker
-                .join()
-                .map_err(|_| ObservationControlError::ProbeWorker)?;
-            Ok::<_, ObservationControlError>((first?, second?))
-        })?;
+            self.independent_workers.insert(provider, worker);
+        }
+        drop(completed);
+        let pair = Arc::new(());
+        self.independent_pair = Some(pair.clone());
+        Ok(PendingIndependentObservations {
+            pair,
+            deadline,
+            replies,
+        })
+    }
+
+    pub fn finish_independent_pair(
+        &mut self,
+        pending: PendingIndependentObservations,
+    ) -> Result<(ObservationResponse, ObservationResponse), ObservationControlError> {
+        let PendingIndependentObservations {
+            pair,
+            deadline,
+            replies,
+        } = pending;
+        if self
+            .independent_pair
+            .as_ref()
+            .is_none_or(|current| !Arc::ptr_eq(current, &pair))
+        {
+            return Err(ObservationControlError::ProbeWorker);
+        }
+        self.independent_pair = None;
+        let mut results = [None, None];
+        for _ in 0..results.len() {
+            let (index, result) = replies
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|error| match error {
+                    mpsc::RecvTimeoutError::Timeout => ObservationControlError::ProbeDeadline,
+                    mpsc::RecvTimeoutError::Disconnected => ObservationControlError::ProbeWorker,
+                })?;
+            results[index] = Some(result);
+        }
+        self.independent_workers.clear();
         let now = current_unix_ms()?;
         if Instant::now() >= deadline {
             return Err(ObservationControlError::ProbeDeadline);
         }
+        let [first_result, second_result] = results;
+        let first_evidence = first_result.ok_or(ObservationControlError::ProbeWorker)??;
+        let second_evidence = second_result.ok_or(ObservationControlError::ProbeWorker)??;
         for evidence in [&first_evidence, &second_evidence] {
             evidence
                 .require_current(now)
@@ -331,7 +419,14 @@ impl ObservationCoordinator {
     where
         F: FnOnce() -> Result<u64, ObservationControlError>,
     {
-        let observation = self.probe(request)?;
+        if self
+            .independent_workers
+            .get(&request.provider)
+            .is_some_and(|worker| !worker.is_finished())
+        {
+            return Err(ObservationControlError::ProbeInFlight);
+        }
+        let observation = Self::probe(self.observer(request)?.as_ref(), request)?;
         // Providers timestamp their own evidence. Check freshness against a
         // local clock acquired only after the authoritative read completes.
         observation
@@ -340,15 +435,21 @@ impl ObservationCoordinator {
         self.retain_current(observation)
     }
 
-    fn probe(
+    fn observer(
         &self,
         request: &ObservationRequest,
-    ) -> Result<ObservationEnvelope, ObservationControlError> {
-        let observer = self.observers.get(&request.provider).ok_or_else(|| {
+    ) -> Result<&Arc<dyn Observer>, ObservationControlError> {
+        self.observers.get(&request.provider).ok_or_else(|| {
             ObservationControlError::UnknownProvider {
                 provider: request.provider.clone(),
             }
-        })?;
+        })
+    }
+
+    fn probe(
+        observer: &dyn Observer,
+        request: &ObservationRequest,
+    ) -> Result<ObservationEnvelope, ObservationControlError> {
         // Registration already validates the observer/provider and capability/provider
         // bindings. Providers keep the live health preflight by default; an observer
         // may skip it only when its authoritative read independently gates readiness
@@ -656,6 +757,7 @@ mod tests {
         capability: Capability,
         health: ProviderHealth,
         envelopes: Mutex<VecDeque<ObservationEnvelope>>,
+        before_probe: Option<Box<dyn Fn() + Send + Sync>>,
     }
 
     impl QueueObserver {
@@ -676,6 +778,7 @@ mod tests {
                 },
                 provider,
                 envelopes: Mutex::new(envelopes.into()),
+                before_probe: None,
             }
         }
     }
@@ -702,6 +805,9 @@ mod tests {
             _resource: &ResourceId,
             _capability: &CapabilityId,
         ) -> Result<ObservationEnvelope, ProviderError> {
+            if let Some(before_probe) = &self.before_probe {
+                before_probe();
+            }
             let mut envelopes = self
                 .envelopes
                 .lock()
@@ -926,6 +1032,74 @@ mod tests {
             .unwrap_or_else(|error| unreachable!("{error}"));
         assert_eq!(result.observation, display);
         assert_eq!(independent.observation, session);
+    }
+
+    #[test]
+    fn stalled_provider_cannot_hold_the_caller_or_receive_another_worker() {
+        use std::time::Duration;
+
+        let now = current_unix_ms().unwrap_or_else(|error| unreachable!("{error}"));
+        let first = request();
+        let second = ObservationRequest {
+            provider: id(ProviderId::new("logind")),
+            resource: id(ResourceId::new("logind:session:c2")),
+            capability: id(CapabilityId::new("session.epoch.observe")),
+        };
+        let (entered, ready) = mpsc::channel();
+        let (release, stalled) = mpsc::channel();
+        let stalled = Mutex::new(stalled);
+        let mut first_provider = QueueObserver::new(vec![envelope(now, 1, "active")]);
+        first_provider.before_probe = Some(Box::new(move || {
+            let _ = entered.send(());
+            if let Ok(stalled) = stalled.lock() {
+                let _ = stalled.recv_timeout(Duration::from_secs(5));
+            }
+        }));
+        let mut second_provider = QueueObserver::new(vec![ObservationEnvelope {
+            resource: second.resource.clone(),
+            provider: second.provider.clone(),
+            capability: second.capability.clone(),
+            ..envelope(now, 1, "active")
+        }]);
+        second_provider.provider = second.provider.clone();
+        second_provider.health.provider = second.provider.clone();
+        second_provider.capability.provider = Some(second.provider.clone());
+        second_provider.capability.id = second.capability.clone();
+        let mut coordinator = ObservationCoordinator::new();
+        assert_eq!(
+            coordinator.register_observer(Box::new(first_provider)),
+            Ok(())
+        );
+        assert_eq!(
+            coordinator.register_observer(Box::new(second_provider)),
+            Ok(())
+        );
+        let started = Instant::now();
+        assert_eq!(
+            coordinator.observe_independent_pair(
+                &first,
+                &second,
+                started + Duration::from_millis(150)
+            ),
+            Err(ObservationControlError::ProbeDeadline)
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(ready.try_recv(), Ok(()));
+        assert_eq!(
+            coordinator.observe(&first),
+            Err(ObservationControlError::ProbeInFlight)
+        );
+        assert_eq!(
+            coordinator.observe_independent_pair(
+                &first,
+                &second,
+                Instant::now() + Duration::from_secs(1)
+            ),
+            Err(ObservationControlError::ProbeInFlight)
+        );
+        assert_eq!(coordinator.latest_observation(&first.resource), None);
+        assert_eq!(coordinator.latest_observation(&second.resource), None);
+        assert_eq!(release.send(()), Ok(()));
     }
 
     #[test]

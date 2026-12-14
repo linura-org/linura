@@ -3735,10 +3735,12 @@ def check(root: Path = ROOT) -> list[str]:
             f'  evidence="$LINURA_WORK_DIR/s21-{purpose}-diagnostic"',
             '  install -d -m 0700 "$evidence"',
             "  case_id=unlocked-two-output-apply-keep",
+            *(("  result=0",) if mode == "ORDINARY_RELEASE" else ()),
             "  for attempt in 1 2 3; do",
-            f'    run_layout_case "$case_id-$attempt" "$case_id" --diagnostic-{purpose}',
+            f'    run_layout_case "$case_id-$attempt" "$case_id" --diagnostic-{purpose}'
+            + (" || result=1" if mode == "ORDINARY_RELEASE" else ""),
             "  done",
-            "  exit 0",
+            '  exit "$result"' if mode == "ORDINARY_RELEASE" else "  exit 0",
             "fi",
         )
     ) + (
