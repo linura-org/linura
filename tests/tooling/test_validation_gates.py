@@ -5728,14 +5728,18 @@ class ValidationGateTests(unittest.TestCase):
     def test_ordinary_release_diagnostic_must_use_three_isolated_boot_records(self):
         path = self.root / ".github/workflows/v010-shell-runtime-qualification.yml"
         original = path.read_text()
-        command = 'run_layout_case "$case_id-$attempt" "$case_id" --diagnostic-ordinary-release'
+        command = (
+            'run_layout_case "$case_id-$attempt" "$case_id" '
+            "--diagnostic-ordinary-release || result=1"
+        )
         block = "for attempt in 1 2 3; do\n              " + command
         self.assertIn(block, original)
         for substitute in (
             block.replace("1 2 3", "1"),
             block.replace("-$attempt", ""),
             block.replace("--diagnostic-ordinary-release", "--diagnostic-unlocked"),
-            block + " || true",
+            block.replace(" || result=1", " || true"),
+            block.replace(" || result=1", ""),
         ):
             with self.subTest(substitute=substitute):
                 path.write_text(original.replace(block, substitute, 1))

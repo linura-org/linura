@@ -14,6 +14,23 @@ use crate::session_safety::{validate_active_session, validate_native_lock_capabi
 // Match the pinned compositor's opaque modeset buffer and the native owner's
 // 32 MiB RGBA frame budget. Reported modes remain available for discovery.
 const MAX_PROTECTED_FRAME_PIXELS: u64 = 8 * 1024 * 1024;
+const MAX_PROTECTED_OWNER_AXIS: u64 = 8192;
+
+fn protected_frame_fits(output: &DisplayOutputLayout) -> bool {
+    let DisplayOutputLayout::Enabled { mode, scale, .. } = output else {
+        return true;
+    };
+    let (width, height) = (u64::from(mode.width()), u64::from(mode.height()));
+    let scale = u64::from(scale.milli());
+    // The pinned compositor configures the owner in rounded logical pixels.
+    // Transform may exchange the axes, which share the same limit.
+    let logical = |pixels| (pixels * 1000 + scale / 2) / scale;
+    let (logical_width, logical_height) = (logical(width), logical(height));
+    width * height <= MAX_PROTECTED_FRAME_PIXELS
+        && (1..=MAX_PROTECTED_OWNER_AXIS).contains(&logical_width)
+        && (1..=MAX_PROTECTED_OWNER_AXIS).contains(&logical_height)
+        && logical_width * logical_height <= MAX_PROTECTED_FRAME_PIXELS
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DisplayLayoutSafetyReview {
@@ -197,14 +214,11 @@ impl DisplayLayoutSafetyReview {
         if validated != *desired {
             return Err(DisplaySafetyError::Layout);
         }
-        if desired
+        if !desired
             .outputs()
             .iter()
             .chain(facts.layout().outputs())
-            .any(|entry| {
-                matches!(entry, DisplayOutputLayout::Enabled { mode, .. }
-                if u64::from(mode.width()) * u64::from(mode.height()) > MAX_PROTECTED_FRAME_PIXELS)
-            })
+            .all(protected_frame_fits)
         {
             return Err(DisplaySafetyError::ProtectedFrameSize);
         }

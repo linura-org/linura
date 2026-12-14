@@ -1809,10 +1809,11 @@ jobs:
             evidence="$LINURA_WORK_DIR/s21-ordinary-release-diagnostic"
             install -d -m 0700 "$evidence"
             case_id=unlocked-two-output-apply-keep
+            result=0
             for attempt in 1 2 3; do
-              run_layout_case "$case_id-$attempt" "$case_id" --diagnostic-ordinary-release
+              run_layout_case "$case_id-$attempt" "$case_id" --diagnostic-ordinary-release || result=1
             done
-            exit 0
+            exit "$result"
           fi
           if [[ -n "$S21_DIAGNOSTIC_CASE" ]]; then
             case_inventory="$(python3 -I -S qualification/v010/session-security/qualify-s21-layout.py --list-diagnostic-cases "$S21_DIAGNOSTIC_CASE")"

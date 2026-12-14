@@ -563,7 +563,9 @@ ownership and lock coverage require the rest of the Level A matrix.
 For focused recovery debugging, supply an exact `source_sha` and only
 `s21_diagnostic_ordinary_release=true`. Each of three fresh boots must complete
 unlocked Apply, Keep, ordinary release, power retirement, current-state
-commit and final retirement. The first failing execution stops the series.
+commit and final retirement. Every boot runs, and any failed case fails the
+series. The progress log records each completion acknowledged for the right
+request and corroborated by the independent KMS observer.
 The independent verifier requires the three separate records, distinct guest
 boots, matching source and binary identities, and fresh DRM observations
 after every step. The diagnostic claim cannot satisfy Level A. A new run

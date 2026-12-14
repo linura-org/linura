@@ -38,6 +38,7 @@ FIXED = frozenset(
         b"S21 pending display native owner SIGKILL",
         b"S21 pending display power and focus conflict",
         b"S21 concurrent power and focus checks passed",
+        b"S21 ordinary completion correlated with independent scanout",
         b"S21 protected decision confirm-display-layout",
         b"S21 protected decision revert-display-layout",
         b"S21 display failure stages unavailable",
