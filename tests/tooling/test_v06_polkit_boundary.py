@@ -33,6 +33,26 @@ class V06PolkitBoundaryTests(unittest.TestCase):
             self.assertNotIn(path, visited, "duplicate or cyclic fixture module")
             visited.add(path)
             source = path.read_text(encoding="utf-8")
+            includes = re.findall(r"\binclude\s*!\s*\(", source)
+            if path == ROOT / "apps/linura-authorityd/tests/s21/ordinary_release.rs":
+                self.assertEqual(len(includes), 1)
+                self.assertIn(
+                    "#[cfg(linura_development_qualification)]\n"
+                    'include!("ordinary_development_selectors.rs");',
+                    source,
+                )
+                development = path.with_name("ordinary_development_selectors.rs")
+                selectors = development.read_text(encoding="utf-8")
+                self.assertEqual(
+                    re.findall(
+                        r"^#\[test\]\nfn ([a-z][a-z0-9_]*)\(", selectors, re.MULTILINE
+                    ),
+                    ["development_ordinary_completion", "development_root_retirement"],
+                )
+                self.assertEqual(selectors.count("#[test]"), 2)
+                self.assertNotIn("#[ignore", selectors)
+            else:
+                self.assertEqual(includes, [], "unreviewed fixture inclusion")
             modules = re.findall(
                 r'^#\[path = "([^"\n]+)"\]\nmod ([a-z][a-z0-9_]*);$',
                 source,

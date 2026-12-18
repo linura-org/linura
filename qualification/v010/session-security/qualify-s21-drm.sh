@@ -35,8 +35,19 @@ python3 tools/development_storage.py --environment arch-hyprland-runtime \
     check --role temporary --path "$LINURA_WORK_DIR" >/dev/null
 python3 tools/development_storage.py --environment arch-hyprland-runtime \
     check --role vm --path "$LINURA_VM_DIR" >/dev/null
-[[ "$PREPARED_IMAGE" == "$LINURA_VM_DIR/arch-v010-shell-prepared.qcow2" &&
-    -f "$PREPARED_IMAGE" && ! -L "$PREPARED_IMAGE" ]]
+development_cow="${LINURA_S21_DEVELOPMENT_COW:-0}"
+trace_args=()
+if [[ "$development_cow" == 1 ]]; then
+    [[ "${GITHUB_ACTIONS:-}" != true ]]
+    : "${LINURA_VM_BASE_DIR:?}"
+    [[ "$PREPARED_IMAGE" == "$LINURA_VM_BASE_DIR/arch-v010-shell-prepared.qcow2" ]]
+    test "$(stat -c '%u:%h:%a' "$PREPARED_IMAGE")" = "$(id -u):1:400"
+    trace_args=(--trace-ordinary)
+else
+    [[ "$development_cow" == 0 ]]
+    [[ "$PREPARED_IMAGE" == "$LINURA_VM_DIR/arch-v010-shell-prepared.qcow2" ]]
+fi
+[[ -f "$PREPARED_IMAGE" && ! -L "$PREPARED_IMAGE" ]]
 printf '%s  %s\n' "$PREPARED_IMAGE_SHA256" "$PREPARED_IMAGE" | sha256sum --check --strict >&2
 
 working="$(mktemp -d "$LINURA_WORK_DIR/s21-drm.XXXXXX")"
@@ -73,14 +84,20 @@ trap cleanup EXIT
 
 image="$disks/disk.qcow2"
 seed="$disks/seed.img"
-cp --reflink=auto -- "$PREPARED_IMAGE" "$image"
-printf '%s  %s\n' "$PREPARED_IMAGE_SHA256" "$image" | sha256sum --check --strict >&2
+if [[ "$development_cow" == 1 ]]; then
+    # start-vm.sh requires -snapshot in s21-display mode. QEMU writes only
+    # to its per-process overlay on guarded storage.
+    image="$PREPARED_IMAGE"
+else
+    cp --reflink=auto -- "$PREPARED_IMAGE" "$image"
+    printf '%s  %s\n' "$PREPARED_IMAGE_SHA256" "$image" | sha256sum --check --strict >&2
+fi
 ssh-keygen -q -t ed25519 -N '' -f "$working/login"
 ssh-keygen -q -t ed25519 -N '' -f "$working/host"
 printf '[127.0.0.1]:2223 %s\n' "$(cat "$working/host.pub")" >"$working/known-hosts"
 
 progress_action=display-progress
-if [[ "${layout_scope[0]-}" == --diagnostic-ordinary-release ]]; then
+if [[ "${layout_scope[0]-}" == --diagnostic-ordinary-release || "$development_cow" == 1 ]]; then
     progress_action=display-polkit-progress
 fi
 
@@ -308,7 +325,7 @@ if [[ -n "$bundle_sha" ]]; then
     report="$(timeout --kill-after=5s 240s python3 -I -S qualification/v010/session-security/qualify-s21-layout.py \
         --case "$case_id" --display-bus-socket "$scratch/display.sock" --qmp-socket "$scratch/qmp.sock" \
         --qemu-pid "$vm_pid" --ssh-identity "$working/login" --known-hosts "$working/known-hosts" \
-        --bootstrap "$working/bootstrap.json" --source-sha "$SOURCE_SHA" --boot-id "$boot_id" "${layout_scope[@]}")"
+        --bootstrap "$working/bootstrap.json" --source-sha "$SOURCE_SHA" --boot-id "$boot_id" "${layout_scope[@]}" "${trace_args[@]}")"
     stop_progress
 fi
 printf '%s  %s\n' "$PREPARED_IMAGE_SHA256" "$PREPARED_IMAGE" | sha256sum --check --strict >&2

@@ -27,6 +27,10 @@ sequential Qt component builds. The
 boundaries without installing, mounting, deleting or accepting evidence. Resource
 and physical-migration limitations remain explicit operator responsibilities.
 
+[Focused development qualification](development-qualification.md) provides
+local defect checks, individual disposable S21 guest cases and diagnostic replay
+before the final integrated runs.
+
 ## Canonical entry point
 
 ```bash

@@ -52,6 +52,7 @@ authors = ["Linura contributors"]
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
 unused_qualifications = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(linura_development_qualification)'] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

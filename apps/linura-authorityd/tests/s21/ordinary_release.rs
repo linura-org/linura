@@ -836,6 +836,11 @@ pub(super) fn original_source_and_terminal_inspection_are_read_only_across_resta
     }
 }
 
+// The inherited guest binary has an exact test inventory. The development
+// runner enables these selectors only when compiling its local test binary.
+#[cfg(linura_development_qualification)]
+include!("ordinary_development_selectors.rs");
+
 pub(super) fn early_automatic_restoration_is_not_expiry_release_authority() {
     let database = TestDatabase::new();
     let machine = Arc::new(Mutex::new(Machine::default()));

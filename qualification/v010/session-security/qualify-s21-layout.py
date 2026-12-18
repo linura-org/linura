@@ -2713,7 +2713,8 @@ def run(args: argparse.Namespace) -> dict:
                         protected_input,
                         response,
                         ORDINARY_RESTART_POINTS.get(args.case),
-                        timing=args.diagnostic_ordinary_release,
+                        timing=args.diagnostic_ordinary_release
+                        or getattr(args, "trace_ordinary", False),
                     )
             if args.case in (
                 ROOT_REPLACEMENT_CASE,
@@ -2838,6 +2839,7 @@ def main() -> None:
     parser.add_argument("--qemu-pid", type=int, required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--boot-id", required=True)
+    parser.add_argument("--trace-ordinary", action="store_true")
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--diagnostic-unlocked", action="store_true")
     scope.add_argument("--diagnostic-ordinary-release", action="store_true")
