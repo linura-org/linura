@@ -401,6 +401,7 @@ FAILURE_MARKERS = (
             ("layout-read", "display.outputs.observe"),
             ("session-read", "session.epoch.observe"),
             ("layout-session-read", "independent layout, session and coverage reads"),
+            ("deadline", "verification deadline"),
             ("coverage-read", "session.display-coverage.observe"),
             ("frame-read", "display.ordinary-handoff.observe"),
             ("root-spend", "Root spend comparison"),

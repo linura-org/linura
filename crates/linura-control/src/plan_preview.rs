@@ -658,6 +658,14 @@ impl PlanPreviewControl {
         self.coordinator.observe(request)
     }
 
+    pub(crate) fn observe_before(
+        &mut self,
+        request: &ObservationRequest,
+        deadline: std::time::Instant,
+    ) -> Result<ObservationResponse, ObservationControlError> {
+        self.coordinator.observe_before(request, deadline)
+    }
+
     pub(crate) fn start_independent_observations<const N: usize>(
         &mut self,
         requests: [&ObservationRequest; N],

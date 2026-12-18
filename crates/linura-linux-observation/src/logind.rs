@@ -797,6 +797,15 @@ where
     ))?;
     require_call_deadline(deadline)?;
     require_reply_bound(&reply)?;
+    if reply
+        .header()
+        .sender()
+        .is_none_or(|sender| sender.as_str() != proxy.destination().as_str())
+    {
+        return Err(ProviderError::InvalidState(
+            "logind observation reply identity differs".into(),
+        ));
+    }
     reply.body().deserialize().map_err(bus_error)
 }
 

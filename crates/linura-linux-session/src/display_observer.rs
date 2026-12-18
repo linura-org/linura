@@ -105,7 +105,10 @@ impl Observer for NativeDisplayObserver {
         resource: &ResourceId,
         capability: &CapabilityId,
     ) -> Result<ObservationEnvelope, ProviderError> {
-        if capability.as_str() == DISPLAY_OUTPUTS_CAPABILITY {
+        if matches!(
+            capability.as_str(),
+            DISPLAY_OUTPUTS_CAPABILITY | DISPLAY_ORDINARY_HANDOFF_CAPABILITY
+        ) {
             return self.observe_authoritative_before(
                 resource,
                 capability,
@@ -150,14 +153,6 @@ impl Observer for NativeDisplayObserver {
                 .observe_ordinary_display_current(&scope, sequence)
                 .map_err(ProviderError::Unavailable);
         }
-        if capability.as_str() == DISPLAY_ORDINARY_HANDOFF_CAPABILITY {
-            let scope = linura_core::DisplayOrdinaryReleaseScope::from_resource(resource)
-                .map_err(|e| ProviderError::InvalidState(e.to_string()))?;
-            return self
-                .channel
-                .observe_ordinary_display_handoff(&scope, sequence)
-                .map_err(ProviderError::Unavailable);
-        }
         Err(ProviderError::Unsupported(
             "native display capability is unsupported".into(),
         ))
@@ -173,6 +168,14 @@ impl Observer for NativeDisplayObserver {
             return Err(ProviderError::Unavailable(
                 "native display observation deadline expired".into(),
             ));
+        }
+        if capability.as_str() == DISPLAY_ORDINARY_HANDOFF_CAPABILITY {
+            let scope = linura_core::DisplayOrdinaryReleaseScope::from_resource(resource)
+                .map_err(|e| ProviderError::InvalidState(e.to_string()))?;
+            return self
+                .channel
+                .observe_ordinary_display_handoff_before(&scope, self.next_sequence()?, deadline)
+                .map_err(ProviderError::Unavailable);
         }
         if capability.as_str() != DISPLAY_OUTPUTS_CAPABILITY {
             return self.observe_authoritative(resource, capability);

@@ -116,17 +116,18 @@ fn project_attempt(
 impl NativeSessionChannel {
     /// One attested read on the owner's original compositor connection. Neither
     /// a native terminal flag nor absence proves layout success or safe replay.
-    pub fn observe_display_attempt(
+    pub fn observe_display_attempt_before(
         &self,
         material: &str,
         transaction: &str,
         dispatch_digest: &ComponentDigest,
         deadline_unix_ms: u64,
         sequence: u64,
+        deadline: Instant,
     ) -> Result<ObservationEnvelope, String> {
-        self.require_role(NativeSessionRole::Control)?;
+        let started = crate::bus::probe_started_before(deadline)?;
+        self.require_role_started(NativeSessionRole::Control, started)?;
         let query = Query::new(material, transaction, dispatch_digest, deadline_unix_ms)?;
-        let started = Instant::now();
         let boot = current_boot()?;
         let owner = self.discover(query.intent.lock().epoch().uid(), started)?;
         let wire = (
@@ -144,7 +145,12 @@ impl NativeSessionChannel {
             &(wire,),
             owner_reply_budget(started.elapsed())?,
         )?;
-        if reply.body().signature().to_string() != "(sssttub)" {
+        if reply
+            .header()
+            .sender()
+            .is_none_or(|sender| sender.as_str() != owner.unique_name)
+            || reply.body().signature().to_string() != "(sssttub)"
+        {
             return Err("native display attempt observation signature mismatch".into());
         }
         let (sample,): (AttemptWire,) = reply

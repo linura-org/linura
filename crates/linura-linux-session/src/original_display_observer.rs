@@ -1,6 +1,7 @@
 //! One independent retained-protection probe. Control owns current-output,
 //! session and coverage queries and their cross-provider join/authorization.
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use linura_core::{
     Capability, CapabilityId, DisplayRecoveryScope, ProviderId, ResourceId, SupportLevel,
@@ -112,6 +113,24 @@ impl Observer for NativeOriginalDisplayObserver {
         resource: &ResourceId,
         capability: &CapabilityId,
     ) -> Result<ObservationEnvelope, ProviderError> {
+        self.observe_authoritative_before(
+            resource,
+            capability,
+            Instant::now() + crate::bus::PROBE_BUDGET,
+        )
+    }
+
+    fn observe_authoritative_before(
+        &self,
+        resource: &ResourceId,
+        capability: &CapabilityId,
+        deadline: Instant,
+    ) -> Result<ObservationEnvelope, ProviderError> {
+        if Instant::now() >= deadline {
+            return Err(ProviderError::Unavailable(
+                "display protection observation deadline expired".into(),
+            ));
+        }
         if !self.supports_observation(capability) {
             return Err(ProviderError::Unsupported(
                 "original protection capability is unsupported".into(),
@@ -154,7 +173,7 @@ impl Observer for NativeOriginalDisplayObserver {
                 .map_err(|e| ProviderError::InvalidState(e.to_string()))?;
             return self
                 .channel
-                .observe_ordinary_display_original(&scope, sequence + 1)
+                .observe_ordinary_display_original_before(&scope, sequence + 1, deadline)
                 .map_err(ProviderError::Unavailable);
         }
         if capability.as_str() == DISPLAY_ORDINARY_POWER_RETIREMENT_CAPABILITY {
@@ -186,7 +205,7 @@ impl Observer for NativeOriginalDisplayObserver {
                 .map_err(|e| ProviderError::InvalidState(e.to_string()))?;
             return self
                 .channel
-                .observe_ordinary_display_release(&scope, sequence + 1)
+                .observe_ordinary_display_release_before(&scope, sequence + 1, deadline)
                 .map_err(ProviderError::Unavailable);
         }
         let scope = DisplayRecoveryScope::from_resource(resource)
