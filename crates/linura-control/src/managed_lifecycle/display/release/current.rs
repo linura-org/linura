@@ -93,6 +93,36 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         power_held: bool,
         root_retired: bool,
     ) -> Result<OrdinaryDisplayCurrentInspection, ManagedLifecycleError> {
+        let (current, ()) = self.compare_ordinary_current_between_frames(
+            principal,
+            release_request,
+            attempt,
+            verifier,
+            power_held,
+            root_retired,
+            |_, _| Ok(()),
+        )?;
+        Ok(current)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn compare_ordinary_current_between_frames<
+        P: DisplayTransactionPort,
+        V: IndependentDisplayVerifier,
+        T,
+    >(
+        &mut self,
+        principal: AuthenticatedPrincipal,
+        release_request: &RequestId,
+        attempt: &mut P,
+        verifier: &mut V,
+        power_held: bool,
+        root_retired: bool,
+        compare: impl FnOnce(
+            &mut PlanPreviewControl,
+            &linura_core::DisplayOrdinaryReleaseScope,
+        ) -> Result<T, ManagedLifecycleError>,
+    ) -> Result<(OrdinaryDisplayCurrentInspection, T), ManagedLifecycleError> {
         let principal_id = PrincipalId::new(principal.as_str()).map_err(|_| invalid_original())?;
         let checked = self.checked_display_history()?;
         let retained = self
@@ -301,6 +331,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             &principal, &target, &display, &session, &coverage, now,
         )
         .map_err(|_| unavailable_at("independent session and lock review"))?;
+        // A caller can insert an independent read inside the two fresh
+        // current-frame and Root completion observations. No checked
+        // durable read scope is live across this callback.
+        let comparison = compare(&mut self.previews, &scope)?;
         let after_frames = observe(self, &frame_query)?;
         let after_root = observe(self, &root_query)?;
         let checked_frames =
@@ -388,14 +422,17 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         }
         root.require_current(now_ms()?)
             .map_err(|_| unavailable_at("final current evidence freshness"))?;
-        Ok(OrdinaryDisplayCurrentInspection {
-            observation: root,
-            frames: checked_frames,
-            root: checked_root,
-            comparison_release: snapshot,
-            release: actual,
-            request,
-            layout: target,
-        })
+        Ok((
+            OrdinaryDisplayCurrentInspection {
+                observation: root,
+                frames: checked_frames,
+                root: checked_root,
+                comparison_release: snapshot,
+                release: actual,
+                request,
+                layout: target,
+            },
+            comparison,
+        ))
     }
 }

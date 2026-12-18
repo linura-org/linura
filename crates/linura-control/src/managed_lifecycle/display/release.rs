@@ -185,7 +185,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         verifier: &mut V,
     ) -> Result<OrdinaryDisplayReleaseInspection, ManagedLifecycleError> {
         let history = self.ordinary_release_history(&principal, request_id)?;
-        let pending = self.compare_ordinary_release_native(&history, port, verifier)?;
+        let pending = self.compare_ordinary_release_native(&history, port, verifier, None)?;
         let checked = self.checked_display_history()?;
         self.finish_ordinary_release_comparison(&checked, &principal, &history, pending)
     }
@@ -262,6 +262,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         history: &OrdinaryReleaseHistory,
         port: &mut P,
         verifier: &mut V,
+        deadline: Option<std::time::Instant>,
     ) -> Result<PendingOrdinaryReleaseComparison, ManagedLifecycleError> {
         let dispatched = history
             .history
@@ -269,9 +270,14 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .as_ref()
             .ok_or_else(invalid_original)?;
         let query = DisplayAttemptQuery::new(&history.request, dispatched)?;
-        let first = port
-            .observe_attempt(&query)
-            .map_err(ManagedLifecycleError::Verification)?;
+        let observe = |port: &mut P| {
+            match deadline {
+                Some(deadline) => port.observe_attempt_before(&query, deadline),
+                None => port.observe_attempt(&query),
+            }
+            .map_err(ManagedLifecycleError::Verification)
+        };
+        let first = observe(port)?;
         if first.observed_at_unix_ms <= history.terminal_timestamp
             || attempt_state_at(&first, &history.request, dispatched, now_ms()?)?
                 != history.expected_state
@@ -287,17 +293,22 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         } else {
             DisplayVerificationTarget::Desired
         };
-        if !matches!(
-            verifier.verify_layout(&history.request, target, first.observed_at_unix_ms),
-            Ok(outcome) if outcome.disposition == VerificationDisposition::Satisfied
-        ) {
+        let verification = match deadline {
+            Some(deadline) => verifier.verify_layout_before(
+                &history.request,
+                target,
+                first.observed_at_unix_ms,
+                deadline,
+            ),
+            None => verifier.verify_layout(&history.request, target, first.observed_at_unix_ms),
+        };
+        if !matches!(verification, Ok(outcome) if outcome.disposition == VerificationDisposition::Satisfied)
+        {
             return Err(ManagedLifecycleError::Verification(
                 "ordinary display release failed independent layout verification".into(),
             ));
         }
-        let after = port
-            .observe_attempt(&query)
-            .map_err(ManagedLifecycleError::Verification)?;
+        let after = observe(port)?;
         if after.sequence <= first.sequence
             || after.observed_at_unix_ms < first.observed_at_unix_ms
             || after.attributes != first.attributes

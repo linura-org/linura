@@ -244,18 +244,27 @@ impl DisplayTransactionPort for SessionExecutorClient {
         &mut self,
         query: &DisplayAttemptQuery<'_>,
     ) -> Result<linura_observation::ObservationEnvelope, String> {
+        self.observe_attempt_before(query, Instant::now() + Duration::from_secs(2))
+    }
+
+    fn observe_attempt_before(
+        &mut self,
+        query: &DisplayAttemptQuery<'_>,
+        deadline: Instant,
+    ) -> Result<linura_observation::ObservationEnvelope, String> {
         let material = display_material(query.request())?;
         self.display_sequence = self
             .display_sequence
             .checked_add(1)
             .ok_or("native display attempt sequence exhausted")?;
-        self.channel.observe_display_attempt(
+        self.channel.observe_display_attempt_before(
             material,
             query.transaction_id(),
             &linura_provider_sdk::ComponentDigest::parse_hex(query.dispatch_digest())
                 .map_err(|e| e.to_string())?,
             query.deadline_unix_ms(),
             self.display_sequence,
+            deadline,
         )
     }
 
@@ -317,8 +326,21 @@ impl IndependentDisplayVerifier for FreshSessionVerifier {
         target: DisplayVerificationTarget,
         after_unix_ms: u64,
     ) -> Result<VerificationOutcome, String> {
-        let started = Instant::now();
-        let deadline = started + Duration::from_secs(2);
+        self.verify_layout_before(
+            request,
+            target,
+            after_unix_ms,
+            Instant::now() + Duration::from_secs(2),
+        )
+    }
+
+    fn verify_layout_before(
+        &mut self,
+        request: &PlanDesiredStateRequest,
+        target: DisplayVerificationTarget,
+        after_unix_ms: u64,
+        deadline: Instant,
+    ) -> Result<VerificationOutcome, String> {
         if request.provider.as_str() != linura_observation::DISPLAY_PROVIDER
             || request.observation_capability.as_str()
                 != linura_observation::DISPLAY_OUTPUTS_CAPABILITY

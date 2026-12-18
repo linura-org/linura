@@ -50,6 +50,7 @@ pub trait OrdinaryDisplayNativePowerRetirementPort: Debug + Send {
 #[derive(Debug)]
 pub struct OrdinaryDisplayNativePowerInspection {
     pub(super) current: OrdinaryDisplayCurrentInspection,
+    pub(super) before: ObservationEnvelope,
     grant: DisplayOrdinaryPowerRetirementFacts,
     preparation: ContentDigest,
 }
@@ -65,20 +66,54 @@ impl OrdinaryDisplayNativePowerInspection {
     }
 }
 
-/// An unfinished read-only comparison, never execution or completion evidence.
-/// Its original current sample brackets every intervening Root/power read.
-pub(super) struct PendingNativePowerComparison {
-    principal: AuthenticatedPrincipal,
-    current: OrdinaryDisplayCurrentInspection,
-    before: ObservationEnvelope,
-    grant: DisplayOrdinaryPowerRetirementFacts,
-    prepared: PowerPrepared,
-    root_retired: bool,
+fn native_power_query(
+    scope: &linura_core::DisplayOrdinaryReleaseScope,
+) -> Result<linura_protocol::ObservationRequest, ManagedLifecycleError> {
+    Ok(linura_protocol::ObservationRequest {
+        provider: ProviderId::new(DISPLAY_RECOVERY_PROVIDER).map_err(|_| invalid_original())?,
+        capability: linura_core::CapabilityId::new(DISPLAY_ORDINARY_POWER_RETIREMENT_CAPABILITY)
+            .map_err(|_| invalid_original())?,
+        resource: scope.resource_id().map_err(|_| invalid_original())?,
+    })
 }
-impl PendingNativePowerComparison {
-    pub(super) fn before(&self) -> &ObservationEnvelope {
-        &self.before
+
+fn require_same_native_power(
+    before: &ObservationEnvelope,
+    after: &ObservationEnvelope,
+    grant: &DisplayOrdinaryPowerRetirementFacts,
+    scope: &linura_core::DisplayOrdinaryReleaseScope,
+) -> Result<(), ManagedLifecycleError> {
+    if after.sequence <= before.sequence
+        || after.observed_at_unix_ms < before.observed_at_unix_ms
+        || DisplayOrdinaryPowerRetirementFacts::from_envelope(after, scope, now_ms()?)
+            .map_err(|_| ordinary_verification("native-power-after-root-evidence"))?
+            != *grant
+    {
+        return Err(ordinary_verification(
+            "native-power-after-retirement-lineage",
+        ));
     }
+    Ok(())
+}
+
+fn join_native_power(
+    current: &mut ObservationEnvelope,
+    before: &ObservationEnvelope,
+    after: &ObservationEnvelope,
+) -> Result<(), ManagedLifecycleError> {
+    for source in [before, after] {
+        crate::plan_preview::restrict_session_validity(current, source, now_ms()?)
+            .map_err(|_| ordinary_verification("native-power-joined-freshness"))?;
+    }
+    current.attributes.insert(
+        "control.ordinary-current.native_power_grant_digest".into(),
+        ObservedValue::Text(
+            crate::durable_authority::digest_observation(after)?
+                .as_str()
+                .into(),
+        ),
+    );
+    Ok(())
 }
 
 fn key(request: &RequestId) -> Result<RequestId, ManagedLifecycleError> {
@@ -352,6 +387,80 @@ impl PowerPrepared {
     }
 }
 impl<S: TransactionStore> ManagedLifecycleControl<S> {
+    /// Two fresh native-power reads between the independently verified
+    /// current-frame and Root completion edges. The same complete
+    /// comparison is performed on either side of Root preparation.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn compare_ordinary_native_power_between_frames<
+        P: DisplayTransactionPort,
+        V: IndependentDisplayVerifier,
+        T,
+    >(
+        &mut self,
+        principal: AuthenticatedPrincipal,
+        request: &RequestId,
+        attempt: &mut P,
+        verifier: &mut V,
+        root_retired: bool,
+        compare: impl FnOnce(
+            &mut PlanPreviewControl,
+            &linura_core::DisplayOrdinaryReleaseScope,
+        ) -> Result<T, ManagedLifecycleError>,
+    ) -> Result<(OrdinaryDisplayNativePowerInspection, T), ManagedLifecycleError> {
+        let principal_id = PrincipalId::new(principal.as_str()).map_err(|_| invalid_original())?;
+        let native_power_key = key(request)?;
+        let retained_before = {
+            let _checked = self.checked_display_history()?;
+            self.display_journal()?
+                .load(&principal_id, &native_power_key)
+                .map_err(|_| ordinary_verification("native-power-preparation-history"))?
+        };
+        if retained_before.principal() != &principal_id
+            || retained_before.request_id() != &native_power_key
+            || retained_before.canonical().len() > LIMIT
+        {
+            return Err(ordinary_verification("native-power-preparation-history"));
+        }
+        let (mut current, (before, after, comparison)) = self
+            .compare_ordinary_current_between_frames(
+                principal,
+                request,
+                attempt,
+                verifier,
+                false,
+                root_retired,
+                |previews, scope| {
+                    let query = native_power_query(scope)?;
+                    let before = previews
+                        .observe(&query)
+                        .map_err(|_| ordinary_verification("native-power-before-root-read"))?
+                        .observation;
+                    let comparison = compare(previews, scope)?;
+                    let after = previews
+                        .observe(&query)
+                        .map_err(|_| ordinary_verification("native-power-after-root-read"))?
+                        .observation;
+                    Ok((before, after, comparison))
+                },
+            )?;
+        let (grant, prepared) =
+            self.check_native_power_preparation(&principal_id, &current, &before, root_retired)?;
+        if retained_before.canonical() != prepared.bytes.as_slice() {
+            return Err(ordinary_verification("native-power-preparation-history"));
+        }
+        require_same_native_power(&before, &after, &grant, current.frames().scope())?;
+        join_native_power(&mut current.observation, &before, &after)?;
+        Ok((
+            OrdinaryDisplayNativePowerInspection {
+                current,
+                before,
+                grant,
+                preparation: prepared.preparation(),
+            },
+            comparison,
+        ))
+    }
+
     pub(super) fn require_ordinary_power_review(
         &mut self,
         principal: &AuthenticatedPrincipal,
@@ -501,74 +610,36 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         attempt: &mut P,
         verifier: &mut V,
     ) -> Result<OrdinaryDisplayNativePowerInspection, ManagedLifecycleError> {
-        self.inspect_ordinary_display_native_power_retirement_phase(
-            principal, request, attempt, verifier, false,
-        )
-    }
-    pub(super) fn inspect_ordinary_display_native_power_retirement_phase<
-        P: DisplayTransactionPort,
-        V: IndependentDisplayVerifier,
-    >(
-        &mut self,
-        principal: AuthenticatedPrincipal,
-        request: &RequestId,
-        attempt: &mut P,
-        verifier: &mut V,
-        root_retired: bool,
-    ) -> Result<OrdinaryDisplayNativePowerInspection, ManagedLifecycleError> {
-        let current = self.inspect_current_ordinary_display_completion_phase(
-            principal.clone(),
+        let (inspection, ()) = self.compare_ordinary_native_power_between_frames(
+            principal,
             request,
             attempt,
             verifier,
             false,
-            root_retired,
+            |_, _| Ok(()),
         )?;
-        let pending =
-            self.begin_ordinary_native_power_comparison(principal, current, root_retired)?;
-        self.finish_ordinary_native_power_comparison(pending, attempt, verifier)
+        Ok(inspection)
     }
 
-    pub(super) fn begin_ordinary_native_power_comparison(
-        &mut self,
-        principal: AuthenticatedPrincipal,
-        current: OrdinaryDisplayCurrentInspection,
+    fn check_native_power_preparation(
+        &self,
+        principal_id: &PrincipalId,
+        current: &OrdinaryDisplayCurrentInspection,
+        before: &ObservationEnvelope,
         root_retired: bool,
-    ) -> Result<PendingNativePowerComparison, ManagedLifecycleError> {
-        let principal_id = PrincipalId::new(principal.as_str()).map_err(|_| invalid_original())?;
-        if current.release().principal != principal_id {
+    ) -> Result<(DisplayOrdinaryPowerRetirementFacts, PowerPrepared), ManagedLifecycleError> {
+        if current.release().principal != *principal_id {
             return Err(invalid_original());
         }
-        current
-            .observation()
-            .require_current(now_ms()?)
-            .map_err(|_| ordinary_verification("native-power-before-current-freshness"))?;
-        let query = linura_protocol::ObservationRequest {
-            provider: ProviderId::new(DISPLAY_RECOVERY_PROVIDER).map_err(|_| invalid_original())?,
-            capability: linura_core::CapabilityId::new(
-                DISPLAY_ORDINARY_POWER_RETIREMENT_CAPABILITY,
-            )
-            .map_err(|_| invalid_original())?,
-            resource: current
-                .frames()
-                .scope()
-                .resource_id()
-                .map_err(|_| invalid_original())?,
-        };
-        let before = self
-            .previews
-            .observe(&query)
-            .map_err(|_| ordinary_verification("native-power-before-root-read"))?
-            .observation;
         let grant = DisplayOrdinaryPowerRetirementFacts::from_envelope(
-            &before,
+            before,
             current.frames().scope(),
             now_ms()?,
         )
         .map_err(|_| ordinary_verification("native-power-before-root-evidence"))?;
         let prepared = {
             let _checked = self.checked_display_history()?;
-            PowerPrepared::load(self.display_journal()?, &principal_id, &current)
+            PowerPrepared::load(self.display_journal()?, principal_id, current)
                 .map_err(|_| ordinary_verification("native-power-preparation-history"))?
         };
         if !grant.grant_spent()
@@ -589,108 +660,6 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 "native-power-before-retirement-lineage",
             ));
         }
-        Ok(PendingNativePowerComparison {
-            principal,
-            current,
-            before,
-            grant,
-            prepared,
-            root_retired,
-        })
-    }
-
-    /// Complete the same bounded comparison with new power/current samples.
-    /// No history guard crosses a provider read and no earlier completed
-    /// comparison substitutes for this bracket's independent after edge.
-    pub(super) fn finish_ordinary_native_power_comparison<
-        P: DisplayTransactionPort,
-        V: IndependentDisplayVerifier,
-    >(
-        &mut self,
-        pending: PendingNativePowerComparison,
-        attempt: &mut P,
-        verifier: &mut V,
-    ) -> Result<OrdinaryDisplayNativePowerInspection, ManagedLifecycleError> {
-        let PendingNativePowerComparison {
-            principal,
-            current,
-            before,
-            grant,
-            prepared,
-            root_retired,
-        } = pending;
-        let principal_id = PrincipalId::new(principal.as_str()).map_err(|_| invalid_original())?;
-        current
-            .observation()
-            .require_current(now_ms()?)
-            .map_err(|_| ordinary_verification("native-power-after-current-freshness"))?;
-        let query = linura_protocol::ObservationRequest {
-            provider: before.provider.clone(),
-            capability: before.capability.clone(),
-            resource: before.resource.clone(),
-        };
-        let after = self
-            .previews
-            .observe(&query)
-            .map_err(|_| ordinary_verification("native-power-after-root-read"))?
-            .observation;
-        if after.sequence <= before.sequence
-            || after.observed_at_unix_ms < before.observed_at_unix_ms
-            || DisplayOrdinaryPowerRetirementFacts::from_envelope(
-                &after,
-                current.frames().scope(),
-                now_ms()?,
-            )
-            .map_err(|_| ordinary_verification("native-power-after-root-evidence"))?
-                != grant
-        {
-            return Err(ordinary_verification(
-                "native-power-after-retirement-lineage",
-            ));
-        }
-        let mut latest = self.inspect_current_ordinary_display_completion_phase(
-            principal,
-            &current.request().request_id,
-            attempt,
-            verifier,
-            false,
-            root_retired,
-        )?;
-        if latest.root() != current.root()
-            || latest.release() != current.release()
-            || !latest.frames().reconciles(current.frames())
-        {
-            return Err(ordinary_verification("native-power-current-reread-drift"));
-        }
-        {
-            let _checked = self.checked_display_history()?;
-            prepared.readback(
-                self.display_journal()?,
-                &principal_id,
-                &current.request().request_id,
-            )?;
-        }
-        // Retain fresh post-effect sources, never the old preparation expiry.
-        for source in [&before, &after, current.observation()] {
-            crate::plan_preview::restrict_session_validity(
-                &mut latest.observation,
-                source,
-                now_ms()?,
-            )
-            .map_err(|_| ordinary_verification("native-power-joined-freshness"))?;
-        }
-        latest.observation.attributes.insert(
-            "control.ordinary-current.native_power_grant_digest".into(),
-            ObservedValue::Text(
-                crate::durable_authority::digest_observation(&after)?
-                    .as_str()
-                    .into(),
-            ),
-        );
-        Ok(OrdinaryDisplayNativePowerInspection {
-            current: latest,
-            grant,
-            preparation: prepared.preparation(),
-        })
+        Ok((grant, prepared))
     }
 }

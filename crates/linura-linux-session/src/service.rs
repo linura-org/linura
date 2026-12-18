@@ -736,13 +736,15 @@ impl NativeSessionChannel {
         Ok(observation)
     }
 
-    pub(crate) fn observe_ordinary_display_original(
+    pub(crate) fn observe_ordinary_display_original_before(
         &self,
         scope: &linura_core::DisplayOrdinaryReleaseScope,
         sequence: u64,
+        deadline: Instant,
     ) -> Result<linura_observation::ObservationEnvelope, String> {
         use linura_observation::DisplayOrdinaryOriginalFacts;
-        self.require_role(NativeSessionRole::Control)?;
+        let started = crate::bus::probe_started_before(deadline)?;
+        self.require_role_started(NativeSessionRole::Control, started)?;
         let invalid = || "original completion lifetime unavailable; no reconstruction".to_owned();
         let report = |stage: &'static str| {
             move |_: &String| {
@@ -752,7 +754,6 @@ impl NativeSessionChannel {
         if sequence == 0 || crate::owner::current_boot()? != *scope.topology().session().boot() {
             return Err(invalid());
         }
-        let started = Instant::now();
         let began_boot = crate::owner::boot_ms()?;
         let began_wall = crate::owner::unix_ms()?;
         let identity = self

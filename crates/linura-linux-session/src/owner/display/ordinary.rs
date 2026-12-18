@@ -4,18 +4,19 @@ use super::*;
 use linura_provider_sdk::{ExecutionBinding, ExecutionDisposition, ExecutionOutcome};
 
 impl NativeSessionChannel {
-    pub(crate) fn observe_ordinary_display_release(
+    pub(crate) fn observe_ordinary_display_release_before(
         &self,
         scope: &linura_core::DisplayOrdinaryReleaseScope,
         sequence: u64,
+        deadline: Instant,
     ) -> Result<ObservationEnvelope, String> {
         use linura_observation::{
             DISPLAY_ORDINARY_RELEASE_CAPABILITY, DISPLAY_RECOVERY_PROVIDER,
             DisplayNativeHandoffWindow, DisplayOrdinaryReleaseComparison,
             DisplayOrdinaryReleaseFacts,
         };
-        self.require_role(NativeSessionRole::Control)?;
-        let started = Instant::now();
+        let started = crate::bus::probe_started_before(deadline)?;
+        self.require_role_started(NativeSessionRole::Control, started)?;
         let boot = current_boot()?;
         if sequence == 0 || boot != *scope.topology().session().boot() {
             return Err(unavailable());

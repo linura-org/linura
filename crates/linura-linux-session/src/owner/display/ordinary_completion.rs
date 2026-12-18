@@ -22,7 +22,6 @@ impl NativeSessionChannel {
         frames: &DisplayOrdinaryHandoffFacts,
         expiry: u64,
     ) -> Result<(), String> {
-        self.require_role(NativeSessionRole::Control)?;
         let intent = linura_core::DisplayOrdinaryReleaseMaterial::decode(material)
             .map_err(|_| unavailable())?;
         let scope = intent.release_scope().map_err(|_| unavailable())?;
@@ -40,8 +39,9 @@ impl NativeSessionChannel {
             }
             Ok(())
         };
-        current()?;
-        let started = Instant::now();
+        let deadline = current_display_probe_deadline(window, expiry)?;
+        let started = crate::bus::probe_started_before(deadline)?;
+        self.require_role_started(NativeSessionRole::Control, started)?;
         let boot = current_boot()?;
         let root = self.trusted_service(NativeSessionRole::DisplayProtection, started)?;
         let _ = std::io::Write::write_all(
@@ -90,7 +90,7 @@ impl NativeSessionChannel {
         )?;
         let encoded = record.canonical_bytes();
         let fingerprint = record.record_digest();
-        let sample = self.observe_ordinary_display_handoff(&scope, 1)?;
+        let sample = self.observe_ordinary_display_handoff_before(&scope, 1, deadline)?;
         let _ = std::io::Write::write_all(
             &mut std::io::stderr(),
             b"linura-s21-display: control-ordinary-transfer-frame-read\n",

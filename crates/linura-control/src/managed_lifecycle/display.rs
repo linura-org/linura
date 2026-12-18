@@ -330,6 +330,16 @@ pub trait DisplayTransactionPort: Debug + Send {
         &mut self,
         query: &DisplayAttemptQuery<'_>,
     ) -> Result<ObservationEnvelope, String>;
+    fn observe_attempt_before(
+        &mut self,
+        query: &DisplayAttemptQuery<'_>,
+        deadline: std::time::Instant,
+    ) -> Result<ObservationEnvelope, String> {
+        if std::time::Instant::now() >= deadline {
+            return Err("display attempt observation deadline expired".into());
+        }
+        self.observe_attempt(query)
+    }
     fn continue_layout(
         &mut self,
         continuation: AuthorizedDisplayContinuation,
@@ -351,6 +361,18 @@ pub trait IndependentDisplayVerifier: Debug + Send {
         target: DisplayVerificationTarget,
         after_unix_ms: u64,
     ) -> Result<VerificationOutcome, String>;
+    fn verify_layout_before(
+        &mut self,
+        request: &PlanDesiredStateRequest,
+        target: DisplayVerificationTarget,
+        after_unix_ms: u64,
+        deadline: std::time::Instant,
+    ) -> Result<VerificationOutcome, String> {
+        if std::time::Instant::now() >= deadline {
+            return Err("display layout verification deadline expired".into());
+        }
+        self.verify_layout(request, target, after_unix_ms)
+    }
 }
 
 fn now_ms() -> Result<u64, ManagedLifecycleError> {

@@ -299,7 +299,17 @@ impl ObservationCoordinator {
         &mut self,
         request: &ObservationRequest,
     ) -> Result<ObservationResponse, ObservationControlError> {
-        self.observe_with_clock(request, current_unix_ms)
+        self.observe_with_clock(request, None, current_unix_ms)
+    }
+
+    /// Ask a known deadline-aware mechanism to read within the caller's
+    /// remaining budget. A late reply cannot reach current evidence.
+    pub fn observe_before(
+        &mut self,
+        request: &ObservationRequest,
+        deadline: Instant,
+    ) -> Result<ObservationResponse, ObservationControlError> {
+        self.observe_with_clock(request, Some(deadline), current_unix_ms)
     }
 
     /// Sample two independent, bounded probes. The caller waits only until its
@@ -440,6 +450,7 @@ impl ObservationCoordinator {
     fn observe_with_clock<F>(
         &mut self,
         request: &ObservationRequest,
+        deadline: Option<Instant>,
         clock: F,
     ) -> Result<ObservationResponse, ObservationControlError>
     where
@@ -452,7 +463,13 @@ impl ObservationCoordinator {
         {
             return Err(ObservationControlError::ProbeInFlight);
         }
-        let observation = Self::probe(self.observer(request)?.as_ref(), request, None)?;
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(ObservationControlError::ProbeDeadline);
+        }
+        let observation = Self::probe(self.observer(request)?.as_ref(), request, deadline)?;
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(ObservationControlError::ProbeDeadline);
+        }
         // Providers timestamp their own evidence. Check freshness against a
         // local clock acquired only after the authoritative read completes.
         observation
@@ -643,7 +660,7 @@ impl ObservationCoordinator {
         request: &ObservationRequest,
         now_unix_ms: u64,
     ) -> Result<ObservationResponse, ObservationControlError> {
-        self.observe_with_clock(request, || Ok(now_unix_ms))
+        self.observe_with_clock(request, None, || Ok(now_unix_ms))
     }
 
     pub fn system_snapshot(&self) -> Result<ObservationSystemSnapshot, ObservationControlError> {
@@ -1093,6 +1110,23 @@ mod tests {
         assert_eq!(result.observation, display);
         assert_eq!(independent.observation, session);
         assert_eq!(locked.observation, coverage);
+    }
+
+    #[test]
+    fn expired_standalone_probe_cannot_publish_evidence() {
+        use std::time::Duration;
+
+        let now = current_unix_ms().unwrap_or_else(|error| unreachable!("{error}"));
+        let query = request();
+        let mut observer = QueueObserver::new(vec![envelope(now, 1, "active")]);
+        observer.before_probe = Some(Box::new(|| std::thread::sleep(Duration::from_millis(30))));
+        let mut coordinator = ObservationCoordinator::new();
+        assert_eq!(coordinator.register_observer(Box::new(observer)), Ok(()));
+        assert_eq!(
+            coordinator.observe_before(&query, Instant::now() + Duration::from_millis(10)),
+            Err(ObservationControlError::ProbeDeadline)
+        );
+        assert_eq!(coordinator.latest_observation(&query.resource), None);
     }
 
     #[test]

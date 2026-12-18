@@ -15,6 +15,14 @@ pub struct OrdinaryDisplayOriginalInspection {
     pub(crate) request: PlanDesiredStateRequest,
     pub(crate) snapshot: TransactionSnapshot,
 }
+
+pub(super) struct PendingOrdinaryOriginal {
+    history: OrdinaryReleaseHistory,
+    before: ObservationEnvelope,
+    after: ObservationEnvelope,
+    root: DisplayOrdinaryOriginalFacts,
+    native: PendingOrdinaryReleaseComparison,
+}
 impl OrdinaryDisplayOriginalInspection {
     #[must_use]
     pub const fn eligibility(&self) -> &OrdinaryDisplayReleaseInspection {
@@ -120,7 +128,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .observation;
         let root = DisplayOrdinaryRootRetirementFacts::from_envelope(&before, &scope, now_ms()?)
             .map_err(|_| invalid_original())?;
-        let pending = self.compare_ordinary_release_native(&history, port, verifier)?;
+        let pending = self.compare_ordinary_release_native(&history, port, verifier, None)?;
         let after = self
             .previews
             .observe(&query)
@@ -187,21 +195,22 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         verifier: &mut V,
     ) -> Result<OrdinaryDisplayOriginalInspection, ManagedLifecycleError> {
         let history = self.ordinary_release_history(&principal, request_id)?;
-        self.compare_ordinary_display_original(principal, history, port, verifier)
+        let pending = self.probe_ordinary_display_original(history, port, verifier, None)?;
+        self.finish_ordinary_display_original(&principal, pending)
     }
 
     // Only the authenticated historical comparison crosses into this phase.
     // The journal scope must already be closed before any live probe.
-    pub(super) fn compare_ordinary_display_original<
+    pub(super) fn probe_ordinary_display_original<
         P: DisplayTransactionPort,
         V: IndependentDisplayVerifier,
     >(
         &mut self,
-        principal: AuthenticatedPrincipal,
         history: OrdinaryReleaseHistory,
         port: &mut P,
         verifier: &mut V,
-    ) -> Result<OrdinaryDisplayOriginalInspection, ManagedLifecycleError> {
+        deadline: Option<std::time::Instant>,
+    ) -> Result<PendingOrdinaryOriginal, ManagedLifecycleError> {
         let scope = DisplayOrdinaryReleaseScope::new(
             &history.dispatch_digest,
             material(&history.request)?.topology().clone(),
@@ -217,17 +226,17 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         // source pairs. No read snapshot, cached observation or authority is
         // carried across a provider boundary. The pending native comparison
         // cannot become a public inspection until the final history check.
-        let before = self
-            .previews
-            .observe(&query)
+        let observe = |this: &mut Self| match deadline {
+            Some(deadline) => this.previews.observe_before(&query, deadline),
+            None => this.previews.observe(&query),
+        };
+        let before = observe(self)
             .map_err(|_| ordinary_verification("root-before-read"))?
             .observation;
         let root = DisplayOrdinaryOriginalFacts::from_envelope(&before, &scope, now_ms()?)
             .map_err(|_| ordinary_verification("root-before-evidence"))?;
-        let pending = self.compare_ordinary_release_native(&history, port, verifier)?;
-        let after = self
-            .previews
-            .observe(&query)
+        let native = self.compare_ordinary_release_native(&history, port, verifier, deadline)?;
+        let after = observe(self)
             .map_err(|_| ordinary_verification("root-after-read"))?
             .observation;
         let again = DisplayOrdinaryOriginalFacts::from_envelope(&after, &scope, now_ms()?)
@@ -247,9 +256,30 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         {
             return Err(ordinary_verification("root-lineage"));
         }
+        Ok(PendingOrdinaryOriginal {
+            history,
+            before,
+            after,
+            root,
+            native,
+        })
+    }
+
+    pub(super) fn finish_ordinary_display_original(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        pending: PendingOrdinaryOriginal,
+    ) -> Result<OrdinaryDisplayOriginalInspection, ManagedLifecycleError> {
+        let PendingOrdinaryOriginal {
+            history,
+            before,
+            after,
+            root,
+            native,
+        } = pending;
         let checked = self.checked_display_history()?;
         let eligibility =
-            self.finish_ordinary_release_comparison(&checked, &principal, &history, pending)?;
+            self.finish_ordinary_release_comparison(&checked, principal, &history, native)?;
         if eligibility.transaction_id() != &history.snapshot.transaction_id
             || eligibility.dispatch_digest() != history.dispatch_digest
             || eligibility.terminal_record_digest() != history.terminal_digest.as_str()

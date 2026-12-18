@@ -787,6 +787,25 @@ impl NativeSessionChannel {
     }
 }
 
+fn current_display_probe_deadline(
+    window: linura_observation::DisplayNativeHandoffWindow,
+    expiry: u64,
+) -> Result<Instant, String> {
+    let started = Instant::now();
+    let (wall, boot) = (unix_ms()?, boot_ms()?);
+    if wall < window.observed_unix_ms || boot < window.observed_boot_ms {
+        return Err("native display clock moved behind its observation".into());
+    }
+    let remaining = expiry
+        .min(window.deadline_unix_ms)
+        .checked_sub(wall)
+        .zip(window.deadline_boot_ms.checked_sub(boot))
+        .map(|(wall, boot)| wall.min(boot))
+        .filter(|remaining| *remaining > 0 && *remaining <= 2000)
+        .ok_or("native display observation window expired")?;
+    Ok(started + std::time::Duration::from_millis(remaining))
+}
+
 #[cfg(test)]
 mod tests;
 

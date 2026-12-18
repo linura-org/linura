@@ -969,6 +969,14 @@ power lineage and observation digest, then repeats fresh independent observation
 and canonical plan/policy revalidation before dispatch. Every publication or
 transport uncertainty consumes that continuation.
 
+For Root dispatch, each current comparison reads the spent native-power grant
+twice between its first and final independent current-frame and Root completion
+reads. Control matches the saved native-power preparation across that bracket
+and repeats the complete comparison after the separate Root preparation is
+durable. The first comparison still sets the exclusive expiry for that Root
+preparation. After the close, the Root retirement reads sit between the two
+native-power reads and are also covered by the fresh frame comparison.
+
 The private ordinary Root preparation embeds the complete spent native-power
 parent. Root admits only the original supervised Control owner and actual live
 completion channel, irreversibly reserves before LNOF publication, and revalidates

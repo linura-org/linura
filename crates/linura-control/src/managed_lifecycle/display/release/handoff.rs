@@ -61,6 +61,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         attempt: &mut P,
         verifier: &mut V,
     ) -> Result<OrdinaryDisplayHandoffInspection, ManagedLifecycleError> {
+        let inspection_deadline = Instant::now() + Duration::from_secs(2);
         let principal_id = PrincipalId::new(principal.as_str()).map_err(|_| invalid_original())?;
         let _ = writeln!(
             io::stderr(),
@@ -112,9 +113,9 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 resource,
             })
         };
-        let observe = |this: &mut Self, query: &ObservationRequest| {
+        let observe = |this: &mut Self, query: &ObservationRequest, deadline| {
             this.previews
-                .observe(query)
+                .observe_before(query, deadline)
                 .map(|value| value.observation)
                 .map_err(|_| unavailable_at(query.capability.as_str()))
         };
@@ -129,7 +130,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             DISPLAY_ORDINARY_HANDOFF_CAPABILITY,
             resource,
         )?;
-        let mut root = observe(self, &root_query)?;
+        let mut root = observe(self, &root_query, inspection_deadline)?;
         let _ = writeln!(
             io::stderr(),
             "linura-s21-display: control-ordinary-spend-read"
@@ -143,6 +144,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .checked_add(root.valid_for_ms)
             .and_then(|expiry| expiry.checked_sub(now))
             .ok_or_else(|| unavailable_at("Root spend comparison"))?;
+        let deadline = inspection_deadline.min(started + Duration::from_millis(remaining));
         // These observations bind the release target and current session and
         // coverage. Keep the original's ordered Root and native bracket
         // intact while the independent reads run.
@@ -177,11 +179,18 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                     )?,
                     &coverage_query,
                 ],
-                started + Duration::from_millis(remaining),
+                deadline,
             )
             .map_err(|_| unavailable_at("independent layout, session and coverage reads"))?;
         let original =
-            self.compare_ordinary_display_original(principal.clone(), history, attempt, verifier)?;
+            self.probe_ordinary_display_original(history, attempt, verifier, Some(deadline));
+        // End the live read phase before opening the original's final
+        // durable read scope, including on the original-probe failure path.
+        let independent = self.previews.finish_independent_observations(pending);
+        let original = original?;
+        let [display, session, coverage] = independent
+            .map_err(|_| unavailable_at("independent layout, session and coverage reads"))?;
+        let original = self.finish_ordinary_display_original(&principal, original)?;
         let eligibility = original.eligibility();
         if material.original_text() != original.request().desired_state["layout"]
             || material.lineage().original_dispatch != eligibility.dispatch_digest()
@@ -201,15 +210,11 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             io::stderr(),
             "linura-s21-display: control-ordinary-original-read"
         );
-        let [display, session, coverage] =
-            self.previews
-                .finish_independent_observations(pending)
-                .map_err(|_| unavailable_at("independent layout, session and coverage reads"))?;
         let _ = writeln!(
             io::stderr(),
             "linura-s21-display: control-ordinary-layout-session-coverage-read"
         );
-        let frames = observe(self, &frame_query)?;
+        let frames = observe(self, &frame_query, deadline)?;
         let _ = writeln!(
             io::stderr(),
             "linura-s21-display: control-ordinary-frame-read"
@@ -250,12 +255,12 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             &principal, &target, &display, &session, &coverage, now,
         )
         .map_err(|_| unavailable_at("independent session and lock review"))?;
-        let after_frames = observe(self, &frame_query)?;
+        let after_frames = observe(self, &frame_query, deadline)?;
         let _ = writeln!(
             io::stderr(),
             "linura-s21-display: control-ordinary-frame-reread"
         );
-        let after_root = observe(self, &root_query)?;
+        let after_root = observe(self, &root_query, deadline)?;
         let _ = writeln!(
             io::stderr(),
             "linura-s21-display: control-ordinary-spend-reread"
@@ -325,6 +330,9 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         }
         root.require_current(now_ms()?)
             .map_err(|_| invalid_original())?;
+        if Instant::now() >= deadline {
+            return Err(unavailable_at("verification deadline"));
+        }
         let _ = writeln!(
             io::stderr(),
             "linura-s21-display: control-ordinary-reconciled"

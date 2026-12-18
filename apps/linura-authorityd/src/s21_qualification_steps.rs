@@ -411,61 +411,76 @@ impl ManagedRuntime {
                     })?;
             }
             S21QualificationStep::RetireRootPower => {
-                control
-                    .retire_ordinary_display_root_power(
-                        principal,
-                        actor,
-                        &request,
-                        &mut self.session_executor,
-                        &mut self.session_verifier,
-                        &mut native,
-                    )
-                    .map_err(|e| e.to_string())?;
+                self.session_channel
+                    .with_display_decision_peer(&approval.principal, || {
+                        control
+                            .retire_ordinary_display_root_power(
+                                principal,
+                                actor,
+                                &request,
+                                &mut self.session_executor,
+                                &mut self.session_verifier,
+                                &mut native,
+                            )
+                            .map_err(|e| e.to_string())
+                    })?;
             }
             S21QualificationStep::CommitCurrent => {
-                control
-                    .dispatch_ordinary_display_current_commit(
-                        principal,
-                        actor,
-                        &request,
-                        &mut self.session_executor,
-                        &mut self.session_verifier,
-                        &mut native,
-                    )
-                    .map_err(|e| e.to_string())?;
+                self.session_channel
+                    .with_display_decision_peer(&approval.principal, || {
+                        control
+                            .dispatch_ordinary_display_current_commit(
+                                principal,
+                                actor,
+                                &request,
+                                &mut self.session_executor,
+                                &mut self.session_verifier,
+                                &mut native,
+                            )
+                            .map_err(|e| e.to_string())
+                    })?;
             }
             S21QualificationStep::VerifyCurrent => {
-                control
-                    .verify_ordinary_display_qualified_current(
-                        principal,
-                        &request,
-                        &mut self.session_executor,
-                        &mut self.session_verifier,
-                    )
-                    .map_err(|e| e.to_string())?;
+                self.session_channel
+                    .with_display_decision_peer(&approval.principal, || {
+                        control
+                            .verify_ordinary_display_qualified_current(
+                                principal,
+                                &request,
+                                &mut self.session_executor,
+                                &mut self.session_verifier,
+                            )
+                            .map_err(|e| e.to_string())
+                    })?;
             }
             S21QualificationStep::RetireFinal => {
-                control
-                    .dispatch_ordinary_display_final_retirement(
-                        principal,
-                        actor,
-                        &request,
-                        &mut self.session_executor,
-                        &mut self.session_verifier,
-                        &mut native,
-                    )
-                    .map_err(|e| e.to_string())?;
+                self.session_channel
+                    .with_display_decision_peer(&approval.principal, || {
+                        control
+                            .dispatch_ordinary_display_final_retirement(
+                                principal,
+                                actor,
+                                &request,
+                                &mut self.session_executor,
+                                &mut self.session_verifier,
+                                &mut native,
+                            )
+                            .map_err(|e| e.to_string())
+                    })?;
             }
             S21QualificationStep::CompleteReleased => {
-                control
-                    .complete_ordinary_display_released_current(
-                        principal,
-                        &request,
-                        &mut self.session_executor,
-                        &mut self.session_verifier,
-                        &mut native,
-                    )
-                    .map_err(|e| e.to_string())?;
+                self.session_channel
+                    .with_display_decision_peer(&approval.principal, || {
+                        control
+                            .complete_ordinary_display_released_current(
+                                principal,
+                                &request,
+                                &mut self.session_executor,
+                                &mut self.session_verifier,
+                                &mut native,
+                            )
+                            .map_err(|e| e.to_string())
+                    })?;
             }
         }
         Ok(result_id)
