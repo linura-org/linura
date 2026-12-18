@@ -167,7 +167,7 @@ impl std::error::Error for ObservationControlError {}
 pub struct ObservationCoordinator {
     observers: BTreeMap<ProviderId, Arc<dyn Observer>>,
     independent_workers: BTreeMap<ProviderId, JoinHandle<()>>,
-    independent_pair: Option<Arc<()>>,
+    independent_group: Option<Arc<()>>,
     graph: SystemGraph,
     latest: BTreeMap<ResourceId, ObservationEnvelope>,
     history: BTreeMap<ResourceId, BTreeMap<u64, ObservationEnvelope>>,
@@ -178,8 +178,8 @@ pub struct ObservationCoordinator {
 }
 
 #[derive(Debug)]
-pub struct PendingIndependentObservations {
-    pair: Arc<()>,
+pub struct PendingIndependentObservations<const N: usize> {
+    group: Arc<()>,
     deadline: Instant,
     replies: mpsc::Receiver<(usize, Result<ObservationEnvelope, ObservationControlError>)>,
 }
@@ -214,7 +214,7 @@ impl ObservationCoordinator {
         Self {
             observers: BTreeMap::new(),
             independent_workers: BTreeMap::new(),
-            independent_pair: None,
+            independent_group: None,
             graph: SystemGraph::default(),
             latest: BTreeMap::new(),
             history: BTreeMap::new(),
@@ -246,7 +246,7 @@ impl ObservationCoordinator {
         Ok(Self {
             observers: BTreeMap::new(),
             independent_workers: BTreeMap::new(),
-            independent_pair: None,
+            independent_group: None,
             graph: SystemGraph::default(),
             latest: BTreeMap::new(),
             history: BTreeMap::new(),
@@ -322,8 +322,23 @@ impl ObservationCoordinator {
         first: &ObservationRequest,
         second: &ObservationRequest,
         deadline: Instant,
-    ) -> Result<PendingIndependentObservations, ObservationControlError> {
-        if first.provider == second.provider || first.resource == second.resource {
+    ) -> Result<PendingIndependentObservations<2>, ObservationControlError> {
+        self.start_independent_group([first, second], deadline)
+    }
+
+    /// Begin a bounded set of read-only probes under the same deadline.
+    pub fn start_independent_group<const N: usize>(
+        &mut self,
+        requests: [&ObservationRequest; N],
+        deadline: Instant,
+    ) -> Result<PendingIndependentObservations<N>, ObservationControlError> {
+        if !(2..=3).contains(&N)
+            || requests.iter().enumerate().any(|(index, request)| {
+                requests[..index].iter().any(|earlier| {
+                    earlier.provider == request.provider || earlier.resource == request.resource
+                })
+            })
+        {
             return Err(ObservationControlError::IndependentProbePair);
         }
         if Instant::now() >= deadline {
@@ -334,11 +349,11 @@ impl ObservationCoordinator {
         if !self.independent_workers.is_empty() {
             return Err(ObservationControlError::ProbeInFlight);
         }
-        self.independent_pair = None;
-        let probes = [
-            (first.clone(), Arc::clone(self.observer(first)?)),
-            (second.clone(), Arc::clone(self.observer(second)?)),
-        ];
+        self.independent_group = None;
+        let probes = requests
+            .iter()
+            .map(|&request| Ok((request.clone(), Arc::clone(self.observer(request)?))))
+            .collect::<Result<Vec<_>, _>>()?;
         let (completed, replies) = mpsc::channel();
         for (index, (request, observer)) in probes.into_iter().enumerate() {
             let completed = completed.clone();
@@ -348,7 +363,7 @@ impl ObservationCoordinator {
                     let result = if Instant::now() >= deadline {
                         Err(ObservationControlError::ProbeDeadline)
                     } else {
-                        Self::probe(observer.as_ref(), &request)
+                        Self::probe(observer.as_ref(), &request, Some(deadline))
                     };
                     let _ = completed.send((index, result));
                 })
@@ -356,10 +371,10 @@ impl ObservationCoordinator {
             self.independent_workers.insert(provider, worker);
         }
         drop(completed);
-        let pair = Arc::new(());
-        self.independent_pair = Some(pair.clone());
+        let group = Arc::new(());
+        self.independent_group = Some(group.clone());
         Ok(PendingIndependentObservations {
-            pair,
+            group,
             deadline,
             replies,
         })
@@ -367,22 +382,30 @@ impl ObservationCoordinator {
 
     pub fn finish_independent_pair(
         &mut self,
-        pending: PendingIndependentObservations,
+        pending: PendingIndependentObservations<2>,
     ) -> Result<(ObservationResponse, ObservationResponse), ObservationControlError> {
+        let [first, second] = self.finish_independent_group(pending)?;
+        Ok((first, second))
+    }
+
+    pub fn finish_independent_group<const N: usize>(
+        &mut self,
+        pending: PendingIndependentObservations<N>,
+    ) -> Result<[ObservationResponse; N], ObservationControlError> {
         let PendingIndependentObservations {
-            pair,
+            group,
             deadline,
             replies,
         } = pending;
         if self
-            .independent_pair
+            .independent_group
             .as_ref()
-            .is_none_or(|current| !Arc::ptr_eq(current, &pair))
+            .is_none_or(|current| !Arc::ptr_eq(current, &group))
         {
             return Err(ObservationControlError::ProbeWorker);
         }
-        self.independent_pair = None;
-        let mut results = [None, None];
+        self.independent_group = None;
+        let mut results: [_; N] = std::array::from_fn(|_| None);
         for _ in 0..results.len() {
             let (index, result) = replies
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -397,18 +420,21 @@ impl ObservationCoordinator {
         if Instant::now() >= deadline {
             return Err(ObservationControlError::ProbeDeadline);
         }
-        let [first_result, second_result] = results;
-        let first_evidence = first_result.ok_or(ObservationControlError::ProbeWorker)??;
-        let second_evidence = second_result.ok_or(ObservationControlError::ProbeWorker)??;
-        for evidence in [&first_evidence, &second_evidence] {
+        let evidence = results
+            .into_iter()
+            .map(|result| result.ok_or(ObservationControlError::ProbeWorker)?)
+            .collect::<Result<Vec<_>, _>>()?;
+        for evidence in &evidence {
             evidence
                 .require_current(now)
                 .map_err(ObservationControlError::InvalidObservation)?;
         }
-        Ok((
-            self.retain_current(first_evidence)?,
-            self.retain_current(second_evidence)?,
-        ))
+        evidence
+            .into_iter()
+            .map(|value| self.retain_current(value))
+            .collect::<Result<Vec<_>, _>>()?
+            .try_into()
+            .map_err(|_| ObservationControlError::ProbeWorker)
     }
 
     fn observe_with_clock<F>(
@@ -426,7 +452,7 @@ impl ObservationCoordinator {
         {
             return Err(ObservationControlError::ProbeInFlight);
         }
-        let observation = Self::probe(self.observer(request)?.as_ref(), request)?;
+        let observation = Self::probe(self.observer(request)?.as_ref(), request, None)?;
         // Providers timestamp their own evidence. Check freshness against a
         // local clock acquired only after the authoritative read completes.
         observation
@@ -449,6 +475,7 @@ impl ObservationCoordinator {
     fn probe(
         observer: &dyn Observer,
         request: &ObservationRequest,
+        deadline: Option<Instant>,
     ) -> Result<ObservationEnvelope, ObservationControlError> {
         // Registration already validates the observer/provider and capability/provider
         // bindings. Providers keep the live health preflight by default; an observer
@@ -476,17 +503,21 @@ impl ObservationCoordinator {
             });
         }
 
-        let observation = observer
-            .observe_authoritative(&request.resource, &request.capability)
-            .map_err(|error| match error {
-                ProviderError::Unavailable(reason) => {
-                    ObservationControlError::ProviderUnavailable {
-                        provider: request.provider.clone(),
-                        reason: Some(reason),
-                    }
-                }
-                error => ObservationControlError::Provider(error),
-            })?;
+        let observation = (match deadline {
+            Some(deadline) => observer.observe_authoritative_before(
+                &request.resource,
+                &request.capability,
+                deadline,
+            ),
+            None => observer.observe_authoritative(&request.resource, &request.capability),
+        })
+        .map_err(|error| match error {
+            ProviderError::Unavailable(reason) => ObservationControlError::ProviderUnavailable {
+                provider: request.provider.clone(),
+                reason: Some(reason),
+            },
+            error => ObservationControlError::Provider(error),
+        })?;
         observation
             .validate(&request.provider, &request.resource, &request.capability)
             .map_err(ObservationControlError::InvalidObservation)?;
@@ -977,7 +1008,7 @@ mod tests {
     }
 
     #[test]
-    fn independent_probe_pair_requires_fresh_evidence_from_both_providers() {
+    fn independent_probe_group_requires_fresh_evidence_from_every_provider() {
         use std::time::Duration;
 
         let now = current_unix_ms().unwrap_or_else(|error| unreachable!("{error}"));
@@ -987,6 +1018,11 @@ mod tests {
             resource: id(ResourceId::new("logind:session:c2")),
             capability: id(CapabilityId::new("session.epoch.observe")),
         };
+        let third = ObservationRequest {
+            provider: id(ProviderId::new("session-locker")),
+            resource: id(ResourceId::new("session:lock:c2")),
+            capability: id(CapabilityId::new("session.display-coverage.observe")),
+        };
         let display = envelope(now, 1, "active");
         let mut session = ObservationEnvelope {
             provider: second.provider.clone(),
@@ -994,18 +1030,35 @@ mod tests {
             capability: second.capability.clone(),
             ..display.clone()
         };
-        let stale_session = ObservationEnvelope {
-            observed_at_unix_ms: now - 2_000,
-            ..session.clone()
+        let coverage = ObservationEnvelope {
+            provider: third.provider.clone(),
+            resource: third.resource.clone(),
+            capability: third.capability.clone(),
+            ..display.clone()
         };
+        let stale_coverage = ObservationEnvelope {
+            observed_at_unix_ms: now - 2_000,
+            ..coverage.clone()
+        };
+        let mut later_session = session.clone();
+        later_session.sequence = 2;
+        let mut observer = QueueObserver::new(vec![session.clone(), later_session]);
         session.sequence = 2;
-        let mut observer = QueueObserver::new(vec![stale_session, session.clone()]);
         observer.provider = second.provider.clone();
         observer.health.provider = second.provider.clone();
         observer.capability.provider = Some(second.provider.clone());
         observer.capability.id = second.capability.clone();
         let mut coordinator = ObservationCoordinator::new();
         assert_eq!(coordinator.register_observer(Box::new(observer)), Ok(()));
+        let mut coverage_provider = QueueObserver::new(vec![stale_coverage, coverage.clone()]);
+        coverage_provider.provider = third.provider.clone();
+        coverage_provider.health.provider = third.provider.clone();
+        coverage_provider.capability.provider = Some(third.provider.clone());
+        coverage_provider.capability.id = third.capability.clone();
+        assert_eq!(
+            coordinator.register_observer(Box::new(coverage_provider)),
+            Ok(())
+        );
         assert_eq!(
             coordinator.register_observer(Box::new(QueueObserver::new(vec![
                 display.clone(),
@@ -1022,16 +1075,24 @@ mod tests {
             coordinator.observe_independent_pair(&first, &second, Instant::now()),
             Err(ObservationControlError::ProbeDeadline)
         );
+        let pending = coordinator
+            .start_independent_group([&first, &second, &third], deadline)
+            .unwrap_or_else(|error| unreachable!("{error}"));
         assert!(matches!(
-            coordinator.observe_independent_pair(&first, &second, deadline),
+            coordinator.finish_independent_group(pending),
             Err(ObservationControlError::InvalidObservation(_))
         ));
         assert_eq!(coordinator.latest_observation(&first.resource), None);
-        let (result, independent) = coordinator
-            .observe_independent_pair(&first, &second, deadline)
+        assert_eq!(coordinator.latest_observation(&second.resource), None);
+        let pending = coordinator
+            .start_independent_group([&first, &second, &third], deadline)
+            .unwrap_or_else(|error| unreachable!("{error}"));
+        let [result, independent, locked] = coordinator
+            .finish_independent_group(pending)
             .unwrap_or_else(|error| unreachable!("{error}"));
         assert_eq!(result.observation, display);
         assert_eq!(independent.observation, session);
+        assert_eq!(locked.observation, coverage);
     }
 
     #[test]

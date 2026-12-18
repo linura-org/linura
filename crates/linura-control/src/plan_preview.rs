@@ -658,22 +658,22 @@ impl PlanPreviewControl {
         self.coordinator.observe(request)
     }
 
-    pub(crate) fn start_independent_observations(
+    pub(crate) fn start_independent_observations<const N: usize>(
         &mut self,
-        first: &ObservationRequest,
-        second: &ObservationRequest,
+        requests: [&ObservationRequest; N],
         deadline: std::time::Instant,
-    ) -> Result<PendingIndependentObservations, ObservationControlError> {
-        self.coordinator
-            .start_independent_pair(first, second, deadline)
+    ) -> Result<PendingIndependentObservations<N>, ObservationControlError> {
+        self.coordinator.start_independent_group(requests, deadline)
     }
 
-    pub(crate) fn finish_independent_observations(
+    pub(crate) fn finish_independent_observations<const N: usize>(
         &mut self,
-        pending: PendingIndependentObservations,
-    ) -> Result<(ObservationEnvelope, ObservationEnvelope), ObservationControlError> {
-        let (first, second) = self.coordinator.finish_independent_pair(pending)?;
-        Ok((first.observation, second.observation))
+        pending: PendingIndependentObservations<N>,
+    ) -> Result<[ObservationEnvelope; N], ObservationControlError> {
+        Ok(self
+            .coordinator
+            .finish_independent_group(pending)?
+            .map(|value| value.observation))
     }
 
     pub fn graph_snapshot(&self) -> Result<SystemGraph, ObservationControlError> {

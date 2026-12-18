@@ -665,9 +665,10 @@ impl NativeSessionChannel {
         &self,
         uid: u32,
         sequence: u64,
+        deadline: Instant,
     ) -> Result<(ObservationEnvelope, ObservationEnvelope), String> {
-        self.require_role(NativeSessionRole::Control)?;
-        let started = Instant::now();
+        let started = crate::bus::probe_started_before(deadline)?;
+        self.require_role_started(NativeSessionRole::Control, started)?;
         let boot = current_boot()?;
         let identity = self.discover(uid, started)?;
         let reply = self.call_with_budget(
@@ -678,7 +679,12 @@ impl NativeSessionChannel {
             &(),
             owner_reply_budget(started.elapsed())?,
         )?;
-        if reply.body().signature().to_string() != "(ssstssb)" {
+        if reply
+            .header()
+            .sender()
+            .is_none_or(|sender| sender.as_str() != identity.unique_name)
+            || reply.body().signature().to_string() != "(ssstssb)"
+        {
             return Err("native display observation signature mismatch".into());
         }
         let ((resource, compositor, seat, sampled_boot_ms, topology, monitors, secure),): (Wire,) =
@@ -713,27 +719,32 @@ impl NativeSessionChannel {
         uid: u32,
         sequence: u64,
     ) -> Result<(ObservationEnvelope, SessionLockId), String> {
-        let (display, coverage) = self.native_display_sample(uid, sequence)?;
+        let (display, coverage) =
+            self.native_display_sample(uid, sequence, Instant::now() + crate::bus::PROBE_BUDGET)?;
         let lock = SessionLockId::from_resource(&coverage.resource).map_err(|e| e.to_string())?;
         Ok((display, lock))
     }
-    pub fn observe_display(
+    pub(crate) fn observe_display_before(
         &self,
         expected: &DisplayTopologyId,
         sequence: u64,
+        deadline: Instant,
     ) -> Result<ObservationEnvelope, String> {
-        let (display, _) = self.native_display_sample(expected.session().uid(), sequence)?;
+        let (display, _) =
+            self.native_display_sample(expected.session().uid(), sequence, deadline)?;
         if display.resource != expected.resource_id().map_err(|e| e.to_string())? {
             return Err("native display topology generation was replaced".into());
         }
         Ok(display)
     }
-    pub fn observe_display_coverage(
+    pub(crate) fn observe_display_coverage_before(
         &self,
         expected: &SessionLockId,
         sequence: u64,
+        deadline: Instant,
     ) -> Result<ObservationEnvelope, String> {
-        let (_, coverage) = self.native_display_sample(expected.epoch().uid(), sequence)?;
+        let (_, coverage) =
+            self.native_display_sample(expected.epoch().uid(), sequence, deadline)?;
         if coverage.resource != expected.resource_id().map_err(|e| e.to_string())? {
             return Err("native display lock generation was replaced".into());
         }
@@ -747,10 +758,26 @@ impl NativeSessionChannel {
         lock: &SessionLockId,
         sequence: u64,
     ) -> Result<(ObservationEnvelope, ObservationEnvelope), String> {
+        self.observe_display_pair_before(
+            topology,
+            lock,
+            sequence,
+            Instant::now() + crate::bus::PROBE_BUDGET,
+        )
+    }
+
+    pub fn observe_display_pair_before(
+        &self,
+        topology: &DisplayTopologyId,
+        lock: &SessionLockId,
+        sequence: u64,
+        deadline: Instant,
+    ) -> Result<(ObservationEnvelope, ObservationEnvelope), String> {
         if topology.session() != lock.epoch() {
             return Err("display and lock refer to different sessions".into());
         }
-        let (display, coverage) = self.native_display_sample(topology.session().uid(), sequence)?;
+        let (display, coverage) =
+            self.native_display_sample(topology.session().uid(), sequence, deadline)?;
         if display.resource != topology.resource_id().map_err(|e| e.to_string())?
             || coverage.resource != lock.resource_id().map_err(|e| e.to_string())?
         {

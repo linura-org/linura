@@ -143,32 +143,43 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .checked_add(root.valid_for_ms)
             .and_then(|expiry| expiry.checked_sub(now))
             .ok_or_else(|| unavailable_at("Root spend comparison"))?;
-        // These observations bind the release target and logind session;
-        // neither depends on the original-transaction comparison. Keep the
-        // original's ordered Root and native bracket intact while they run.
+        // These observations bind the release target and current session and
+        // coverage. Keep the original's ordered Root and native bracket
+        // intact while the independent reads run.
+        let coverage_query = query(
+            "session-locker",
+            DISPLAY_COVERAGE_CAPABILITY,
+            material
+                .current_lock()
+                .resource_id()
+                .map_err(|_| invalid_original())?,
+        )?;
         let pending = self
             .previews
             .start_independent_observations(
-                &query(
-                    DISPLAY_PROVIDER,
-                    DISPLAY_OUTPUTS_CAPABILITY,
-                    scope
-                        .topology()
-                        .resource_id()
-                        .map_err(|_| invalid_original())?,
-                )?,
-                &query(
-                    "logind",
-                    "session.epoch.observe",
-                    scope
-                        .topology()
-                        .session()
-                        .resource_id()
-                        .map_err(|_| invalid_original())?,
-                )?,
+                [
+                    &query(
+                        DISPLAY_PROVIDER,
+                        DISPLAY_OUTPUTS_CAPABILITY,
+                        scope
+                            .topology()
+                            .resource_id()
+                            .map_err(|_| invalid_original())?,
+                    )?,
+                    &query(
+                        "logind",
+                        "session.epoch.observe",
+                        scope
+                            .topology()
+                            .session()
+                            .resource_id()
+                            .map_err(|_| invalid_original())?,
+                    )?,
+                    &coverage_query,
+                ],
                 started + Duration::from_millis(remaining),
             )
-            .map_err(|_| unavailable_at("independent layout and logind session reads"))?;
+            .map_err(|_| unavailable_at("independent layout, session and coverage reads"))?;
         let original =
             self.compare_ordinary_display_original(principal.clone(), history, attempt, verifier)?;
         let eligibility = original.eligibility();
@@ -190,21 +201,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             io::stderr(),
             "linura-s21-display: control-ordinary-original-read"
         );
-        let (display, session) = self
-            .previews
-            .finish_independent_observations(pending)
-            .map_err(|_| unavailable_at("independent layout and logind session reads"))?;
-        let coverage = observe(
-            self,
-            &query(
-                "session-locker",
-                DISPLAY_COVERAGE_CAPABILITY,
-                material
-                    .current_lock()
-                    .resource_id()
-                    .map_err(|_| invalid_original())?,
-            )?,
-        )?;
+        let [display, session, coverage] =
+            self.previews
+                .finish_independent_observations(pending)
+                .map_err(|_| unavailable_at("independent layout, session and coverage reads"))?;
         let _ = writeln!(
             io::stderr(),
             "linura-s21-display: control-ordinary-layout-session-coverage-read"

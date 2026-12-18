@@ -1,6 +1,6 @@
 //! Ordered ordinary Root-power retirement. The original signed terminal and
 //! release Indeterminate state stay unchanged. All remaining fences are held.
-use super::*;
+use super::{original::ordinary_verification, *};
 use linura_observation::{
     DISPLAY_ORDINARY_ROOT_RETIREMENT_CAPABILITY, DISPLAY_RECOVERY_PROVIDER,
     DisplayOrdinaryCurrentFacts, DisplayOrdinaryPowerRetirementFacts,
@@ -142,7 +142,7 @@ impl Prepared {
         let created = now_ms()?;
         c.observation()
             .require_current(created)
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| ordinary_verification("root-power-current-freshness"))?;
         let w = c.frames().window();
         let expiry = c
             .observation()
@@ -155,13 +155,16 @@ impl Prepared {
                     .ok_or_else(invalid_original)?,
             )
             .min(deadline);
-        if created < w.observed_unix_ms
-            || created >= expiry
-            || c.frames().power_fence_held()
+        if created < w.observed_unix_ms || created >= expiry {
+            return Err(ordinary_verification("root-power-preparation-expired"));
+        }
+        if c.frames().power_fence_held()
             || !c.frames().input_retired()
             || !power.grant().grant_spent()
         {
-            return Err(invalid_original());
+            return Err(ordinary_verification(
+                "root-power-native-retirement-incomplete",
+            ));
         }
         let verification = crate::durable_authority::digest_observation(c.observation())?;
         let mut bytes = Self::prefix(principal, power)?;
@@ -266,13 +269,13 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         let live = self
             .display_reviews
             .get(&transaction)
-            .ok_or_else(invalid_original)?;
+            .ok_or_else(|| ordinary_verification("root-power-review-missing"))?;
         let (native, checkpoint) = match &live.stage {
             DisplayReviewStage::OrdinaryPowerDispatched {
                 preparation,
                 checkpoint,
             } => (preparation.clone(), checkpoint.clone()),
-            _ => return Err(invalid_original()),
+            _ => return Err(ordinary_verification("root-power-review-stage")),
         };
         let mut review = self
             .display_reviews
@@ -282,7 +285,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             let _checked = self.checked_display_history()?;
             match self.display_journal()?.load(&pid, &key(request)?) {
                 Err(TransactionStoreError::NotFound) => (),
-                _ => return Err(invalid_original()),
+                _ => return Err(ordinary_verification("root-power-existing-preparation")),
             }
         }
         let power = self.inspect_ordinary_display_native_power_retirement(
@@ -292,7 +295,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             verifier,
         )?;
         if power.preparation() != &native || power.grant().checkpoint_digest() != checkpoint.hex() {
-            return Err(invalid_original());
+            return Err(ordinary_verification("root-power-native-review-binding"));
         }
         self.require_ordinary_power_review(&principal, power.current(), &review)?;
         let prepared = Prepared::capture(&pid, &power, review.deadline_unix_ms)?;
@@ -302,10 +305,12 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .as_mut()
             .ok_or_else(invalid_original)?
             .retain(&row)
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| ordinary_verification("root-power-preparation-write"))?;
         {
             let _checked = self.checked_display_history()?;
-            prepared.readback(self.display_journal()?, &pid, request)?;
+            prepared
+                .readback(self.display_journal()?, &pid, request)
+                .map_err(|_| ordinary_verification("root-power-preparation-readback"))?;
         }
         let fresh = self.inspect_ordinary_display_native_power_retirement(
             principal.clone(),
@@ -321,14 +326,18 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 .frames()
                 .reconciles(power.current().frames())
         {
-            return Err(invalid_original());
+            return Err(ordinary_verification("root-power-current-drift"));
         }
         self.require_ordinary_power_review(&principal, fresh.current(), &review)?;
         {
             let _checked = self.checked_display_history()?;
-            prepared.readback(self.display_journal()?, &pid, request)?;
+            prepared
+                .readback(self.display_journal()?, &pid, request)
+                .map_err(|_| ordinary_verification("root-power-preparation-readback"))?;
         }
-        prepared.current()?;
+        prepared
+            .current()
+            .map_err(|_| ordinary_verification("root-power-preparation-expired"))?;
         review.stage = DisplayReviewStage::OrdinaryRootPowerDispatched {
             preparation: prepared.digest(),
         };

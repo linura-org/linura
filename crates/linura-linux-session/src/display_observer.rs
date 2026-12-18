@@ -11,6 +11,7 @@ use linura_observation::{
 };
 use linura_provider_sdk::{Observer, ProviderError};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 #[derive(Debug)]
 pub struct NativeDisplayObserver {
@@ -24,6 +25,15 @@ impl NativeDisplayObserver {
             channel,
             sequence: AtomicU64::new(0),
         })
+    }
+
+    fn next_sequence(&self) -> Result<u64, ProviderError> {
+        self.sequence
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                value.checked_add(1)
+            })
+            .map(|previous| previous + 1)
+            .map_err(|_| ProviderError::Unavailable("native display sequence exhausted".into()))
     }
 }
 impl Observer for NativeDisplayObserver {
@@ -95,23 +105,25 @@ impl Observer for NativeDisplayObserver {
         resource: &ResourceId,
         capability: &CapabilityId,
     ) -> Result<ObservationEnvelope, ProviderError> {
+        if capability.as_str() == DISPLAY_OUTPUTS_CAPABILITY {
+            return self.observe_authoritative_before(
+                resource,
+                capability,
+                Instant::now() + crate::bus::PROBE_BUDGET,
+            );
+        }
         if !self.supports_observation(capability) {
             return Err(ProviderError::Unsupported(
                 "native display capability is unsupported".into(),
             ));
         }
-        let sequence = self
-            .sequence
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                value.checked_add(1)
-            })
-            .map_err(|_| ProviderError::Unavailable("native display sequence exhausted".into()))?;
+        let sequence = self.next_sequence()?;
         if capability.as_str() == DISPLAY_ORIGINAL_PRESENTATION_CAPABILITY {
             let scope = DisplayRecoveryScope::from_resource(resource)
                 .map_err(|e| ProviderError::InvalidState(e.to_string()))?;
             return self
                 .channel
-                .observe_original_display_presentation(&scope, sequence + 1)
+                .observe_original_display_presentation(&scope, sequence)
                 .map_err(ProviderError::Unavailable);
         }
         if capability.as_str() == DISPLAY_NATIVE_CURRENT_CAPABILITY {
@@ -119,7 +131,7 @@ impl Observer for NativeDisplayObserver {
                 .map_err(|e| ProviderError::InvalidState(e.to_string()))?;
             return self
                 .channel
-                .observe_native_display_current(&scope, sequence + 1)
+                .observe_native_display_current(&scope, sequence)
                 .map_err(ProviderError::Unavailable);
         }
         if capability.as_str() == DISPLAY_NATIVE_HANDOFF_CAPABILITY {
@@ -127,7 +139,7 @@ impl Observer for NativeDisplayObserver {
                 .map_err(|e| ProviderError::InvalidState(e.to_string()))?;
             return self
                 .channel
-                .observe_native_display_handoff(&scope, sequence + 1)
+                .observe_native_display_handoff(&scope, sequence)
                 .map_err(ProviderError::Unavailable);
         }
         if capability.as_str() == DISPLAY_ORDINARY_CURRENT_CAPABILITY {
@@ -135,7 +147,7 @@ impl Observer for NativeDisplayObserver {
                 .map_err(|e| ProviderError::InvalidState(e.to_string()))?;
             return self
                 .channel
-                .observe_ordinary_display_current(&scope, sequence + 1)
+                .observe_ordinary_display_current(&scope, sequence)
                 .map_err(ProviderError::Unavailable);
         }
         if capability.as_str() == DISPLAY_ORDINARY_HANDOFF_CAPABILITY {
@@ -143,13 +155,32 @@ impl Observer for NativeDisplayObserver {
                 .map_err(|e| ProviderError::InvalidState(e.to_string()))?;
             return self
                 .channel
-                .observe_ordinary_display_handoff(&scope, sequence + 1)
+                .observe_ordinary_display_handoff(&scope, sequence)
                 .map_err(ProviderError::Unavailable);
+        }
+        Err(ProviderError::Unsupported(
+            "native display capability is unsupported".into(),
+        ))
+    }
+
+    fn observe_authoritative_before(
+        &self,
+        resource: &ResourceId,
+        capability: &CapabilityId,
+        deadline: Instant,
+    ) -> Result<ObservationEnvelope, ProviderError> {
+        if Instant::now() >= deadline {
+            return Err(ProviderError::Unavailable(
+                "native display observation deadline expired".into(),
+            ));
+        }
+        if capability.as_str() != DISPLAY_OUTPUTS_CAPABILITY {
+            return self.observe_authoritative(resource, capability);
         }
         let target = DisplayTopologyId::from_resource(resource)
             .map_err(|e| ProviderError::InvalidState(e.to_string()))?;
         self.channel
-            .observe_display(&target, sequence + 1)
+            .observe_display_before(&target, self.next_sequence()?, deadline)
             .map_err(ProviderError::Unavailable)
     }
 }

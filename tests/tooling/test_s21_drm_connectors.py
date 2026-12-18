@@ -2148,6 +2148,22 @@ class DrmSampleTests(unittest.TestCase):
                     adapter.bounded_command.call_args.args,
                     (transport + [drm.GUEST_OBSERVER + " observe-scanout"], deadline),
                 )
+                adapter.DisplayConsole.reset_mock()
+                console.require_current.reset_mock()
+                with drm._scanout_observer(args, transport) as observe:
+                    self.assertEqual(observe(deadline), report)
+                    console.require_current.side_effect = RuntimeError(
+                        "S21 display bus owner changed"
+                    )
+                    with self.assertRaisesRegex(
+                        RuntimeError, "display bus owner changed"
+                    ):
+                        observe(deadline)
+                console.require_current.side_effect = None
+                adapter.DisplayConsole.assert_called_once_with(
+                    args.display_bus_socket, args.qemu_pid
+                )
+                self.assertEqual(console.require_current.call_count, 2)
                 for wrong in (
                     dict(report, source_sha="f" * 40),
                     dict(report, boot_id="33332222-1234-4567-89ab-0123456789ab"),

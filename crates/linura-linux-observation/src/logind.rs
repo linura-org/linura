@@ -9,7 +9,7 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use linura_core::{
     BootId, Capability, CapabilityId, ProviderId, ResourceId, SessionEpoch, SessionTransition,
@@ -109,20 +109,27 @@ impl LogindSessionObserver {
     }
 
     fn trusted_owner(&self) -> Result<String, ProviderError> {
+        self.trusted_owner_before(Instant::now() + Duration::from_millis(VALID_FOR_MS))
+    }
+
+    fn trusted_owner_before(&self, deadline: Instant) -> Result<String, ProviderError> {
         let bus = self.bus()?;
-        let owner: String = bus.call("GetNameOwner", &(SERVICE,)).map_err(bus_error)?;
-        let uid: u32 = bus
-            .call("GetConnectionUnixUser", &(owner.as_str(),))
-            .map_err(bus_error)?;
+        let owner: String = call_before(&bus, "GetNameOwner", &(SERVICE,), deadline)?;
+        let uid: u32 = call_before(&bus, "GetConnectionUnixUser", &(owner.as_str(),), deadline)?;
         validate_owner(&owner, uid)?;
         Ok(owner)
     }
 
     fn require_same_owner(&self, expected: &str) -> Result<(), ProviderError> {
-        let owner: String = self
-            .bus()?
-            .call("GetNameOwner", &(SERVICE,))
-            .map_err(bus_error)?;
+        self.require_same_owner_before(expected, Instant::now() + NATIVE_CALL_TIMEOUT)
+    }
+
+    fn require_same_owner_before(
+        &self,
+        expected: &str,
+        deadline: Instant,
+    ) -> Result<(), ProviderError> {
+        let owner: String = call_before(&self.bus()?, "GetNameOwner", &(SERVICE,), deadline)?;
         if owner != expected {
             return Err(ProviderError::Unavailable(
                 "logind ownership changed during observation".into(),
@@ -141,7 +148,17 @@ impl LogindSessionObserver {
         path: &str,
         boot: BootId,
     ) -> Result<SessionSnapshot, ProviderError> {
-        let properties = self.properties(owner, path, SESSION_INTERFACE)?;
+        self.snapshot_before(owner, path, boot, Instant::now() + NATIVE_CALL_TIMEOUT)
+    }
+
+    fn snapshot_before(
+        &self,
+        owner: &str,
+        path: &str,
+        boot: BootId,
+        deadline: Instant,
+    ) -> Result<SessionSnapshot, ProviderError> {
+        let properties = self.properties_before(owner, path, SESSION_INTERFACE, deadline)?;
         SessionSnapshot::from_properties(&properties, boot)
     }
 
@@ -151,6 +168,16 @@ impl LogindSessionObserver {
         path: &str,
         interface: &str,
     ) -> Result<HashMap<String, OwnedValue>, ProviderError> {
+        self.properties_before(owner, path, interface, Instant::now() + NATIVE_CALL_TIMEOUT)
+    }
+
+    fn properties_before(
+        &self,
+        owner: &str,
+        path: &str,
+        interface: &str,
+        deadline: Instant,
+    ) -> Result<HashMap<String, OwnedValue>, ProviderError> {
         let proxy = Proxy::new(
             &self.connection,
             owner,
@@ -158,11 +185,7 @@ impl LogindSessionObserver {
             "org.freedesktop.DBus.Properties",
         )
         .map_err(bus_error)?;
-        let reply = proxy
-            .call_method("GetAll", &(interface,))
-            .map_err(bus_error)?;
-        require_reply_bound(&reply)?;
-        reply.body().deserialize().map_err(bus_error)
+        call_before(&proxy, "GetAll", &(interface,), deadline)
     }
 
     fn power_attributes(
@@ -652,6 +675,21 @@ impl Observer for LogindSessionObserver {
         resource: &ResourceId,
         capability: &CapabilityId,
     ) -> Result<ObservationEnvelope, ProviderError> {
+        self.observe_authoritative_before(
+            resource,
+            capability,
+            Instant::now() + Duration::from_millis(VALID_FOR_MS),
+        )
+    }
+
+    fn observe_authoritative_before(
+        &self,
+        resource: &ResourceId,
+        capability: &CapabilityId,
+        deadline: Instant,
+    ) -> Result<ObservationEnvelope, ProviderError> {
+        let deadline = deadline.min(Instant::now() + Duration::from_millis(VALID_FOR_MS));
+        require_call_deadline(deadline)?;
         if !self.supports_observation(capability) {
             return Err(ProviderError::Unsupported(
                 "logind observation capability is not supported".into(),
@@ -668,12 +706,11 @@ impl Observer for LogindSessionObserver {
         let observed_at_unix_ms = now_unix_ms()?;
         let boot = current_boot()?;
         require_same_boot(expected.boot(), &boot)?;
-        let owner = self.trusted_owner()?;
+        let owner = self.trusted_owner_before(deadline)?;
         let manager = self.manager(&owner)?;
-        let path: OwnedObjectPath = manager
-            .call("GetSession", &(expected.session_id(),))
-            .map_err(bus_error)?;
-        let snapshot = self.snapshot(&owner, path.as_str(), boot.clone())?;
+        let path: OwnedObjectPath =
+            call_before(&manager, "GetSession", &(expected.session_id(),), deadline)?;
+        let snapshot = self.snapshot_before(&owner, path.as_str(), boot.clone(), deadline)?;
         require_same_epoch(&expected, &snapshot.epoch)?;
         let power = if capability.as_str() == LOGIND_POWER_CAPABILITY {
             Some(self.power_attributes(&owner, &expected, observed_at_unix_ms)?)
@@ -685,18 +722,18 @@ impl Observer for LogindSessionObserver {
 
         // Re-resolve and independently re-read immutable identity after the
         // property snapshot. A removed/recreated id never inherits old approval.
-        let resolved: OwnedObjectPath = manager
-            .call("GetSession", &(expected.session_id(),))
-            .map_err(bus_error)?;
+        let resolved: OwnedObjectPath =
+            call_before(&manager, "GetSession", &(expected.session_id(),), deadline)?;
         if resolved != path {
             return Err(ProviderError::InvalidState(
                 "logind session handle changed during observation".into(),
             ));
         }
-        let fresh = self.snapshot(&owner, resolved.as_str(), boot.clone())?;
+        let fresh = self.snapshot_before(&owner, resolved.as_str(), boot.clone(), deadline)?;
         require_same_epoch(&expected, &fresh.epoch)?;
         require_same_boot(&boot, &current_boot()?)?;
-        self.require_same_owner(&owner)?;
+        self.require_same_owner_before(&owner, deadline)?;
+        require_call_deadline(deadline)?;
         if now_unix_ms()?
             .checked_sub(observed_at_unix_ms)
             .is_none_or(|elapsed| elapsed >= VALID_FOR_MS)
@@ -720,6 +757,47 @@ impl Observer for LogindSessionObserver {
             attributes,
         })
     }
+}
+
+fn require_call_deadline(deadline: Instant) -> Result<(), ProviderError> {
+    if Instant::now() >= deadline {
+        return Err(ProviderError::Unavailable(
+            "logind observation deadline expired".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn call_before<B, R>(
+    proxy: &Proxy<'_>,
+    method: &str,
+    body: &B,
+    deadline: Instant,
+) -> Result<R, ProviderError>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+    R: for<'de> zbus::zvariant::DynamicDeserialize<'de>,
+{
+    let deadline = deadline.min(Instant::now() + NATIVE_CALL_TIMEOUT);
+    require_call_deadline(deadline)?;
+    let reply = async_io::block_on(futures_lite::future::race(
+        async {
+            proxy
+                .inner()
+                .call_method(method, body)
+                .await
+                .map_err(bus_error)
+        },
+        async {
+            async_io::Timer::at(deadline).await;
+            Err(ProviderError::Unavailable(
+                "logind observation deadline expired".into(),
+            ))
+        },
+    ))?;
+    require_call_deadline(deadline)?;
+    require_reply_bound(&reply)?;
+    reply.body().deserialize().map_err(bus_error)
 }
 
 fn require_reply_bound(reply: &zbus::Message) -> Result<(), ProviderError> {

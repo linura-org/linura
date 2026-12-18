@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::fmt::{Display, Formatter};
+use std::time::Instant;
 
 use linura_core::{Capability, CapabilityId, ProviderId, ResourceId};
 use linura_observation::{ObservationEnvelope, ProviderHealth};
@@ -68,6 +69,23 @@ pub trait Observer: Send + Sync {
         resource: &ResourceId,
         capability: &CapabilityId,
     ) -> Result<ObservationEnvelope, ProviderError>;
+
+    /// Deadline-aware read mechanisms cancel pending transport work when the
+    /// original monotonic deadline expires. The coordinator bounds waiting and
+    /// limits outstanding work for synchronous observers.
+    fn observe_authoritative_before(
+        &self,
+        resource: &ResourceId,
+        capability: &CapabilityId,
+        deadline: Instant,
+    ) -> Result<ObservationEnvelope, ProviderError> {
+        if Instant::now() >= deadline {
+            return Err(ProviderError::Unavailable(
+                "observation deadline expired".into(),
+            ));
+        }
+        self.observe_authoritative(resource, capability)
+    }
 
     fn supports_observation(&self, capability: &CapabilityId) -> bool {
         self.observation_capabilities()

@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use linura_core::{Capability, CapabilityId, ProviderId, ResourceId, SessionLockId, SupportLevel};
 use linura_observation::{ObservationEnvelope, ProviderAvailability, ProviderHealth};
@@ -101,6 +102,17 @@ impl NativeLockObserver {
             sequence: AtomicU64::new(0),
         })
     }
+
+    fn next_sequence(&self) -> Result<u64, ProviderError> {
+        self.sequence
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                value.checked_add(1)
+            })
+            .map(|previous| previous + 1)
+            .map_err(|_| {
+                ProviderError::Unavailable("native lock observation sequence exhausted".into())
+            })
+    }
 }
 
 impl Observer for NativeLockObserver {
@@ -151,38 +163,53 @@ impl Observer for NativeLockObserver {
         resource: &ResourceId,
         capability: &CapabilityId,
     ) -> Result<ObservationEnvelope, ProviderError> {
+        if capability.as_str() == linura_observation::DISPLAY_COVERAGE_CAPABILITY {
+            return self.observe_authoritative_before(
+                resource,
+                capability,
+                Instant::now() + crate::bus::PROBE_BUDGET,
+            );
+        }
         if !self.supports_observation(capability) {
             return Err(ProviderError::Unsupported(
                 "native lock capability is unsupported".into(),
             ));
         }
-        let sequence = self
-            .sequence
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                value.checked_add(1)
-            })
-            .map_err(|_| {
-                ProviderError::Unavailable("native lock observation sequence exhausted".into())
-            })?;
+        let sequence = self.next_sequence()?;
         if capability.as_str() == linura_observation::DISPLAY_KEPT_PROTECTION_CAPABILITY {
             let topology =
                 linura_observation::DisplayKeptProtectionFacts::topology_from_resource(resource)
                     .map_err(|e| ProviderError::InvalidState(e.to_string()))?;
             return self
                 .channel
-                .observe_kept_display_protection(&topology, sequence + 1)
+                .observe_kept_display_protection(&topology, sequence)
                 .map_err(ProviderError::Unavailable);
         }
         let lock = SessionLockId::from_resource(resource)
             .map_err(|e| ProviderError::InvalidState(e.to_string()))?;
-        if capability.as_str() == linura_observation::DISPLAY_COVERAGE_CAPABILITY {
-            self.channel
-                .observe_display_coverage(&lock, sequence + 1)
-                .map_err(ProviderError::Unavailable)
-        } else {
-            self.channel
-                .observe_lock(&lock, sequence + 1)
-                .map_err(ProviderError::Unavailable)
+        self.channel
+            .observe_lock(&lock, sequence)
+            .map_err(ProviderError::Unavailable)
+    }
+
+    fn observe_authoritative_before(
+        &self,
+        resource: &ResourceId,
+        capability: &CapabilityId,
+        deadline: Instant,
+    ) -> Result<ObservationEnvelope, ProviderError> {
+        if Instant::now() >= deadline {
+            return Err(ProviderError::Unavailable(
+                "native lock observation deadline expired".into(),
+            ));
         }
+        if capability.as_str() != linura_observation::DISPLAY_COVERAGE_CAPABILITY {
+            return self.observe_authoritative(resource, capability);
+        }
+        let lock = SessionLockId::from_resource(resource)
+            .map_err(|e| ProviderError::InvalidState(e.to_string()))?;
+        self.channel
+            .observe_display_coverage_before(&lock, self.next_sequence()?, deadline)
+            .map_err(ProviderError::Unavailable)
     }
 }
