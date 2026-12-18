@@ -22,7 +22,6 @@ impl NativeSessionChannel {
         frames: &DisplayOrdinaryHandoffFacts,
         expiry: u64,
     ) -> Result<(), String> {
-        let began = Instant::now();
         let intent = linura_core::DisplayOrdinaryReleaseMaterial::decode(material)
             .map_err(|_| unavailable())?;
         let scope = intent.release_scope().map_err(|_| unavailable())?;
@@ -40,15 +39,7 @@ impl NativeSessionChannel {
             }
             Ok(())
         };
-        current()?;
-        let remaining = expiry
-            .min(window.deadline_unix_ms)
-            .checked_sub(unix_ms()?)
-            .zip(window.deadline_boot_ms.checked_sub(boot_ms()?))
-            .map(|(wall, boot)| wall.min(boot))
-            .filter(|remaining| *remaining > 0 && *remaining <= 2000)
-            .ok_or_else(unavailable)?;
-        let deadline = began + std::time::Duration::from_millis(remaining);
+        let deadline = current_display_probe_deadline(window, expiry)?;
         let started = crate::bus::probe_started_before(deadline)?;
         self.require_role_started(NativeSessionRole::Control, started)?;
         let boot = current_boot()?;

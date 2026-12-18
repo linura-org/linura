@@ -377,45 +377,52 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         verifier: &mut V,
     ) -> Result<OrdinaryDisplayRootPowerInspection, ManagedLifecycleError> {
         let pid = PrincipalId::new(principal.as_str()).map_err(|_| invalid_original())?;
-        let current = self.inspect_current_ordinary_display_completion_phase(
-            principal.clone(),
-            request,
-            attempt,
-            verifier,
-            false,
-            true,
-        )?;
-        let scope = current.frames().scope().clone();
-        let q = linura_protocol::ObservationRequest {
-            provider: ProviderId::new(DISPLAY_RECOVERY_PROVIDER).map_err(|_| invalid_original())?,
-            capability: linura_core::CapabilityId::new(DISPLAY_ORDINARY_ROOT_RETIREMENT_CAPABILITY)
-                .map_err(|_| invalid_original())?,
-            resource: scope.resource_id().map_err(|_| invalid_original())?,
-        };
-        let pending = self.begin_ordinary_native_power_comparison(principal, current, true)?;
-        let native_power_before = pending.before().clone();
-        let before = self
-            .previews
-            .observe(&q)
-            .map_err(|_| invalid_original())?
-            .observation;
-        let root = DisplayOrdinaryRootRetirementFacts::from_envelope(&before, &scope, now_ms()?)
-            .map_err(|_| invalid_original())?;
-        let after = self
-            .previews
-            .observe(&q)
-            .map_err(|_| invalid_original())?
-            .observation;
-        if after.sequence <= before.sequence
-            || after.observed_at_unix_ms < before.observed_at_unix_ms
-            || DisplayOrdinaryRootRetirementFacts::from_envelope(&after, &scope, now_ms()?)
-                .map_err(|_| invalid_original())?
-                != root
-        {
-            return Err(invalid_original());
-        }
-        let mut latest =
-            self.finish_ordinary_native_power_comparison(pending, attempt, verifier)?;
+        let (mut latest, (root, before, after)) = self
+            .compare_ordinary_native_power_between_frames(
+                principal,
+                request,
+                attempt,
+                verifier,
+                true,
+                |previews, scope| {
+                    let query = linura_protocol::ObservationRequest {
+                        provider: ProviderId::new(DISPLAY_RECOVERY_PROVIDER)
+                            .map_err(|_| invalid_original())?,
+                        capability: linura_core::CapabilityId::new(
+                            DISPLAY_ORDINARY_ROOT_RETIREMENT_CAPABILITY,
+                        )
+                        .map_err(|_| invalid_original())?,
+                        resource: scope.resource_id().map_err(|_| invalid_original())?,
+                    };
+                    let before = previews
+                        .observe(&query)
+                        .map_err(|_| invalid_original())?
+                        .observation;
+                    let root = DisplayOrdinaryRootRetirementFacts::from_envelope(
+                        &before,
+                        scope,
+                        now_ms()?,
+                    )
+                    .map_err(|_| invalid_original())?;
+                    let after = previews
+                        .observe(&query)
+                        .map_err(|_| invalid_original())?
+                        .observation;
+                    if after.sequence <= before.sequence
+                        || after.observed_at_unix_ms < before.observed_at_unix_ms
+                        || DisplayOrdinaryRootRetirementFacts::from_envelope(
+                            &after,
+                            scope,
+                            now_ms()?,
+                        )
+                        .map_err(|_| invalid_original())?
+                            != root
+                    {
+                        return Err(invalid_original());
+                    }
+                    Ok((root, before, after))
+                },
+            )?;
         let prepared = {
             let _checked = self.checked_display_history()?;
             let prepared = Prepared::load(self.display_journal()?, &pid, &latest)?;
@@ -434,7 +441,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         let mut joined = after;
         for (name, source) in [
             ("root_before", &before),
-            ("native_power", &native_power_before),
+            ("native_power", &latest.before),
             ("current", latest.current().observation()),
         ] {
             crate::plan_preview::restrict_session_validity(&mut joined, source, now_ms()?)

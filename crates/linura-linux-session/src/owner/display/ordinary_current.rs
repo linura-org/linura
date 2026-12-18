@@ -185,8 +185,21 @@ impl NativeSessionChannel {
         scope: &DisplayOrdinaryReleaseScope,
         sequence: u64,
     ) -> Result<ObservationEnvelope, String> {
-        self.require_role(NativeSessionRole::Control)?;
-        let started = Instant::now();
+        self.observe_ordinary_display_current_before(
+            scope,
+            sequence,
+            Instant::now() + crate::bus::PROBE_BUDGET,
+        )
+    }
+
+    pub(super) fn observe_ordinary_display_current_before(
+        &self,
+        scope: &DisplayOrdinaryReleaseScope,
+        sequence: u64,
+        deadline: Instant,
+    ) -> Result<ObservationEnvelope, String> {
+        let started = crate::bus::probe_started_before(deadline)?;
+        self.require_role_started(NativeSessionRole::Control, started)?;
         let start_boot = boot_ms()?;
         let start_unix = unix_ms()?;
         let boot = current_boot()?;

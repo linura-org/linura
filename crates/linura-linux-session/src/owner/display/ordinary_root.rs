@@ -17,10 +17,11 @@ impl NativeSessionChannel {
         verification: ComponentDigest,
         expiry: u64,
     ) -> Result<(), String> {
-        self.require_role(NativeSessionRole::Control)?;
+        let deadline = current_display_probe_deadline(frames.window(), expiry)?;
+        let started = crate::bus::probe_started_before(deadline)?;
+        self.require_role_started(NativeSessionRole::Control, started)?;
         let scope = frames.scope();
         let key = scope.resource_id().map_err(|_| unavailable())?;
-        let started = Instant::now();
         let root = self.trusted_service(NativeSessionRole::DisplayProtection, started)?;
         let boot = current_boot()?;
         let owner = self.discover(scope.topology().session().uid(), started)?;
@@ -74,7 +75,7 @@ impl NativeSessionChannel {
             }
             Ok(())
         };
-        let sample = self.observe_ordinary_display_current(scope, 1)?;
+        let sample = self.observe_ordinary_display_current_before(scope, 1, deadline)?;
         let fresh = DisplayOrdinaryCurrentFacts::from_envelope(&sample, scope, unix_ms()?)
             .map_err(|_| unavailable())?;
         if !fresh.reconciles(frames) {
