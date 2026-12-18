@@ -820,7 +820,8 @@ class LayoutCaseTests(unittest.TestCase):
             [sys.executable, "-I", "-S", "-c", "import sys; sys.stdin.buffer.read()"],
             stdin=subprocess.PIPE,
         ) as child:
-            assert child.stdin is not None
+            child_stdin = child.stdin
+            assert child_stdin is not None
             original = {"pid": child.pid, "invocation": "a" * 32}
             changed = original | {"invocation": "b" * 32}
             kill = [
@@ -835,7 +836,7 @@ class LayoutCaseTests(unittest.TestCase):
                 patch.object(
                     fixture.subprocess,
                     "run",
-                    side_effect=lambda *a, **k: child.stdin.close(),
+                    side_effect=lambda *a, **k: child_stdin.close(),
                 ) as service,
             ):
                 with self.assertRaisesRegex(RuntimeError, "lost the original lifetime"):
@@ -2018,14 +2019,14 @@ class DrmSampleTests(unittest.TestCase):
             master.poll.return_value = None
             process = MagicMock()
             process.__enter__.return_value = master
-            control = None
+            control_paths: list[Path] = []
 
             def start(command, **_):
-                nonlocal control
                 option = next(
                     flag for flag in command if flag.startswith("ControlPath=")
                 )
                 control = Path(option.removeprefix("ControlPath="))
+                control_paths.append(control)
                 self.assertEqual(control.parent.parent, args.qmp_socket.parent)
                 self.assertEqual(control.parent.stat().st_mode & 0o777, 0o700)
                 if refused:
@@ -2047,13 +2048,14 @@ class DrmSampleTests(unittest.TestCase):
                     self.assertNotIn("-M", transport)
                     self.assertIn("-M", launch.call_args.args[0])
                     self.assertIn("-N", launch.call_args.args[0])
-                self.assertIsNotNone(control)
-                self.assertFalse(control.exists())
+                self.assertEqual(len(control_paths), 1)
+                self.assertFalse(control_paths[0].exists())
                 refused = True
                 with self.assertRaisesRegex(RuntimeError, "socket is untrusted"):
                     with drm.ordinary_ssh(args):
                         self.fail("substituted socket obtained a channel")
-                self.assertFalse(control.exists())
+                self.assertEqual(len(control_paths), 2)
+                self.assertFalse(control_paths[1].exists())
                 self.assertEqual(master.terminate.call_count, 2)
 
     def test_console_requires_exit_after_reading_the_complete_reply(self):
