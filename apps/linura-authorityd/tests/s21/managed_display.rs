@@ -1260,6 +1260,10 @@ impl ApprovedRequestJournal for FailingJournal {
                     return Err(TransactionStoreError::CapacityExceeded);
                 }
                 4 => m.ordinary_handoff_fault = 7,
+                5 => {
+                    m.ordinary_handoff_fault = 16;
+                    m.ordinary_handoff_reads = 0;
+                }
                 _ => (),
             }
         }

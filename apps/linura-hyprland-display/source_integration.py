@@ -166,6 +166,34 @@ def patch_sources(inputs: dict[str, str], upstream_commit: str) -> dict[str, str
     )
     outputs[manager] = include + text[:start] + getter + text[end:]
 
+    output_management = "src/protocols/OutputManagement.cpp"
+    # The upstream disable rule sends modeChanged before onDisconnect clears
+    # m_enabled. The rule-reload event follows both and can publish the settled
+    # native head without recreating a public wl_output or changing the modeset.
+    outputs[output_management] = include + replace_exact(
+        outputs[output_management],
+        "    }\n}\n\nSP<COutputHead> COutputManagementProtocol::headFromResource(",
+        "    }\n\n"
+        "    if (!Linura::HyprlandDisplay::ownedModesetInProgress())\n"
+        "        return;\n\n"
+        "    for (const auto& mgr : m_managers) {\n"
+        "        if (mgr->m_stopped)\n"
+        "            continue;\n"
+        "        bool updated = false;\n"
+        "        for (const auto& resource : mgr->m_heads) {\n"
+        "            if (const auto head = resource.lock()) {\n"
+        "                const auto monitor = head->monitor();\n"
+        "                if (monitor && !monitor->m_enabled) {\n"
+        "                    head->updateMode();\n"
+        "                    updated = true;\n"
+        "                }\n"
+        "            }\n"
+        "        }\n"
+        "        if (updated)\n"
+        "            mgr->sendDone();\n"
+        "    }\n}\n\nSP<COutputHead> COutputManagementProtocol::headFromResource(",
+    )
+
     compositor = "src/Compositor.cpp"
     text = replace_exact(
         outputs[compositor],

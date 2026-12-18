@@ -1,11 +1,12 @@
 //! One-use continuation of the actual ordinary-release review. Neither the
 //! durable preparation nor its ACK commits state or permits fence retirement.
-use super::*;
+use super::{original::ordinary_verification, *};
 use crate::durable_authority::DisplayReviewPurpose;
 use linura_observation::DisplayOrdinaryHandoffFacts;
 use linura_transaction::{
     ContentDigest, RetainedRequest, TransactionSnapshot, TransactionStoreError,
 };
+use std::time::{Duration, Instant};
 
 const DOMAIN: &str = "linura.display.ordinary-completion-prepared.v1";
 const KEY_DOMAIN: &str = "linura.display.ordinary-completion-prepared-key.v1";
@@ -202,13 +203,16 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             return Err(invalid_original());
         }
         let root = inspection.root().comparison();
+        let preparation_started = Instant::now();
         let prepared_at = now_ms()?;
         let expiry = proof
             .first_valid_until_unix_ms()
             .min(review.deadline_unix_ms);
         if prepared_at >= expiry {
-            return Err(invalid_original());
+            return Err(ordinary_verification("completion-preparation-expired"));
         }
+        let deadline = preparation_started
+            + handoff::HANDOFF_READ_BUDGET.min(Duration::from_millis(expiry - prepared_at));
         let mut canonical = Vec::new();
         for value in [
             DOMAIN.into(),
@@ -252,32 +256,31 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .ok_or_else(invalid_original)?
             .retain(&retained)
             .map_err(|_| invalid_original())?;
-        {
-            let _checked = self.checked_display_history()?;
-            if self
-                .display_journal()?
-                .load(&principal_id, retained.request_id())
-                .map_err(|_| invalid_original())?
-                != retained
-                || self
-                    .authority
-                    .matching_request_snapshot(&principal, &inspection.request)?
-                    != release
-            {
-                return Err(invalid_original());
-            }
-        }
         let _ = writeln!(
             io::stderr(),
             "linura-s21-display: control-ordinary-completion-retained"
         );
-        // Re-read all independent contributors AFTER durable publication. The
-        // immutable proof identity and first deadline cannot be overwritten.
-        let fresh = self.inspect_ordinary_display_handoff(
+        // Check the durable preparation and immutable proof in both checked
+        // history reads of the fresh handoff bracket. The provider reads
+        // still occur after durable publication under the first deadline.
+        let fresh = self.compare_ordinary_display_handoff(
             principal.clone(),
             release_request,
             attempt,
             verifier,
+            deadline,
+            |checked, snapshot| {
+                if snapshot != &release
+                    || checked
+                        .journal
+                        .load(&principal_id, retained.request_id())
+                        .map_err(|_| ordinary_verification("completion-preparation-readback"))?
+                        != retained
+                {
+                    return Err(ordinary_verification("completion-preparation-readback"));
+                }
+                proof.require_retained(checked.journal, &principal_id, release_request)
+            },
         )?;
         if fresh.release() != &release
             || !fresh.frames().reconciles(inspection.frames())
@@ -285,23 +288,11 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         {
             return Err(invalid_original());
         }
-        {
-            let _checked = self.checked_display_history()?;
-            proof.require_retained(self.display_journal()?, &principal_id, release_request)?;
-            if self
-                .display_journal()?
-                .load(&principal_id, retained.request_id())
-                .map_err(|_| invalid_original())?
-                != retained
-            {
-                return Err(invalid_original());
-            }
-        }
         self.revalidate_ordinary_completion_review(&principal, &proof, &review)?;
         let preparation = linura_transaction::digest_bytes(DOMAIN, retained.canonical());
         let now = now_ms()?;
-        if now < prepared_at || now >= expiry {
-            return Err(invalid_original());
+        if now < prepared_at || now >= expiry || Instant::now() >= deadline {
+            return Err(ordinary_verification("completion-preparation-expired"));
         }
         review.stage = DisplayReviewStage::OrdinaryCompletionDispatched {
             preparation: preparation.clone(),

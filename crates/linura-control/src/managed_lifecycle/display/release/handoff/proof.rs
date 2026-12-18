@@ -172,6 +172,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .hex()
         ))
         .map_err(|_| invalid_original())?;
+        let started = Instant::now();
         let now = now_ms()?;
         inspection
             .observation
@@ -248,7 +249,16 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         }
         // Storage latency or concurrent source change cannot turn a historical
         // readback into current proof. Re-read every contributor after retention.
-        let fresh = self.inspect_ordinary_display_handoff(principal, request, attempt, verifier)?;
+        let deadline = started
+            + HANDOFF_READ_BUDGET.min(Duration::from_millis(first_valid_until_unix_ms - now));
+        let fresh = self.compare_ordinary_display_handoff(
+            principal,
+            request,
+            attempt,
+            verifier,
+            deadline,
+            |_, _| Ok(()),
+        )?;
         if identity(&principal_id, &fresh)? != immutable
             || !fresh.frames.reconciles(&inspection.frames)
             || now_ms()? >= first_valid_until_unix_ms

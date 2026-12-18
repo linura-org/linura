@@ -824,6 +824,28 @@ void identicalGeometryRequiresFreshKeptAdoptionProtection()
     assert(native.inhibited && native.writes == 1 &&
            protection->releases == releasesBeforeDispatch);
 }
+void onlyTheExactOriginalScanoutCanBeStagedForADependentTarget()
+{
+    const OutputKey root{1, 1};
+    const OutputKey secondary{2, 1};
+    const Target original{secondary, true, {1024, 768, 60000}, 1000, 0, 1024, 0, {}};
+    const Target mirror{secondary, true, {1280, 720, 60000}, 1000, 0, 0, 0, root};
+    const Target disabled{secondary, false, {}, 0, 0, 0, 0, {}};
+    assert(retainsStagedScanout(mirror, original, original));
+    assert(retainsStagedScanout(disabled, original, original));
+    assert(!retainsStagedScanout(mirror, original, std::nullopt));
+    assert(!retainsStagedScanout(mirror, original, mirror));
+
+    auto otherMode = original;
+    otherMode.mode.width = 800;
+    assert(!retainsStagedScanout(mirror, original, otherMode));
+    auto otherGeneration = original;
+    ++otherGeneration.output.generation;
+    assert(!retainsStagedScanout(mirror, otherGeneration, otherGeneration));
+    auto independent = mirror;
+    independent.mirror.reset();
+    assert(!retainsStagedScanout(independent, original, original));
+}
 } // namespace
 
 int main()
@@ -844,6 +866,7 @@ int main()
     scenePreparationCannotRenewTheDispatchBudget();
     identicalGeometryRequiresFreshKeptAdoptionProtection();
     protectedMultiOutputChangesRequireIndependentRetirement();
+    onlyTheExactOriginalScanoutCanBeStagedForADependentTarget();
     lockedRestoreWaitsForTheOutstandingFlipOnlyBeforeDispatch();
     stalledFlipOrChangedInventoryCannotWriteOrClaimRestoration();
     failedProtectedRestorationNeverReplaysOrReleasesItsFence();

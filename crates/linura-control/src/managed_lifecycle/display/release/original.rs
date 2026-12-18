@@ -270,6 +270,16 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         principal: &AuthenticatedPrincipal,
         pending: PendingOrdinaryOriginal,
     ) -> Result<OrdinaryDisplayOriginalInspection, ManagedLifecycleError> {
+        let checked = self.checked_display_history()?;
+        self.finish_ordinary_display_original_checked(&checked, principal, pending)
+    }
+
+    pub(super) fn finish_ordinary_display_original_checked(
+        &self,
+        checked: &CheckedDisplayHistoryRead<'_>,
+        principal: &AuthenticatedPrincipal,
+        pending: PendingOrdinaryOriginal,
+    ) -> Result<OrdinaryDisplayOriginalInspection, ManagedLifecycleError> {
         let PendingOrdinaryOriginal {
             history,
             before,
@@ -277,9 +287,8 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             root,
             native,
         } = pending;
-        let checked = self.checked_display_history()?;
         let eligibility =
-            self.finish_ordinary_release_comparison(&checked, principal, &history, native)?;
+            self.finish_ordinary_release_comparison(checked, principal, &history, native)?;
         if eligibility.transaction_id() != &history.snapshot.transaction_id
             || eligibility.dispatch_digest() != history.dispatch_digest
             || eligibility.terminal_record_digest() != history.terminal_digest.as_str()

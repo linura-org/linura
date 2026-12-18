@@ -14,6 +14,7 @@ use linura_transaction::TransactionSnapshot;
 use std::time::{Duration, Instant};
 pub(super) mod proof;
 pub use proof::OrdinaryDisplayHandoffVerification;
+pub(super) const HANDOFF_READ_BUDGET: Duration = Duration::from_secs(2);
 
 fn unavailable_at(stage: &str) -> ManagedLifecycleError {
     ManagedLifecycleError::Verification(format!(
@@ -61,7 +62,34 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         attempt: &mut P,
         verifier: &mut V,
     ) -> Result<OrdinaryDisplayHandoffInspection, ManagedLifecycleError> {
-        let inspection_deadline = Instant::now() + Duration::from_secs(2);
+        self.compare_ordinary_display_handoff(
+            principal,
+            release_request,
+            attempt,
+            verifier,
+            Instant::now() + HANDOFF_READ_BUDGET,
+            |_, _| Ok(()),
+        )
+    }
+
+    pub(super) fn compare_ordinary_display_handoff<
+        P: DisplayTransactionPort,
+        V: IndependentDisplayVerifier,
+    >(
+        &mut self,
+        principal: AuthenticatedPrincipal,
+        release_request: &RequestId,
+        attempt: &mut P,
+        verifier: &mut V,
+        inspection_deadline: Instant,
+        readback: impl Fn(
+            &CheckedDisplayHistoryRead<'_>,
+            &TransactionSnapshot,
+        ) -> Result<(), ManagedLifecycleError>,
+    ) -> Result<OrdinaryDisplayHandoffInspection, ManagedLifecycleError> {
+        if Instant::now() >= inspection_deadline {
+            return Err(unavailable_at("verification deadline"));
+        }
         let principal_id = PrincipalId::new(principal.as_str()).map_err(|_| invalid_original())?;
         let _ = writeln!(
             io::stderr(),
@@ -91,6 +119,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         if snapshot.state != TransactionState::Indeterminate {
             return Err(unavailable_at("signed release dispatch"));
         }
+        readback(&checked, &snapshot)?;
         let material = DisplayOrdinaryReleaseMaterial::decode(intent.material())
             .map_err(|_| invalid_original())?;
         let scope = material.release_scope().map_err(|_| invalid_original())?;
@@ -184,28 +213,11 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .map_err(|_| unavailable_at("independent layout, session and coverage reads"))?;
         let original =
             self.probe_ordinary_display_original(history, attempt, verifier, Some(deadline));
-        // End the live read phase before opening the original's final
-        // durable read scope, including on the original-probe failure path.
+        // Join the independent reads even if the original probe failed.
         let independent = self.previews.finish_independent_observations(pending);
         let original = original?;
         let [display, session, coverage] = independent
             .map_err(|_| unavailable_at("independent layout, session and coverage reads"))?;
-        let original = self.finish_ordinary_display_original(&principal, original)?;
-        let eligibility = original.eligibility();
-        if material.original_text() != original.request().desired_state["layout"]
-            || material.lineage().original_dispatch != eligibility.dispatch_digest()
-            || material.lineage().terminal_record
-                != linura_transaction::ContentDigest::new(eligibility.terminal_record_digest())
-                    .map_err(|_| invalid_original())?
-                    .hex()
-            || material.lineage().signed_binding
-                != original.original_snapshot().binding_digest.hex()
-            || material.lineage().generation != original.original_snapshot().current_generation
-            || material.lineage().state_version != original.original_snapshot().state_version
-            || material.lineage().original_checkpoint != original.root().comparison().checkpoint
-        {
-            return Err(unavailable_at("original signed terminal ancestry"));
-        }
         let _ = writeln!(
             io::stderr(),
             "linura-s21-display: control-ordinary-original-read"
@@ -235,10 +247,6 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             || comparison.effect != effect_from_request(&request)?.digest().to_hex()
             || comparison.dispatch != dispatch
             || !root_facts.matches_native(&native)
-            || native.lineage().original_transaction
-                != original.original_snapshot().transaction_id.as_str()
-            || native.lineage().original_effect
-                != effect_from_request(original.request())?.digest().to_hex()
             || !native.matches_layout(&target)
             || current.layout() != &target
             || !current.has_powered_independent_output()
@@ -281,15 +289,30 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         {
             return Err(unavailable_at("post-read frame and Root reconciliation"));
         }
-        // Both histories must still match in a single fresh post-probe read.
+        // Finish the original comparison in the same authenticated post-probe
+        // read as the release. Neither history scope spans a live observation.
         let checked = self.checked_display_history()?;
-        self.require_ordinary_terminal_history_checked(
-            &checked,
-            &principal,
-            original.request(),
-            original.original_snapshot(),
-            original.eligibility(),
-        )?;
+        let original =
+            self.finish_ordinary_display_original_checked(&checked, &principal, original)?;
+        let eligibility = original.eligibility();
+        if material.original_text() != original.request().desired_state["layout"]
+            || material.lineage().original_dispatch != eligibility.dispatch_digest()
+            || material.lineage().terminal_record
+                != linura_transaction::ContentDigest::new(eligibility.terminal_record_digest())
+                    .map_err(|_| invalid_original())?
+                    .hex()
+            || material.lineage().signed_binding
+                != original.original_snapshot().binding_digest.hex()
+            || material.lineage().generation != original.original_snapshot().current_generation
+            || material.lineage().state_version != original.original_snapshot().state_version
+            || material.lineage().original_checkpoint != original.root().comparison().checkpoint
+            || native.lineage().original_transaction
+                != original.original_snapshot().transaction_id.as_str()
+            || native.lineage().original_effect
+                != effect_from_request(original.request())?.digest().to_hex()
+        {
+            return Err(unavailable_at("original signed terminal ancestry"));
+        }
         if self
             .authority
             .matching_request_snapshot(&principal, &request)?
@@ -306,6 +329,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             return Err(unavailable_at("post-read durable history"));
         }
         intent.require_claim(self.display_journal()?, &principal_id, &request)?;
+        readback(&checked, &snapshot)?;
         drop(checked);
         let now = now_ms()?;
         for (label, source) in [
@@ -318,7 +342,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             ("rechecked_root", &after_root),
         ] {
             crate::plan_preview::restrict_session_validity(&mut root, source, now)
-                .map_err(|_| invalid_original())?;
+                .map_err(|_| unavailable_at(&format!("{label} evidence freshness")))?;
             root.attributes.insert(
                 format!("control.ordinary-handoff.{label}_digest"),
                 ObservedValue::Text(

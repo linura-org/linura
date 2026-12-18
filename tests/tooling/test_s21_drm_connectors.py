@@ -820,33 +820,49 @@ class LayoutCaseTests(unittest.TestCase):
             [sys.executable, "-I", "-S", "-c", "import sys; sys.stdin.buffer.read()"],
             stdin=subprocess.PIPE,
         ) as child:
-            child_stdin = child.stdin
-            assert child_stdin is not None
             original = {"pid": child.pid, "invocation": "a" * 32}
             changed = original | {"invocation": "b" * 32}
-            kill = [
-                "/usr/bin/systemctl",
-                "kill",
-                "--signal=KILL",
-                "--kill-whom=main",
-                unit,
-            ]
             with (
                 patch.object(fixture, "unit_identity", side_effect=[changed, original]),
                 patch.object(
-                    fixture.subprocess,
-                    "run",
-                    side_effect=lambda *a, **k: child_stdin.close(),
-                ) as service,
+                    fixture.signal,
+                    "pidfd_send_signal",
+                    wraps=signal.pidfd_send_signal,
+                ) as send,
             ):
                 with self.assertRaisesRegex(RuntimeError, "lost the original lifetime"):
                     fixture.kill_service(unit, image, original)
-                service.assert_not_called()
+                send.assert_not_called()
+                self.assertIsNone(child.poll())
                 fixture.kill_service(unit, image, original)
-                service.assert_called_once_with(
-                    kill, stdin=subprocess.DEVNULL, check=True, timeout=5
-                )
-            self.assertEqual(child.wait(timeout=1), 0)
+                send.assert_called_once_with(ANY, signal.SIGKILL)
+            self.assertEqual(child.wait(timeout=1), -signal.SIGKILL)
+
+    def test_compositor_replacement_requires_one_matching_active_login(self):
+        fixture = progress.LAYOUT["sibling"]("replace-s21-protection")
+
+        def session(name: str, leader: int) -> bytes:
+            return (
+                f"Id={name}\nUser=1000\nLeader={leader}\nSeat=seat0\n"
+                "Service=linura-s17-qualification\nActive=yes\nRemote=no\n"
+                "Type=wayland\nTimestampMonotonic=51\n"
+            ).encode()
+
+        with patch.object(
+            fixture.subprocess,
+            "check_output",
+            side_effect=[b"c1\nc2\n", session("c1", 42), session("c2", 99)],
+        ):
+            self.assertEqual(fixture.graphical_login(42)["id"], "c1")
+        with (
+            patch.object(
+                fixture.subprocess,
+                "check_output",
+                side_effect=[b"c1\nc2\n", session("c1", 42), session("c2", 42)],
+            ),
+            self.assertRaisesRegex(RuntimeError, "multiple active"),
+        ):
+            fixture.graphical_login(42)
 
     def test_journal_fault_checkpoints_real_committed_pages_and_refuses_busy_wal(self):
         import sqlite3

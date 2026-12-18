@@ -97,11 +97,16 @@ impl ManagedRuntime {
 
     pub(crate) fn open(
         state_dir: &Path,
-        channel: NativeSessionChannel,
-    ) -> Result<(Self, crate::sleep_gate::NativeSleepGate), String> {
+        connect_control: impl FnOnce() -> Result<NativeSessionChannel, String>,
+    ) -> Result<
+        (
+            Self,
+            crate::sleep_gate::NativeSleepGate,
+            zbus::blocking::Connection,
+        ),
+        String,
+    > {
         prepare_state_dir(state_dir)?;
-        let authority_bytes = load_or_create_secret(&state_dir.join(AUTHORITY_KEY_FILE))?;
-        let integrity_bytes = load_or_create_secret(&state_dir.join(INTEGRITY_KEY_FILE))?;
         // Separate provisioned key and database: retained structured requests
         // are historical material, never approval or privileged credentials.
         let journal_key = load_or_create_secret(&state_dir.join(REQUEST_JOURNAL_KEY_FILE))?;
@@ -111,6 +116,13 @@ impl ManagedRuntime {
         )
         .map_err(|error| format!("cannot open approved structured request journal: {error}"))?;
 
+        // The Control connection claims Authority1, which makes the Type=dbus
+        // unit ready. Let cold journal refusal complete before claiming it.
+        // Keep transaction recovery behind the existing singleton bus name.
+        let channel = connect_control()?;
+        let connection = channel.service_connection();
+        let authority_bytes = load_or_create_secret(&state_dir.join(AUTHORITY_KEY_FILE))?;
+        let integrity_bytes = load_or_create_secret(&state_dir.join(INTEGRITY_KEY_FILE))?;
         let protective_settings = open_protective_settings(state_dir)?;
 
         let authority_key = TransactionAuthorityKey::new(authority_bytes.clone())
@@ -187,6 +199,7 @@ impl ManagedRuntime {
                 sleep_monitor,
             },
             gate,
+            connection,
         ))
     }
 }
@@ -1135,6 +1148,26 @@ mod tests {
     fn request_builder_rejects_scope_widening() {
         assert!(managed_request(&wire("sshd.service", "active")).is_err());
         assert!(managed_request(&wire("linura-managed-example.service", "failed")).is_err());
+    }
+
+    #[test]
+    fn a_damaged_request_journal_refuses_before_control_claims_its_bus_name() {
+        let root = scratch("cold-journal-readiness");
+        prepare_state_dir(&root).unwrap_or_else(|error| unreachable!("{error}"));
+        let journal = root.join(REQUEST_JOURNAL_FILE);
+        let damaged = b"damaged SQLite journal fixture";
+        fs::write(&journal, damaged).unwrap_or_else(|error| unreachable!("{error}"));
+        let result = ManagedRuntime::open(&root, || {
+            unreachable!("damaged storage must refuse before connecting to D-Bus")
+        });
+        assert!(matches!(result, Err(error) if error.starts_with(
+            "cannot open approved structured request journal: "
+        )));
+        assert_eq!(
+            fs::read(journal).unwrap_or_else(|error| unreachable!("{error}")),
+            damaged
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

@@ -11,6 +11,7 @@ from pathlib import Path
 import pwd
 import re
 import select
+import signal
 import stat
 import subprocess
 import sys
@@ -92,10 +93,12 @@ def graphical_login(pid: int) -> dict:
         )
         if len(rows) > 16:
             raise RuntimeError("S21 compositor login inventory is ambiguous")
+        observed = None
         for row in rows:
-            session = row.split()[0]
-            if re.fullmatch(r"[a-zA-Z0-9]{1,64}", session) is None:
+            columns = row.split()
+            if not columns or re.fullmatch(r"[a-zA-Z0-9]{1,64}", columns[0]) is None:
                 raise RuntimeError("S21 compositor login identity is malformed")
+            session = columns[0]
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise RuntimeError("S21 compositor login observation expired")
@@ -129,13 +132,19 @@ def graphical_login(pid: int) -> dict:
                 is None
             ):
                 raise RuntimeError("S21 substituted or unsupported compositor login")
-            return {
+            if observed is not None:
+                raise RuntimeError("S21 compositor has multiple active local logins")
+            observed = {
                 "id": session,
                 "uid": int(values["User"]),
                 "pid": pid,
                 "seat": values["Seat"],
                 "monotonic_usec": int(values["TimestampMonotonic"]),
             }
+        if observed is not None:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("S21 compositor login observation expired")
+            return observed
         time.sleep(0.02)
     raise RuntimeError("S21 replacement lacks its active local Wayland login")
 
@@ -250,12 +259,9 @@ def kill_service(unit: str, image: str, original: dict) -> None:
         ready.register(pidfd, select.POLLIN)
         if unit_identity(unit, image) != original or ready.poll(0):
             raise RuntimeError("S21 service replacement lost the original lifetime")
-        subprocess.run(
-            ["/usr/bin/systemctl", "kill", "--signal=KILL", "--kill-whom=main", unit],
-            stdin=subprocess.DEVNULL,
-            check=True,
-            timeout=5,
-        )
+        # A concurrent restart may change the unit's MainPID. Signal the
+        # validated process lifetime through the same descriptor we poll.
+        signal.pidfd_send_signal(pidfd, signal.SIGKILL)
         if not any(events & select.POLLIN for _, events in ready.poll(5_000)):
             raise RuntimeError("S21 service replacement could not prove exit")
     finally:
@@ -669,12 +675,12 @@ def main() -> None:
     if compositor:
         stage("original-compositor")
         provision.inspect_display_candidate(pre["pid"])
+        stage("original-login")
         original_login = graphical_login(pre["pid"])
     if compositor or owner or control or root_crash:
         stage("old-exit")
         kill_service(unit, image, pre)
         # A fresh service start is permitted after the exact old process died.
-        # Do not signal a selected PID or start a client-selected command.
         action = "start"
     else:
         action = "restart"
@@ -690,6 +696,7 @@ def main() -> None:
     if compositor:
         stage("new-compositor")
         provision.inspect_display_candidate(post["pid"])
+        stage("new-login")
         replacement_login = graphical_login(post["pid"])
         if unit_identity(unit, image) != post or (
             original_login["id"] == replacement_login["id"]

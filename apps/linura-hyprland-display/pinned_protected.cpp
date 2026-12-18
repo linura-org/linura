@@ -2450,15 +2450,13 @@ std::optional<bool> commitProtectedDisplay(Monitor::CMonitor *monitor, bool init
             data->lastWrite == MutationProtection::Write::Apply ? data->desired : data->baseline;
         const auto final = std::ranges::find(targets, surface->output, &Target::output);
         const Target *target = final == targets.end() ? nullptr : &*final;
-        // Establish an independently powered root before disabling another
-        // head. Its first-stage overlay retains that head's original scanout.
-        // The intermediate write may carry only that exact pre-write target;
-        // no requested or fallback enabled mode can substitute for the disable.
-        if (target && !target->enabled) {
+        // Establish independent roots before attaching mirrors or disabling
+        // heads. The staged overlay can carry their exact original scanout.
+        if (target) {
             const auto prior =
                 std::ranges::find(data->stableInventory.heads, surface->output, &Head::key);
-            if (prior != data->stableInventory.heads.end() && prior->current.enabled &&
-                nativeOwnedTarget(monitor) == std::optional{prior->current})
+            if (prior != data->stableInventory.heads.end() &&
+                retainsStagedScanout(*target, prior->current, nativeOwnedTarget(monitor)))
                 target = &prior->current;
         }
         const auto mode = pending.mode.lock();

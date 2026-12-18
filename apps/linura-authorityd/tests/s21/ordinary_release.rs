@@ -125,6 +125,15 @@ pub(super) fn observe_handoff(
         attributes,
     };
     let fault = m.ordinary_handoff_fault;
+    if root && fault == 15 && m.ordinary_handoff_reads == 2 {
+        // The original probes and both frame reads still agree. Lose the
+        // original checkpoint only when the final live Root read returns.
+        m.ordinary_checkpoint_unavailable = true;
+    }
+    if root && fault == 16 && m.ordinary_handoff_reads == 2 {
+        m.ordinary_retained_history_fault =
+            Some(("request:v010:display-ordinary-completion-prepared:", false));
+    }
     let substituted = if root {
         match fault {
             2 => Some(("spent", ObservedValue::Bool(false))),
@@ -184,6 +193,7 @@ fn ordinary_handoff_joins_actual_sources_without_replaying_lost_ack_or_committin
     ] {
         cases.extend((1..=14).map(|fault| (action, None, fault)));
     }
+    cases.push((DisplayContinuationAction::Confirm, None, 15));
     for (action, storage_fault, source_fault) in cases {
         let database = TestDatabase::new();
         let machine = Arc::new(Mutex::new(Machine::default()));
@@ -235,7 +245,7 @@ fn ordinary_handoff_joins_actual_sources_without_replaying_lost_ack_or_committin
             &mut verifier,
             &mut release_port,
         ));
-        if (1..=13).contains(&source_fault) {
+        if (1..=13).contains(&source_fault) || source_fault == 15 {
             {
                 let mut m = machine.lock().unwrap_or_else(|_| unreachable!());
                 m.ordinary_handoff_fault = source_fault;
@@ -252,6 +262,13 @@ fn ordinary_handoff_joins_actual_sources_without_replaying_lost_ack_or_committin
                     .is_err(),
                 "source fault {source_fault}"
             );
+            if source_fault == 15 {
+                let mut m = machine.lock().unwrap_or_else(|_| unreachable!());
+                assert!(m.ordinary_checkpoint_unavailable);
+                assert_eq!(m.ordinary_handoff_reads, 2);
+                assert_eq!(m.ordinary_completion_calls, 0);
+                m.ordinary_checkpoint_unavailable = false;
+            }
         } else {
             if let Some(fault) = storage_fault {
                 drop(control);
@@ -1652,7 +1669,7 @@ fn ordinary_completion_requires_original_review_and_cannot_replay() {
         DisplayContinuationAction::Confirm,
         DisplayContinuationAction::Revert,
     ] {
-        for fault in 0..=12 {
+        for fault in 0..=13 {
             let database = TestDatabase::new();
             let machine = Arc::new(Mutex::new(Machine::default()));
             let mut port = Port(machine.clone());
@@ -1732,6 +1749,12 @@ fn ordinary_completion_requires_original_review_and_cannot_replay() {
                     .unwrap_or_else(|_| unreachable!())
                     .ordinary_completion_store_fault = fault - 4;
             }
+            if fault == 13 {
+                machine
+                    .lock()
+                    .unwrap_or_else(|_| unreachable!())
+                    .ordinary_completion_store_fault = 5;
+            }
             // Denied callers and unrelated requests cannot consume the owner's review.
             if fault == 9 {
                 assert!(
@@ -1796,12 +1819,19 @@ fn ordinary_completion_requires_original_review_and_cannot_replay() {
                 &mut verifier,
                 &mut completion,
             );
-            let dispatched = fault == 0 || fault == 1 || fault >= 9;
+            let dispatched = fault == 0 || fault == 1 || (9..=12).contains(&fault);
             assert_eq!(
                 outcome.is_ok(),
-                fault == 0 || fault >= 9,
+                fault == 0 || (9..=12).contains(&fault),
                 "{action:?} fault {fault}: {outcome:?}"
             );
+            if fault == 13 {
+                assert!(matches!(
+                    &outcome,
+                    Err(ManagedLifecycleError::Verification(stage))
+                        if stage == "ordinary release refused at completion-preparation-readback"
+                ));
+            }
             if let Ok(result) = outcome {
                 assert_eq!(result.request(), &receipt.request_id);
                 assert_eq!(result.transaction(), &receipt.transaction_id);
@@ -1812,6 +1842,11 @@ fn ordinary_completion_requires_original_review_and_cannot_replay() {
             }
             {
                 let mut m = machine.lock().unwrap_or_else(|_| unreachable!());
+                if fault == 13 {
+                    assert_eq!(m.ordinary_handoff_reads, 2);
+                    assert!(m.ordinary_retained_history_fault.is_some());
+                    m.ordinary_retained_history_fault = None;
+                }
                 m.ordinary_handoff_fault = 0;
                 m.ordinary_completion_store_fault = 0;
                 assert_eq!(m.ordinary_completion_calls, usize::from(dispatched));

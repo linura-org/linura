@@ -32,6 +32,14 @@ struct Target final
     std::optional<OutputKey> mirror;
     bool operator==(const Target &) const = default;
 };
+
+[[nodiscard]] inline bool retainsStagedScanout(const Target &target, const Target &original,
+                                               const std::optional<Target> &staged)
+{
+    return (!target.enabled || target.mirror) && original.enabled &&
+           original.output == target.output && staged == std::optional{original};
+}
+
 using Layout = std::vector<Target>;
 
 struct Head final

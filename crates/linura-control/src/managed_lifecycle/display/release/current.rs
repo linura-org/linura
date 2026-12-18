@@ -398,7 +398,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             ("rechecked_root", &after_root),
         ] {
             crate::plan_preview::restrict_session_validity(&mut root, source, now)
-                .map_err(|_| unavailable_at("independent evidence freshness"))?;
+                .map_err(|_| unavailable_at(&format!("{label} evidence freshness")))?;
             root.attributes.insert(
                 format!("control.ordinary-current.{label}_digest"),
                 ObservedValue::Text(

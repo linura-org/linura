@@ -205,10 +205,12 @@ FAILURE_MARKERS = (
             "guard",
             "original-identity",
             "original-compositor",
+            "original-login",
             "old-exit",
             "new-start",
             "new-identity",
             "new-compositor",
+            "new-login",
             "replacement-binding",
             "journal-identity",
             "journal-directory",
@@ -437,6 +439,8 @@ FAILURE_MARKERS = (
             "dispatched-record",
             "dispatched-intent",
             "root-dispatch-correlation",
+            "completion-preparation-readback",
+            "completion-preparation-expired",
             "power-current-freshness",
             "power-input-not-drained",
             "power-fence-unavailable",
@@ -489,6 +493,27 @@ FAILURE_MARKERS = (
             ("post-preparation", "retained completion preparation after native probes"),
             ("freshness", "independent evidence freshness"),
             ("post-freshness", "final current evidence freshness"),
+        )
+    ),
+    *(
+        (
+            f"ordinary-{phase}-freshness-{source.replace('_', '-')}",
+            f"ordinary {description} unavailable at {source} evidence freshness; no completion authority".encode(
+                "ascii"
+            ),
+        )
+        for phase, description, frames in (
+            ("handoff", "handoff", "first_frame"),
+            ("current", "current completion", "current_frame"),
+        )
+        for source in (
+            "original",
+            "display",
+            "session",
+            "coverage",
+            frames,
+            "reconciled_frame",
+            "rechecked_root",
         )
     ),
     (
