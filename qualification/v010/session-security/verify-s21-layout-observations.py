@@ -293,9 +293,92 @@ def expected_claim(args: argparse.Namespace) -> str:
     return "s21-two-output-layout-case-with-independent-kms"
 
 
+def verify_build_replacement(layout, drm, native, args, item: dict) -> str:
+    if (
+        set(item)
+        != {
+            "schema",
+            "claim",
+            "case",
+            "source_sha",
+            "boot_id",
+            "native_bootstrap",
+            "client_snapshot",
+            "intent",
+            "replacement_authority",
+            "pre_replacement",
+            "pre_denial",
+            "post_denial",
+            "prepared_substrate_sha256",
+            "runtime_bundle_sha256",
+        }
+        or type(item["schema"]) is not int
+        or item["schema"] != 1
+        or item["case"] != layout.BUILD_REPLACEMENT_CASE
+        or item["claim"] != "s21-build-replacement-denial-with-independent-kms"
+        or item["source_sha"] != args.source_sha
+        or item["prepared_substrate_sha256"] != args.substrate_sha256
+        or item["runtime_bundle_sha256"] != args.bundle_sha256
+    ):
+        raise ValueError("S21 build replacement differs from its guest or exact source")
+    boot = item["boot_id"]
+    bootstrap, services = verify_bootstrap_binding(
+        layout, native, args, boot, item["native_bootstrap"]
+    )
+    replacement = item["replacement_authority"]
+    identity = {"pid", "invocation", "sha256"}
+    if (
+        not isinstance(replacement, dict)
+        or set(replacement) != {"source_sha", "boot_id", "before", "after"}
+        or replacement["source_sha"] != args.source_sha
+        or replacement["boot_id"] != boot
+        or replacement["before"]
+        != {key: services["authority"][key] for key in identity}
+    ):
+        raise ValueError("S21 build replacement lacks the pinned original Authority")
+    after = replacement["after"]
+    if (
+        not isinstance(after, dict)
+        or set(after) != identity
+        or type(after["pid"]) is not int
+        or not 1 < after["pid"] < 2**31
+        or after["pid"] == replacement["before"]["pid"]
+        or not isinstance(after["invocation"], str)
+        or re.fullmatch(r"[a-f0-9]{32}", after["invocation"]) is None
+        or after["invocation"] in {replacement["before"]["invocation"], "0" * 32}
+        or after["sha256"] != args.standard_authority_sha256
+        or after["sha256"] in {args.authority_sha256, "0" * 64}
+    ):
+        raise ValueError(
+            "S21 build replacement lacks a new supervised standard Authority"
+        )
+    snapshot = item["client_snapshot"]
+    if snapshot.get("lock_resource") != bootstrap["lock_resource"]:
+        raise ValueError("S21 build replacement used another login's display material")
+    intent, _, baseline, _ = layout.layout_intent(snapshot, boot)
+    original, before, after = (
+        item["pre_replacement"],
+        item["pre_denial"],
+        item["post_denial"],
+    )
+    for sample in (original, before, after):
+        drm.verify_scanout(sample, args.source_sha, boot)
+    if item["intent"] != intent or sorted(layout.dimensions(original)) != sorted(
+        baseline
+    ):
+        raise ValueError(
+            "S21 build replacement used substituted original layout evidence"
+        )
+    layout.require_same_routed_modes(original, before)
+    layout.require_same_routed_modes(before, after)
+    return boot
+
+
 def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
     if case == layout.BOOT_REPLACEMENT_CASE:
         return verify_stale_boot_denial(layout, drm, native, args, item)
+    if case == layout.BUILD_REPLACEMENT_CASE:
+        return verify_build_replacement(layout, drm, native, args, item)
     if (
         set(item)
         != {
@@ -801,6 +884,7 @@ def main() -> None:
         "compositor",
         "integration",
         "authority",
+        "standard-authority",
         "executor",
         "observer",
     )
@@ -816,10 +900,12 @@ def main() -> None:
     spec.loader.exec_module(layout)
     drm = layout.sibling("s21_drm_connectors")
     native = layout.sibling("qualify-native-auth")
+    verified_bindings = {
+        name: getattr(args, f"{name.replace('-', '_')}_sha256") for name in bindings
+    }
     try:
         if re.fullmatch(layout.SOURCE, args.source_sha) is None or any(
-            DIGEST.fullmatch(getattr(args, f"{name}_sha256")) is None
-            for name in bindings
+            DIGEST.fullmatch(digest) is None for digest in verified_bindings.values()
         ):
             raise ValueError("S21 verification requires canonical digest bindings")
         evidence = {}
@@ -879,9 +965,7 @@ def main() -> None:
                     {
                         "claim": claim,
                         "source_sha": args.source_sha,
-                        "bindings": {
-                            name: getattr(args, f"{name}_sha256") for name in bindings
-                        },
+                        "bindings": verified_bindings,
                         (
                             "diagnostic_repetitions" if repeated else "diagnostic_case"
                         ): evidence,
@@ -910,9 +994,7 @@ def main() -> None:
         json.dumps(
             {
                 "source_sha": args.source_sha,
-                "bindings": {
-                    name: getattr(args, f"{name}_sha256") for name in bindings
-                },
+                "bindings": verified_bindings,
                 "case_evidence": evidence,
                 "corroborated_cases": layout.CASES,
                 "corroborated_level_a_families": complete,

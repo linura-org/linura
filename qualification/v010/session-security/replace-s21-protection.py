@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import importlib.util
 import hashlib
 import json
@@ -15,6 +16,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -26,6 +28,7 @@ PROTECTION = (
 COMPOSITOR = ("linura-s17-session.service", "/usr/bin/Hyprland")
 CONTROL = ("linura-authorityd.service", "/usr/lib/linura/linura-authorityd")
 OWNER_IMAGE = "/usr/lib/linura/linura-security-owner"
+STANDARD_AUTHORITY = Path("/tmp/linura-s17-binaries/linura-authorityd")
 REQUEST_DIRECTORY = Path("/var/lib/linura-authority")
 REQUEST_JOURNAL = "approved-requests.sqlite3"
 MAX_JOURNAL = 8 * 1024 * 1024
@@ -252,11 +255,19 @@ def archive_capacity(action: str) -> dict:
     }
 
 
-def kill_service(unit: str, image: str, original: dict) -> None:
-    pidfd = os.pidfd_open(original["pid"])
+@contextmanager
+def process_exit(pid: int):
+    pidfd = os.pidfd_open(pid)
     try:
         ready = select.poll()
         ready.register(pidfd, select.POLLIN)
+        yield pidfd, ready
+    finally:
+        os.close(pidfd)
+
+
+def kill_service(unit: str, image: str, original: dict) -> None:
+    with process_exit(original["pid"]) as (pidfd, ready):
         if unit_identity(unit, image) != original or ready.poll(0):
             raise RuntimeError("S21 service replacement lost the original lifetime")
         # A concurrent restart may change the unit's MainPID. Signal the
@@ -264,8 +275,126 @@ def kill_service(unit: str, image: str, original: dict) -> None:
         signal.pidfd_send_signal(pidfd, signal.SIGKILL)
         if not any(events & select.POLLIN for _, events in ready.poll(5_000)):
             raise RuntimeError("S21 service replacement could not prove exit")
-    finally:
-        os.close(pidfd)
+
+
+def replace_authority_build(provision, qualified_digest: str) -> dict:
+    unit, image = CONTROL
+    installed = Path(image)
+    # The bundle stager owns this root-private child of the sticky guest tmp.
+    # The requested fault accepts no path or executable from the SSH client.
+    for path, mode in (
+        (STANDARD_AUTHORITY.parent.parent, 0o1777),
+        (STANDARD_AUTHORITY.parent, 0o700),
+    ):
+        info = path.lstat()
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != 0
+            or stat.S_IMODE(info.st_mode) != mode
+        ):
+            raise RuntimeError("S21 standard authority bundle directory is untrusted")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    with os.fdopen(os.open(STANDARD_AUTHORITY, flags), "rb") as source:
+        info = os.fstat(source.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != 0
+            or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) != 0o755
+            or not 0 < info.st_size <= provision.S21_AUTHORITY_MAX_BYTES
+        ):
+            raise RuntimeError("S21 standard authority executable is untrusted")
+        before = unit_identity(unit, image)
+        with installed.open("rb") as executable:
+            if (
+                hashlib.file_digest(executable, "sha256").hexdigest()
+                != qualified_digest
+            ):
+                raise RuntimeError(
+                    "S21 original authority differs from its qualified marker"
+                )
+        with tempfile.TemporaryDirectory(
+            prefix=".s21-authority-build-", dir=installed.parent
+        ) as work:
+            staged = Path(work) / installed.name
+            with staged.open("xb") as target:
+                digest = hashlib.sha256()
+                remaining = info.st_size
+                while remaining:
+                    chunk = source.read(min(remaining, 64 * 1024))
+                    if not chunk:
+                        raise RuntimeError("S21 standard authority was truncated")
+                    digest.update(chunk)
+                    target.write(chunk)
+                    remaining -= len(chunk)
+                end = os.fstat(source.fileno())
+                if (
+                    source.read(1)
+                    or end.st_size != info.st_size
+                    or end.st_ctime_ns != info.st_ctime_ns
+                ):
+                    raise RuntimeError("S21 standard authority changed during staging")
+                standard_digest = digest.hexdigest()
+                os.fchmod(target.fileno(), 0o755)
+                target.flush()
+                os.fsync(target.fileno())
+            if standard_digest == qualified_digest:
+                raise RuntimeError(
+                    "S21 build replacement requires two different executables"
+                )
+            stage("old-exit")
+            # Stop through systemd to suppress automatic restart whilst the
+            # proven old process is being retired.
+            with process_exit(before["pid"]) as (_, exited):
+                if unit_identity(unit, image) != before or exited.poll(0):
+                    raise RuntimeError(
+                        "S21 authority build replacement lost the original lifetime"
+                    )
+                subprocess.run(
+                    ["/usr/bin/systemctl", "stop", unit],
+                    stdin=subprocess.DEVNULL,
+                    check=True,
+                    timeout=15,
+                )
+                if not any(events & select.POLLIN for _, events in exited.poll(0)):
+                    raise RuntimeError("S21 original authority build still runs")
+                state = provision.command(
+                    "/usr/bin/systemctl",
+                    "show",
+                    "--property=ActiveState,MainPID",
+                    unit,
+                )
+                if sorted(state.splitlines()) != ["ActiveState=inactive", "MainPID=0"]:
+                    raise RuntimeError(
+                        "S21 authority build replacement requires a stopped service"
+                    )
+                os.replace(staged, installed)
+                directory_fd = os.open(installed.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+        stage("new-start")
+        subprocess.run(
+            ["/usr/bin/systemctl", "start", unit],
+            stdin=subprocess.DEVNULL,
+            check=True,
+            timeout=25,
+        )
+        after = unit_identity(unit, image)
+        with installed.open("rb") as executable:
+            if (
+                hashlib.file_digest(executable, "sha256").hexdigest() != standard_digest
+                or before["invocation"] == after["invocation"]
+                or before["pid"] == after["pid"]
+            ):
+                raise RuntimeError(
+                    "S21 standard authority replacement differs from its staged image"
+                )
+    return {
+        "before": before | {"sha256": qualified_digest},
+        "after": after | {"sha256": standard_digest},
+    }
 
 
 def stage(name: str) -> None:
@@ -583,6 +712,7 @@ def main() -> None:
             ["compositor"],
             ["owner"],
             ["control"],
+            ["authority-build"],
             ["root-crash"],
             ["corrupt-journal"],
             ["torn-journal"],
@@ -595,11 +725,12 @@ def main() -> None:
     compositor = sys.argv[1:] == ["compositor"]
     owner = sys.argv[1:] == ["owner"]
     control = sys.argv[1:] == ["control"]
+    authority_build = sys.argv[1:] == ["authority-build"]
     root_crash = sys.argv[1:] == ["root-crash"]
     journal_fault = sys.argv[1:] in (["corrupt-journal"], ["torn-journal"])
     unit, image = (
         CONTROL
-        if control or journal_fault
+        if control or journal_fault or authority_build
         else COMPOSITOR
         if compositor
         else PROTECTION
@@ -663,6 +794,13 @@ def main() -> None:
         evidence = fault_request_journal(sys.argv[1:] == ["torn-journal"])
         evidence.update(source_sha=source, boot_id=boot)
         print(json.dumps(evidence, sort_keys=True))
+        return
+    if authority_build:
+        digest = binding.removesuffix(b"\n").rsplit(b"=", 1)[1].decode("ascii")
+        report = replace_authority_build(provision, digest)
+        print(
+            json.dumps(report | {"source_sha": source, "boot_id": boot}, sort_keys=True)
+        )
         return
     if sys.argv[1:] in ARCHIVE_FAULTS:
         evidence = archive_capacity(sys.argv[1])

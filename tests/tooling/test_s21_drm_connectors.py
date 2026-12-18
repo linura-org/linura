@@ -49,6 +49,94 @@ ROWS = [
 
 
 class LayoutCaseTests(unittest.TestCase):
+    def test_build_replacement_requires_bound_executable_lifetime_and_unchanged_kms(
+        self,
+    ):
+        layout = Namespace(**progress.LAYOUT)
+        verifier = layout.sibling("verify-s21-layout-observations")
+        boot = BOOT.decode().strip()
+        args = Namespace(
+            source_sha=SOURCE_SHA,
+            substrate_sha256="b" * 64,
+            bundle_sha256="c" * 64,
+            authority_sha256="d" * 64,
+            standard_authority_sha256="e" * 64,
+        )
+        before = {"pid": 42, "invocation": "1" * 32, "sha256": args.authority_sha256}
+        after = {
+            "pid": 43,
+            "invocation": "2" * 32,
+            "sha256": args.standard_authority_sha256,
+        }
+        lock = f"session:lock:{boot}:1000:c2:42:{boot}:1"
+        case = {
+            "schema": 1,
+            "claim": "s21-build-replacement-denial-with-independent-kms",
+            "case": layout.BUILD_REPLACEMENT_CASE,
+            "source_sha": SOURCE_SHA,
+            "boot_id": boot,
+            "native_bootstrap": {"lock_resource": lock},
+            "client_snapshot": {"lock_resource": lock},
+            "intent": "original typed material",
+            "replacement_authority": {
+                "source_sha": SOURCE_SHA,
+                "boot_id": boot,
+                "before": before,
+                "after": after,
+            },
+            "prepared_substrate_sha256": args.substrate_sha256,
+            "runtime_bundle_sha256": args.bundle_sha256,
+        }
+        for clock, name in enumerate(
+            ("pre_replacement", "pre_denial", "post_denial"), 1
+        ):
+            case[name] = {
+                "drm_device": "card0",
+                "connectors": ROWS,
+                "scanouts": [],
+                "uevent_sequence": 1,
+                "sampled_unix_ns": clock,
+                "sampled_boot_ns": clock,
+            }
+        with (
+            patch.object(
+                verifier,
+                "verify_bootstrap_binding",
+                return_value=(
+                    case["native_bootstrap"],
+                    {"authority": before},
+                ),
+            ),
+            patch.object(
+                layout, "layout_intent", return_value=(case["intent"], None, (), None)
+            ),
+            patch.object(layout, "dimensions", return_value=()),
+        ):
+
+            def validate(report):
+                return verifier.verify_build_replacement(
+                    layout, Mock(), Mock(), args, report
+                )
+
+            self.assertEqual(validate(case), boot)
+            for key, wrong in (
+                ("sha256", args.authority_sha256),
+                ("sha256", "9" * 64),
+                ("invocation", before["invocation"]),
+                ("pid", before["pid"]),
+            ):
+                substituted = deepcopy(case)
+                substituted["replacement_authority"]["after"][key] = wrong
+                with (
+                    self.subTest(key=key),
+                    self.assertRaisesRegex(ValueError, "standard Authority"),
+                ):
+                    validate(substituted)
+            changed = deepcopy(case)
+            changed["post_denial"]["drm_device"] = "card1"
+            with self.assertRaisesRegex(RuntimeError, "changed device"):
+                validate(changed)
+
     def test_retained_failure_preserves_long_canonical_stages(self):
         layout = progress.LAYOUT
         parse = layout["display_failure_stages"]
@@ -1177,6 +1265,7 @@ os._exit(0)
             "compositor",
             "integration",
             "authority",
+            "standard-authority",
             "executor",
             "observer",
         ):
@@ -1243,6 +1332,7 @@ os._exit(0)
             "compositor",
             "integration",
             "authority",
+            "standard-authority",
             "executor",
             "observer",
         ):
@@ -1302,6 +1392,7 @@ os._exit(0)
             "compositor",
             "integration",
             "authority",
+            "standard-authority",
             "executor",
             "observer",
         ):

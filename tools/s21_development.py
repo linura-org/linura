@@ -48,6 +48,7 @@ NATIVE_BINDINGS = {
     "compositor",
     "integration",
     "authority",
+    "standard-authority",
     "executor",
     "observer",
 }
@@ -809,6 +810,7 @@ def build_bundle(
     )
     return {
         "authority": authority_sha,
+        "standard-authority": digest(release / "linura-authorityd"),
         "observer": observer_sha,
         "compositor": metadata["files"]["Hyprland"]["sha256"],
         "integration": metadata["integration_source_digest"],

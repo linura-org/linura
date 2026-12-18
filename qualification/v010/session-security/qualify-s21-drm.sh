@@ -168,6 +168,8 @@ if bundle:
         sudo.append(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/replace-s21-protection.py owner')
     if case == 'stale-display-boot-fence':
         sudo.append('ALL=(root) NOPASSWD: /usr/bin/systemctl start linura-authorityd.service')
+    if case == 'replaced-display-authority-build':
+        sudo.append(f'ALL=(root) NOPASSWD: /usr/bin/python3 -I -S /opt/linura-source/{root}/replace-s21-protection.py authority-build')
 else:
     for name in ('provision-native-session.py', 's21_drm_connectors.py'):
         script = root / name

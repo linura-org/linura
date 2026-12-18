@@ -43,6 +43,7 @@ RESTORATION_RESTART_CASE = "control-loss-during-original-restoration"
 CURRENT_COMMIT_RESTART_CASE = "control-loss-after-ordinary-current-commit"
 FINAL_RETIREMENT_RESTART_CASE = "control-loss-before-released-metadata"
 BOOT_REPLACEMENT_CASE = "stale-display-boot-fence"
+BUILD_REPLACEMENT_CASE = "replaced-display-authority-build"
 ORDINARY_RESTART_POINTS = {
     CURRENT_COMMIT_RESTART_CASE: "commit-current",
     FINAL_RETIREMENT_RESTART_CASE: "retire-final",
@@ -71,6 +72,7 @@ CASES = (
     *ORDINARY_RESTART_POINTS,
     COMPOSITOR_KEPT_CASE,
     BOOT_REPLACEMENT_CASE,
+    BUILD_REPLACEMENT_CASE,
     *JOURNAL_FAULTS,
     OWNER_LOSS_CASE,
     POWER_CONFLICT_CASE,
@@ -81,6 +83,7 @@ DENIALS = {
     "disable-last-visible-output": b"display layout removes every visible root",
     "dpms-loss": b"no powered independent output establishes a last-known-good candidate",
     "stale-boot": b"S21 display qualification is unavailable outside its exact-source disposable guest",
+    "replaced-build": b"native display management is unsupported in this authority composition",
 }
 ORDINARY_RELEASE_STEPS = (
     "begin-ordinary-release",
@@ -2134,6 +2137,44 @@ def kept_replacement(
     }
 
 
+def supervised_authority(guest, native, digest: str) -> dict:
+    service = native.fields(
+        guest.run(
+            "/usr/bin/systemctl show linura-authorityd.service --no-pager "
+            "--property=MainPID,InvocationID,ActiveState,User"
+        )
+    )
+    if (
+        set(service) != {"MainPID", "InvocationID", "ActiveState", "User"}
+        or service["ActiveState"] != "active"
+        or service["User"] != "linura-authority"
+        or re.fullmatch(r"[0-9a-f]{32}", service["InvocationID"]) is None
+        or service["InvocationID"] == "0" * 32
+        or re.fullmatch(r"[1-9][0-9]{0,9}", service["MainPID"]) is None
+    ):
+        raise RuntimeError("S21 replacement lacks its supervised Authority")
+    prefix = (
+        "/usr/bin/busctl --system --auto-start=no --timeout=2s --json=short call "
+        "org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus "
+    )
+    pid = int(service["MainPID"])
+    peer = json.loads(
+        guest.run(prefix + "GetConnectionUnixProcessID s org.linura.Authority1"),
+        object_pairs_hook=native.unique_object,
+    )
+    expected = (digest + "  /usr/lib/linura/linura-authorityd\n").encode("ascii")
+    if (
+        peer != {"type": "u", "data": [pid]}
+        or guest.run("/usr/bin/sha256sum /usr/lib/linura/linura-authorityd") != expected
+    ):
+        raise RuntimeError("S21 Authority peer differs from the pinned image")
+    return {
+        "pid": pid,
+        "invocation": service["InvocationID"],
+        "sha256": digest,
+    }
+
+
 def stale_boot_denial(
     args, guest, native, qmp, console, drm, bootstrap, before
 ) -> dict:
@@ -2179,51 +2220,13 @@ def stale_boot_denial(
         raise RuntimeError("S21 cold boot changed its old qualification marker")
     guest.run("sudo -n /usr/bin/systemctl start linura-authorityd.service", budget=30)
 
-    def authority() -> dict:
-        service = native.fields(
-            guest.run(
-                "/usr/bin/systemctl show linura-authorityd.service --no-pager "
-                "--property=MainPID,InvocationID,ActiveState,User"
-            )
-        )
-        if (
-            set(service) != {"MainPID", "InvocationID", "ActiveState", "User"}
-            or service["ActiveState"] != "active"
-            or service["User"] != "linura-authority"
-            or re.fullmatch(r"[1-9][0-9]{0,9}", service["MainPID"]) is None
-        ):
-            raise RuntimeError("S21 reset did not start a supervised Authority")
-        prefix = (
-            "/usr/bin/busctl --system --auto-start=no --timeout=2s --json=short call "
-            "org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus "
-        )
-        pid = int(service["MainPID"])
-        peer = json.loads(
-            guest.run(prefix + "GetConnectionUnixProcessID s org.linura.Authority1"),
-            object_pairs_hook=native.unique_object,
-        )
-        expected = (
-            old_authority["sha256"] + "  /usr/lib/linura/linura-authorityd\n"
-        ).encode("ascii")
-        if (
-            peer != {"type": "u", "data": [pid]}
-            or guest.run("/usr/bin/sha256sum /usr/lib/linura/linura-authorityd")
-            != expected
-        ):
-            raise RuntimeError("S21 reset Authority peer differs from the pinned image")
-        return {
-            "pid": pid,
-            "invocation": service["InvocationID"],
-            "sha256": old_authority["sha256"],
-        }
-
-    new_authority = authority()
+    new_authority = supervised_authority(guest, native, old_authority["sha256"])
     replacement = argparse.Namespace(**(vars(args) | {"boot_id": fresh_boot}))
     fresh_before = drm._host_scanout(replacement)
     request_layout_denial(guest, intent, "stale-boot")
     fresh_after = drm._host_scanout(replacement)
     if (
-        authority() != new_authority
+        supervised_authority(guest, native, old_authority["sha256"]) != new_authority
         or guest.run(marker_command) != marker
         or console._process_identity(args.qemu_pid) != identity
     ):
@@ -2253,6 +2256,81 @@ def evidence_claim(args: argparse.Namespace) -> str:
     if args.diagnostic_ordinary_release:
         return "s21-ordinary-release-diagnostic-only"
     return "s21-two-output-layout-case-with-independent-kms"
+
+
+def replaced_build_denial(args, guest, native, bootstrap, observe, initial) -> dict:
+    snapshot = native.fields(guest.run(CLIENT + "own-display-snapshot"))
+    intent, _, baseline, _ = layout_intent(snapshot, args.boot_id)
+    if snapshot.get("lock_resource") != bootstrap["lock_resource"] or sorted(
+        dimensions(initial)
+    ) != sorted(baseline):
+        raise RuntimeError(
+            "S21 build replacement did not capture the live original layout"
+        )
+    original = bootstrap["s21_runtime_binding"]["services"]["authority"]
+    prior = supervised_authority(guest, native, original["sha256"])
+    replacement = json.loads(
+        guest.run(REPLACE_SERVICE + " authority-build", budget=45),
+        object_pairs_hook=native.unique_object,
+    )
+    if not isinstance(replacement, dict) or set(replacement) != {
+        "before",
+        "after",
+        "source_sha",
+        "boot_id",
+    }:
+        raise RuntimeError("S21 build replacement has malformed supervisor evidence")
+    after = replacement["after"]
+    if (
+        not isinstance(after, dict)
+        or set(after) != {"pid", "invocation", "sha256"}
+        or not isinstance(after["sha256"], str)
+        or replacement["before"] != prior
+        or replacement["source_sha"] != args.source_sha
+        or replacement["boot_id"] != args.boot_id
+        or re.fullmatch(r"[a-f0-9]{64}", after["sha256"]) is None
+        or after["sha256"] == prior["sha256"]
+        or after["invocation"] == prior["invocation"]
+        or after["pid"] == prior["pid"]
+        or supervised_authority(guest, native, after["sha256"]) != after
+    ):
+        raise RuntimeError("S21 build replacement could not bind the new D-Bus peer")
+
+    # Confirm the service object is available before timing the denial. Name
+    # acquisition alone may precede object registration in the new invocation.
+    deadline = time.monotonic() + 10
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            owner = guest.run(CLIENT + "own-session-lock", budget=min(2, remaining))
+        except RuntimeError:
+            continue
+        if owner.decode("ascii").strip() != "resource=" + bootstrap["lock_resource"]:
+            raise RuntimeError("S21 build replacement changed the live login fence")
+        break
+    else:
+        raise RuntimeError("S21 build replacement lacks an active Authority1 object")
+
+    before = observe()
+    request_layout_denial(guest, intent, "replaced-build")
+    terminal = observe()
+    require_same_routed_modes(initial, before)
+    require_same_routed_modes(before, terminal)
+    if supervised_authority(guest, native, after["sha256"]) != after:
+        raise RuntimeError("S21 build replacement changed lifetime during denial")
+    return {
+        "schema": 1,
+        "claim": "s21-build-replacement-denial-with-independent-kms",
+        "case": BUILD_REPLACEMENT_CASE,
+        "source_sha": args.source_sha,
+        "boot_id": args.boot_id,
+        "native_bootstrap": bootstrap,
+        "client_snapshot": snapshot,
+        "intent": intent,
+        "replacement_authority": replacement,
+        "pre_replacement": initial,
+        "pre_denial": before,
+        "post_denial": terminal,
+    }
 
 
 def run(args: argparse.Namespace) -> dict:
@@ -2307,6 +2385,8 @@ def run(args: argparse.Namespace) -> dict:
         return stale_boot_denial(
             args, guest, native, qmp, console, drm, bootstrap, initial
         )
+    if args.case == BUILD_REPLACEMENT_CASE:
+        return replaced_build_denial(args, guest, native, bootstrap, observe, initial)
     owner_loss = args.case == OWNER_LOSS_CASE
     power_conflict = args.case == POWER_CONFLICT_CASE
     locked = args.case == "locked-two-output-apply-keep" or owner_loss or power_conflict

@@ -1763,6 +1763,8 @@ jobs:
           install -m 0600 "$staging/runtime.tar" "$bundle"
           printf 'S21_STAGE_BUNDLE=%s\n' "$bundle" >> "$GITHUB_ENV"
           executor_sha="$(sha256sum "$staging/release/linura-executor-session" | cut -d' ' -f1)"
+          standard_authority_sha="$(sha256sum "$staging/release/linura-authorityd" | cut -d' ' -f1)"
+          printf 'S21_STANDARD_AUTHORITY_SHA256=%s\n' "$standard_authority_sha" >> "$GITHUB_ENV"
           printf 'S21_AUTHORITY_SHA256=%s\nS21_EXECUTOR_SHA256=%s\n' "$authority_sha" "$executor_sha" >> "$GITHUB_ENV"
 
       - name: Run real S21 two-output cases in fresh KVM guests
@@ -1860,6 +1862,7 @@ jobs:
               --compositor-sha256 "$(sha256sum "$candidate/Hyprland" | cut -d' ' -f1)" \
               --integration-sha256 "$integration_sha" \
               --authority-sha256 "$S21_AUTHORITY_SHA256" --executor-sha256 "$S21_EXECUTOR_SHA256" \
+              --standard-authority-sha256 "$S21_STANDARD_AUTHORITY_SHA256" \
               --observer-sha256 "$S21_OBSERVER_SHA256" "$@" > "$directory/verification.json"
           }
           if [[ -n "$S21_DIAGNOSTIC_CASE" ]]; then
