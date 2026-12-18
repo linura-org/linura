@@ -944,22 +944,39 @@ def _host_scanout(
     *,
     ssh: list[str] | None = None,
 ) -> dict:
+    if deadline is None:
+        deadline = time.monotonic() + DEADLINE_NS / 1_000_000_000
+    with _scanout_observer(args, ssh) as observe:
+        return observe(deadline)
+
+
+@contextmanager
+def _scanout_observer(
+    args: argparse.Namespace, ssh: list[str] | None = None
+) -> Iterator[Callable[[float | None], dict]]:
+    """Keep the original QEMU pidfd, bus connection identity and console scope."""
     adapter = _display_console_module()
     command = _guest_ssh(args) if ssh is None else [*ssh, GUEST_OBSERVER]
     command[-1] += " observe-scanout"
-    if deadline is None:
-        deadline = time.monotonic() + DEADLINE_NS / 1_000_000_000
     with adapter.DisplayConsole(args.display_bus_socket, args.qemu_pid) as console:
-        console.require_disposable_launch(deadline)
-        raw = adapter.bounded_command(command, deadline)
-        report = json.loads(raw, object_pairs_hook=_closed_pairs)
-        if not isinstance(report, dict):
-            raise RuntimeError("S21 DRM guest response must be a single observation")
-        verify_scanout(report, args.source_sha, args.boot_id)
-        console.require_current(deadline)
-        if time.monotonic() >= deadline:
-            raise RuntimeError("S21 DRM scanout observation expired")
-        return report
+
+        def observe(deadline: float | None = None) -> dict:
+            if deadline is None:
+                deadline = time.monotonic() + DEADLINE_NS / 1_000_000_000
+            console.require_disposable_launch(deadline)
+            raw = adapter.bounded_command(command, deadline)
+            report = json.loads(raw, object_pairs_hook=_closed_pairs)
+            if not isinstance(report, dict):
+                raise RuntimeError(
+                    "S21 DRM guest response must be a single observation"
+                )
+            verify_scanout(report, args.source_sha, args.boot_id)
+            console.require_current(deadline)
+            if time.monotonic() >= deadline:
+                raise RuntimeError("S21 DRM scanout observation expired")
+            return report
+
+        yield observe
 
 
 if __name__ == "__main__":

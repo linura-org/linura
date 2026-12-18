@@ -542,7 +542,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         current
             .observation()
             .require_current(now_ms()?)
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| ordinary_verification("native-power-before-current-freshness"))?;
         let query = linura_protocol::ObservationRequest {
             provider: ProviderId::new(DISPLAY_RECOVERY_PROVIDER).map_err(|_| invalid_original())?,
             capability: linura_core::CapabilityId::new(
@@ -558,17 +558,18 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         let before = self
             .previews
             .observe(&query)
-            .map_err(|_| invalid_original())?
+            .map_err(|_| ordinary_verification("native-power-before-root-read"))?
             .observation;
         let grant = DisplayOrdinaryPowerRetirementFacts::from_envelope(
             &before,
             current.frames().scope(),
             now_ms()?,
         )
-        .map_err(|_| invalid_original())?;
+        .map_err(|_| ordinary_verification("native-power-before-root-evidence"))?;
         let prepared = {
             let _checked = self.checked_display_history()?;
-            PowerPrepared::load(self.display_journal()?, &principal_id, &current)?
+            PowerPrepared::load(self.display_journal()?, &principal_id, &current)
+                .map_err(|_| ordinary_verification("native-power-preparation-history"))?
         };
         if !grant.grant_spent()
             || grant.completion_digest() != current.root().lineage().record
@@ -584,7 +585,9 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                     .follows_native_power_retirement(&prepared.frames)
             })
         {
-            return Err(invalid_original());
+            return Err(ordinary_verification(
+                "native-power-before-retirement-lineage",
+            ));
         }
         Ok(PendingNativePowerComparison {
             principal,
@@ -620,7 +623,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         current
             .observation()
             .require_current(now_ms()?)
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| ordinary_verification("native-power-after-current-freshness"))?;
         let query = linura_protocol::ObservationRequest {
             provider: before.provider.clone(),
             capability: before.capability.clone(),
@@ -629,7 +632,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         let after = self
             .previews
             .observe(&query)
-            .map_err(|_| invalid_original())?
+            .map_err(|_| ordinary_verification("native-power-after-root-read"))?
             .observation;
         if after.sequence <= before.sequence
             || after.observed_at_unix_ms < before.observed_at_unix_ms
@@ -638,10 +641,12 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 current.frames().scope(),
                 now_ms()?,
             )
-            .map_err(|_| invalid_original())?
+            .map_err(|_| ordinary_verification("native-power-after-root-evidence"))?
                 != grant
         {
-            return Err(invalid_original());
+            return Err(ordinary_verification(
+                "native-power-after-retirement-lineage",
+            ));
         }
         let mut latest = self.inspect_current_ordinary_display_completion_phase(
             principal,
@@ -655,7 +660,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             || latest.release() != current.release()
             || !latest.frames().reconciles(current.frames())
         {
-            return Err(invalid_original());
+            return Err(ordinary_verification("native-power-current-reread-drift"));
         }
         {
             let _checked = self.checked_display_history()?;
@@ -672,7 +677,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 source,
                 now_ms()?,
             )
-            .map_err(|_| invalid_original())?;
+            .map_err(|_| ordinary_verification("native-power-joined-freshness"))?;
         }
         latest.observation.attributes.insert(
             "control.ordinary-current.native_power_grant_digest".into(),

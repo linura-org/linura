@@ -318,6 +318,7 @@ impl IndependentDisplayVerifier for FreshSessionVerifier {
         after_unix_ms: u64,
     ) -> Result<VerificationOutcome, String> {
         let started = Instant::now();
+        let deadline = started + Duration::from_secs(2);
         if request.provider.as_str() != linura_observation::DISPLAY_PROVIDER
             || request.observation_capability.as_str()
                 != linura_observation::DISPLAY_OUTPUTS_CAPABILITY
@@ -355,16 +356,21 @@ impl IndependentDisplayVerifier for FreshSessionVerifier {
             let session_worker = std::thread::Builder::new()
                 .spawn_scoped(workers, || {
                     self.transitions
-                        .observe_authoritative(&session_resource, &session_capability)
+                        .observe_authoritative_before(
+                            &session_resource,
+                            &session_capability,
+                            deadline,
+                        )
                         .map_err(|e| e.to_string())
                 })
                 .map_err(|_| "display session verifier could not start")?;
             // Both canonical capabilities come from one coherent native
             // sample. Independently sample logind within the same budget.
-            let native = self.channel.observe_display_pair(
+            let native = self.channel.observe_display_pair_before(
                 material.topology(),
                 material.lock(),
                 self.sequence,
+                deadline,
             );
             let session = session_worker
                 .join()
@@ -381,7 +387,7 @@ impl IndependentDisplayVerifier for FreshSessionVerifier {
         .map_err(|_| "display verification clock overflow")?;
         // This is one probe per mechanism, with no hidden settling or retry.
         // Control owns any additional scheduling. Never widen native freshness.
-        if started.elapsed() >= Duration::from_secs(2) {
+        if Instant::now() >= deadline {
             return Err("display verification exceeded its aggregate budget".into());
         }
         let facts = DisplayObservationFacts::from_envelope(&display, material.topology(), now)

@@ -345,11 +345,19 @@ impl NativeSessionChannel {
     }
 
     pub(crate) fn require_role(&self, expected: NativeSessionRole) -> Result<(), String> {
+        self.require_role_started(expected, Instant::now())
+    }
+
+    pub(crate) fn require_role_started(
+        &self,
+        expected: NativeSessionRole,
+        started: Instant,
+    ) -> Result<(), String> {
         if self.role != expected {
             return Err("native channel has the wrong service role".into());
         }
         let owner: String = self
-            .bus_call("GetNameOwner", &(expected.service(),), Instant::now())?
+            .bus_call("GetNameOwner", &(expected.service(),), started)?
             .body()
             .deserialize()
             .map_err(|_| "native service owner reply is malformed".to_owned())?;
@@ -362,6 +370,19 @@ impl NativeSessionChannel {
         }
         Ok(())
     }
+}
+
+pub(crate) fn probe_started_before(deadline: Instant) -> Result<Instant, String> {
+    let now = Instant::now();
+    if deadline <= now {
+        return Err("native observation deadline expired".into());
+    }
+    // Translate the caller's end into the native budget's origin. Sample
+    // timestamps still come from the actual wall and boot clocks.
+    deadline
+        .checked_sub(PROBE_BUDGET)
+        .map(|start| start.min(now))
+        .ok_or_else(|| "native observation deadline cannot be represented".into())
 }
 
 pub(crate) fn connect_native_bus(role: Option<NativeSessionRole>) -> Result<Connection, String> {
@@ -560,6 +581,17 @@ impl NativeSessionChannel {
         names: &[&str],
         started: Instant,
     ) -> Result<HashMap<String, OwnedValue>, String> {
+        async_io::block_on(self.fixed_properties_async(owner, path, interface, names, started))
+    }
+
+    pub(crate) async fn fixed_properties_async(
+        &self,
+        owner: &str,
+        path: &str,
+        interface: &str,
+        names: &[&str],
+        started: Instant,
+    ) -> Result<HashMap<String, OwnedValue>, String> {
         validate_property_batch(names, names.len())?;
         let budget = batch_budget(started.elapsed())?;
         let requests = names
@@ -581,7 +613,7 @@ impl NativeSessionChannel {
                 Ok(reply)
             })
             .collect();
-        let values = async_io::block_on(collect_properties(names, requests, budget))?;
+        let values = collect_properties(names, requests, budget).await?;
         if started.elapsed() >= PROBE_BUDGET {
             return Err("native session reply exceeded its time or size bound".into());
         }

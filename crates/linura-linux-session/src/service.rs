@@ -2352,7 +2352,7 @@ impl NativeSessionChannel {
         // A live grant and the independent reader repeatedly attest these
         // peers within one producer window. Bound both reads to the actual
         // supervision fields and reject a unit restart across the batches.
-        let facts = self.fixed_properties(
+        let unit_facts = self.fixed_properties_async(
             &supervisor,
             path.as_str(),
             "org.freedesktop.systemd1.Unit",
@@ -2364,14 +2364,16 @@ impl NativeSessionChannel {
                 "SubState",
             ],
             started,
-        )?;
-        let service = self.fixed_properties(
+        );
+        let service_facts = self.fixed_properties_async(
             &supervisor,
             path.as_str(),
             "org.freedesktop.systemd1.Service",
             &["MainPID", "User", "ExecStart"],
             started,
-        )?;
+        );
+        let (facts, service) =
+            async_io::block_on(futures_lite::future::try_zip(unit_facts, service_facts))?;
         let after = self.fixed_properties(
             &supervisor,
             path.as_str(),
