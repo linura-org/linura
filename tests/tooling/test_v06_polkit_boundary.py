@@ -103,23 +103,24 @@ class V06PolkitBoundaryTests(unittest.TestCase):
             "stage deterministic-fault-matrix-inside-disposable-guest\n", 1
         )[1].split('\necho "real-authority1-success=qualified"', 1)[0]
         self.assertIn(
-            "--test-threads=1 --nocapture 2>&1 | tee /tmp/v06-matrix.log",
+            "--test-threads=1 --nocapture | tee /tmp/v06-matrix.log",
             script,
         )
         self.assertIn(
-            "--test-threads=1 --nocapture --skip s17_managed_ --skip s21_managed_ 2>&1 "
+            "--test-threads=1 --nocapture --skip s17_managed_ --skip s21_managed_ "
             "| tee /tmp/v06-legacy-matrix.log",
             script,
         )
-        self.assertIn(
-            "--test-threads=2 2>&1 | tee /tmp/v06-concurrent-matrix.log", script
-        )
+        self.assertIn("--test-threads=2 | tee /tmp/v06-concurrent-matrix.log", script)
         self.assertIn("78 passed; 0 failed; 0 ignored;", script)
         self.assertIn("11 passed; 0 failed; 0 ignored;", script)
 
         mock = """set -euo pipefail
 stage() { printf 'stage=%s\\n' "$1"; }
 matrix() {
+    printf 'test s21_fixture::case ... '
+    printf 'linura-s21-display: control-apply-dispatch\\n' >&2
+    printf 'ok\\n'
     if [[ " $* " == *" --skip s17_managed_ "* ]]; then
         [[ " $* " == *" --skip s21_managed_ "* ]] || return 99
         printf 'test result: ok. %s passed; 0 failed; %s ignored;\\n' "$LINURA_TEST_BASELINE" "$LINURA_BASELINE_IGNORED"
@@ -217,6 +218,14 @@ matrix() {
                     timeout=5,
                 )
                 self.assertEqual(result.returncode == 0, valid, result.stderr)
+                if valid:
+                    for lane in ("matrix", "concurrent-matrix", "legacy-matrix"):
+                        retained = Path(directory, f"v06-{lane}.log").read_text(
+                            encoding="ascii"
+                        )
+                        self.assertIn("test s21_fixture::case ... ok\n", retained)
+                        self.assertNotIn("control-apply-dispatch", retained)
+                    self.assertIn("control-apply-dispatch", result.stderr)
 
         host = (ROOT / "tests/acceptance/v06/qualify-host.sh").read_text(
             encoding="utf-8"

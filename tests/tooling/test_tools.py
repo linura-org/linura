@@ -411,8 +411,8 @@ class ToolingTests(unittest.TestCase):
             workflow,
         )
         for command in (
-            "--test-threads=1 --nocapture 2>&1 | tee /tmp/v06-matrix.log",
-            "--test-threads=2 2>&1 | tee /tmp/v06-concurrent-matrix.log",
+            "--test-threads=1 --nocapture | tee /tmp/v06-matrix.log",
+            "--test-threads=2 | tee /tmp/v06-concurrent-matrix.log",
             "--test-threads=1 --nocapture --skip s17_managed_ --skip s21_managed_",
         ):
             self.assertIn(command, guest)

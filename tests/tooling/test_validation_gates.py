@@ -84,7 +84,7 @@ class ValidationGateTests(unittest.TestCase):
         original = guest.read_text()
         command = (
             "/usr/libexec/linura/v06-qualification-matrix --test-threads=2 "
-            "2>&1 | tee /tmp/v06-concurrent-matrix.log"
+            "| tee /tmp/v06-concurrent-matrix.log"
         )
         self.assertIn(command, original)
         for replacement in (command.replace("=2", "=1"), "true", "echo skipped"):
