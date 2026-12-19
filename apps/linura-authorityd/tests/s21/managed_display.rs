@@ -78,6 +78,7 @@ struct Machine {
     ordinary_root_power_retired: bool,
     ordinary_root_power_store_fault: u8,
     ordinary_root_power_read_fault: u8,
+    ordinary_current_probe_gate: Option<Arc<(Mutex<usize>, std::sync::Condvar)>>,
     ordinary_power_comparison_fault: u8,
     ordinary_power_comparison_open: bool,
     ordinary_power_comparison_fault_hits: usize,
@@ -459,6 +460,36 @@ impl Observer for LiveFixtureObserver {
             0,
             "history snapshot crossed an observation boundary"
         );
+        if matches!(
+            capability.as_str(),
+            linura_observation::DISPLAY_OUTPUTS_CAPABILITY
+                | "session.epoch.observe"
+                | linura_observation::DISPLAY_COVERAGE_CAPABILITY
+        ) {
+            let gate = self
+                .machine
+                .lock()
+                .unwrap_or_else(|_| unreachable!())
+                .ordinary_current_probe_gate
+                .clone();
+            if let Some(gate) = gate {
+                let (arrivals, ready) = &*gate;
+                let mut count = arrivals.lock().unwrap_or_else(|_| unreachable!());
+                let group_end = (*count / 3 + 1) * 3;
+                *count += 1;
+                ready.notify_all();
+                let (count, _) = ready
+                    .wait_timeout_while(count, std::time::Duration::from_secs(1), |seen| {
+                        *seen < group_end
+                    })
+                    .unwrap_or_else(|_| unreachable!());
+                if *count < group_end {
+                    return Err(ProviderError::Unavailable(
+                        "independent current probes did not meet".into(),
+                    ));
+                }
+            }
+        }
         if self.template.provider.as_str() == linura_observation::DISPLAY_PROVIDER
             && capability.as_str() == linura_observation::DISPLAY_ORDINARY_CURRENT_CAPABILITY
         {

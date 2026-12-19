@@ -27,9 +27,9 @@ def level_a_coverage(layout, observed: set[str]) -> tuple[list[str], list[str]]:
     acceptance = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(acceptance)
     required = acceptance.load_contract()["s21_display_level_a"]["required_cases"]
-    # A mapped family owns all of the named independent observations. Fault
-    # phase and seat/boot/build families intentionally have
-    # no mapping until their full independent oracles can be verified here.
+    # Each family requires all of its independently verified case reports.
+    # Native write interruption remains unavailable until every write phase
+    # can be bound to an observed interruption and supervised recovery.
     cases = {
         **{name: {name} for name in layout.MUTATION_CASES},
         "disable-mirror-scale-transform": set(layout.VARIANT_CASES),
@@ -41,6 +41,11 @@ def level_a_coverage(layout, observed: set[str]) -> tuple[list[str], list[str]]:
         "kernel-hotplug-and-unsafe-remap-denial": {
             layout.HOTPLUG_CASE,
             layout.COMPOSITOR_KEPT_CASE,
+        },
+        "seat-boot-and-build-replacement-denial": {
+            layout.SEAT_REPLACEMENT_CASE,
+            layout.BOOT_REPLACEMENT_CASE,
+            layout.BUILD_REPLACEMENT_CASE,
         },
         "native-owner-and-compositor-death": {
             layout.OWNER_LOSS_CASE,
@@ -208,6 +213,7 @@ def verify_stale_boot_denial(layout, drm, native, args, item: dict) -> str:
         != {
             "schema",
             "claim",
+            "denial",
             "case",
             "source_sha",
             "boot_id",
@@ -228,6 +234,7 @@ def verify_stale_boot_denial(layout, drm, native, args, item: dict) -> str:
         or item["schema"] != 1
         or item["case"] != layout.BOOT_REPLACEMENT_CASE
         or item["claim"] != "s21-stale-boot-denial-with-independent-kms"
+        or item["denial"] != "qualification-binding"
         or item["reset"] != "host-qmp-system-reset"
         or item["source_sha"] != args.source_sha
         or item["prepared_substrate_sha256"] != args.substrate_sha256
@@ -299,6 +306,7 @@ def verify_build_replacement(layout, drm, native, args, item: dict) -> str:
         != {
             "schema",
             "claim",
+            "denial",
             "case",
             "source_sha",
             "boot_id",
@@ -317,6 +325,7 @@ def verify_build_replacement(layout, drm, native, args, item: dict) -> str:
         or item["schema"] != 1
         or item["case"] != layout.BUILD_REPLACEMENT_CASE
         or item["claim"] != "s21-build-replacement-denial-with-independent-kms"
+        or item["denial"] != "qualification-binding"
         or item["source_sha"] != args.source_sha
         or item["prepared_substrate_sha256"] != args.substrate_sha256
         or item["runtime_bundle_sha256"] != args.bundle_sha256
@@ -387,12 +396,14 @@ def verify_replaced_seat_denial(layout, drm, native, args, item: dict) -> str:
         != {
             "schema",
             "claim",
+            "denial",
             "case",
             "source_sha",
             "boot_id",
             "native_bootstrap",
             "client_snapshot",
             "replacement_snapshot",
+            "post_denial_snapshot",
             "intent",
             "replacement_compositor",
             "pre_replacement",
@@ -405,6 +416,7 @@ def verify_replaced_seat_denial(layout, drm, native, args, item: dict) -> str:
         or item["schema"] != 1
         or item["case"] != layout.SEAT_REPLACEMENT_CASE
         or item["claim"] != "s21-seat-replacement-denial-with-independent-kms"
+        or item["denial"] != "foreign-generation"
         or item["source_sha"] != args.source_sha
         or item["prepared_substrate_sha256"] != args.substrate_sha256
         or item["runtime_bundle_sha256"] != args.bundle_sha256
@@ -433,6 +445,9 @@ def verify_replaced_seat_denial(layout, drm, native, args, item: dict) -> str:
         before,
     )
     layout.require_same_routed_modes(before, after)
+    layout.verify_seat_denial_readback(
+        item["replacement_snapshot"], item["post_denial_snapshot"], before, after
+    )
     return boot
 
 

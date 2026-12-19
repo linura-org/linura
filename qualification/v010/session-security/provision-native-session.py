@@ -22,7 +22,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Callable
 from xml.etree import ElementTree
 
 
@@ -206,11 +206,19 @@ def install_display_candidate(owner_header: Path) -> None:
         os.close(descriptor)
 
 
-def inspect_display_candidate(compositor_pid: int) -> dict:
+def inspect_display_candidate(
+    compositor_pid: int, report_stage: Callable[[str], None] | None = None
+) -> dict:
+    if report_stage is not None:
+        report_stage("compositor-assets")
     require_disposable_guest()
     require_root_file(OWNER_BUILD_HEADER)
     require_root_file(COMPOSITOR)
+    if report_stage is not None:
+        report_stage("compositor-build-binding")
     candidate, metadata = display_candidate(OWNER_BUILD_HEADER)
+    if report_stage is not None:
+        report_stage("compositor-executing-image")
     process_image = Path(f"/proc/{compositor_pid}/exe")
     before = COMPOSITOR.stat()
     running = process_image.stat()
@@ -218,10 +226,14 @@ def inspect_display_candidate(compositor_pid: int) -> dict:
         raise RuntimeError(
             "native session is not executing the installed compositor candidate"
         )
+    if report_stage is not None:
+        report_stage("compositor-image-digest")
     observed = candidate.artifacts._bind_file(
         COMPOSITOR, max_size=candidate.FILES["Hyprland"]
     )
     expected = metadata["files"]["Hyprland"]
+    if report_stage is not None:
+        report_stage("compositor-image-readback")
     after = process_image.stat()
     if observed != (expected["sha256"], expected["size"]) or (
         after.st_dev,

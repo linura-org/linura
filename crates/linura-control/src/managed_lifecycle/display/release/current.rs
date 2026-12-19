@@ -204,40 +204,54 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             resource,
         )?;
         let mut root = observe(self, &root_query)?;
-        let display = observe(
-            self,
-            &query(
-                DISPLAY_PROVIDER,
-                DISPLAY_OUTPUTS_CAPABILITY,
-                scope
-                    .topology()
-                    .resource_id()
-                    .map_err(|_| invalid_original())?,
-            )?,
-        )?;
-        let session = observe(
-            self,
-            &query(
-                "logind",
-                "session.epoch.observe",
-                scope
-                    .topology()
-                    .session()
-                    .resource_id()
-                    .map_err(|_| invalid_original())?,
-            )?,
-        )?;
-        let coverage = observe(
-            self,
-            &query(
-                "session-locker",
-                DISPLAY_COVERAGE_CAPABILITY,
-                material
-                    .current_lock()
-                    .resource_id()
-                    .map_err(|_| invalid_original())?,
-            )?,
-        )?;
+        // Layout, session and lock coverage are independent. Compare all
+        // three within the first Root observation's existing validity, then
+        // continue the ordered current-frame and Root readback bracket.
+        let started = std::time::Instant::now();
+        let now = now_ms()?;
+        let remaining = root
+            .observed_at_unix_ms
+            .checked_add(root.valid_for_ms)
+            .and_then(|expiry| expiry.checked_sub(now))
+            .ok_or_else(|| unavailable_at("Root spend comparison"))?;
+        let deadline = started + handoff::HANDOFF_READ_BUDGET.min(Duration::from_millis(remaining));
+        let pending = self
+            .previews
+            .start_independent_observations(
+                [
+                    &query(
+                        DISPLAY_PROVIDER,
+                        DISPLAY_OUTPUTS_CAPABILITY,
+                        scope
+                            .topology()
+                            .resource_id()
+                            .map_err(|_| invalid_original())?,
+                    )?,
+                    &query(
+                        "logind",
+                        "session.epoch.observe",
+                        scope
+                            .topology()
+                            .session()
+                            .resource_id()
+                            .map_err(|_| invalid_original())?,
+                    )?,
+                    &query(
+                        "session-locker",
+                        DISPLAY_COVERAGE_CAPABILITY,
+                        material
+                            .current_lock()
+                            .resource_id()
+                            .map_err(|_| invalid_original())?,
+                    )?,
+                ],
+                deadline,
+            )
+            .map_err(|_| unavailable_at("independent layout, session and coverage reads"))?;
+        let [display, session, coverage] =
+            self.previews
+                .finish_independent_observations(pending)
+                .map_err(|_| unavailable_at("independent layout, session and coverage reads"))?;
         let frames = observe(self, &frame_query)?;
         let now = now_ms()?;
         let root_facts = DisplayOrdinaryCompletionFacts::from_envelope(&root, &scope, now)

@@ -565,7 +565,7 @@ def denied_layout_intents(
     }
 
 
-def request_layout_denial(guest, intent: str, purpose: str) -> None:
+def request_layout_denial(guest, intent: str, purpose: str) -> str:
     # Call Authority1 directly so a client-side parser cannot supply denial evidence.
     wire = guest.run(
         shlex.join(
@@ -590,6 +590,7 @@ def request_layout_denial(guest, intent: str, purpose: str) -> None:
     )
     if wire:
         raise RuntimeError("S21 denied layout returned a success payload")
+    return purpose
 
 
 def verify_dpms_denial(before: dict, evidence: dict) -> None:
@@ -2228,7 +2229,7 @@ def stale_boot_denial(
     new_authority = supervised_authority(guest, native, old_authority["sha256"])
     replacement = argparse.Namespace(**(vars(args) | {"boot_id": fresh_boot}))
     fresh_before = drm._host_scanout(replacement)
-    request_layout_denial(guest, intent, "qualification-binding")
+    denial = request_layout_denial(guest, intent, "qualification-binding")
     fresh_after = drm._host_scanout(replacement)
     if (
         supervised_authority(guest, native, old_authority["sha256"]) != new_authority
@@ -2239,6 +2240,7 @@ def stale_boot_denial(
     return {
         "schema": 1,
         "claim": "s21-stale-boot-denial-with-independent-kms",
+        "denial": denial,
         "case": args.case,
         "source_sha": args.source_sha,
         "boot_id": args.boot_id,
@@ -2325,7 +2327,7 @@ def replaced_build_denial(args, guest, native, bootstrap, observe, initial) -> d
     before = observe()
     # Both builds have the same guarded method. On this unchanged boot,
     # refusal under the original marker is confined to the image binding.
-    request_layout_denial(guest, intent, "qualification-binding")
+    denial = request_layout_denial(guest, intent, "qualification-binding")
     terminal = observe()
     require_same_routed_modes(initial, before)
     require_same_routed_modes(before, terminal)
@@ -2338,6 +2340,7 @@ def replaced_build_denial(args, guest, native, bootstrap, observe, initial) -> d
     return {
         "schema": 1,
         "claim": "s21-build-replacement-denial-with-independent-kms",
+        "denial": denial,
         "case": BUILD_REPLACEMENT_CASE,
         "source_sha": args.source_sha,
         "boot_id": args.boot_id,
@@ -2409,6 +2412,32 @@ def verify_seat_replacement(
         )
 
 
+def verify_seat_denial_readback(
+    fresh: dict, terminal: dict, before: dict, after: dict
+) -> None:
+    timing = {"observed_at_unix_ms", "valid_for_ms"}
+    if {key: value for key, value in terminal.items() if key not in timing} != {
+        key: value for key, value in fresh.items() if key not in timing
+    }:
+        raise RuntimeError("S21 seat denial changed the replacement's native topology")
+    start, end = (
+        int(snapshot["observed_at_unix_ms"]) * 1_000_000
+        for snapshot in (fresh, terminal)
+    )
+    first, last = (sample["sampled_unix_ns"] for sample in (before, after))
+    validity = int(fresh["valid_for_ms"])
+    if (
+        not 0 < validity <= 2000
+        or not 0 < int(terminal["valid_for_ms"]) <= 2000
+        or not 0 < start <= first < start + validity * 1_000_000
+        or not first < last
+        or not -999_999 <= end - last < 2_000_000_000
+    ):
+        raise RuntimeError(
+            "S21 seat denial native observations are outside the KMS bracket"
+        )
+
+
 def replaced_seat_denial(args, guest, native, bootstrap, observe, initial) -> dict:
     command = CLIENT + "own-display-snapshot"
     original = native.fields(guest.run(command))
@@ -2423,25 +2452,24 @@ def replaced_seat_denial(args, guest, native, bootstrap, observe, initial) -> di
     fresh = native.fields(guest.run(command))
     before = observe()
     verify_seat_replacement(replacement, bootstrap, original, fresh, initial, before)
-    request_layout_denial(guest, intent, "foreign-generation")
+    denial = request_layout_denial(guest, intent, "foreign-generation")
     after = observe()
     require_same_routed_modes(before, after)
     terminal = native.fields(guest.run(command))
-    if {
-        key: value for key, value in terminal.items() if key != "observed_at_unix_ms"
-    } != {
-        key: value for key, value in fresh.items() if key != "observed_at_unix_ms"
-    } or supervised_authority(guest, native, authority["sha256"]) != authority:
-        raise RuntimeError("S21 replacement seat changed identity during denial")
+    verify_seat_denial_readback(fresh, terminal, before, after)
+    if supervised_authority(guest, native, authority["sha256"]) != authority:
+        raise RuntimeError("S21 replacement seat changed Authority during denial")
     return {
         "schema": 1,
         "claim": "s21-seat-replacement-denial-with-independent-kms",
+        "denial": denial,
         "case": SEAT_REPLACEMENT_CASE,
         "source_sha": args.source_sha,
         "boot_id": args.boot_id,
         "native_bootstrap": bootstrap,
         "client_snapshot": original,
         "replacement_snapshot": fresh,
+        "post_denial_snapshot": terminal,
         "intent": intent,
         "replacement_compositor": replacement,
         "pre_replacement": initial,

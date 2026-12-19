@@ -148,6 +148,24 @@ class LayoutCaseTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 verify(fixture, bootstrap, original, replacement, initial, before)
 
+    def test_seat_denial_requires_a_fresh_unchanged_native_readback(self):
+        layout = Namespace(**progress.LAYOUT)
+        fresh = {
+            "layout": "replacement layout",
+            "observed_at_unix_ms": "51",
+            "valid_for_ms": "1999",
+        }
+        terminal = fresh | {"observed_at_unix_ms": "53", "valid_for_ms": "1998"}
+        before = {"sampled_unix_ns": 51_870_000}
+        after = {"sampled_unix_ns": 53_930_000}
+        layout.verify_seat_denial_readback(fresh, terminal, before, after)
+        with self.assertRaisesRegex(RuntimeError, "changed the replacement"):
+            layout.verify_seat_denial_readback(
+                fresh, terminal | {"layout": "substituted"}, before, after
+            )
+        with self.assertRaisesRegex(RuntimeError, "outside the KMS bracket"):
+            layout.verify_seat_denial_readback(fresh, fresh, before, after)
+
     def test_build_replacement_requires_bound_executable_lifetime_and_unchanged_kms(
         self,
     ):
@@ -171,6 +189,7 @@ class LayoutCaseTests(unittest.TestCase):
         case = {
             "schema": 1,
             "claim": "s21-build-replacement-denial-with-independent-kms",
+            "denial": "qualification-binding",
             "case": layout.BUILD_REPLACEMENT_CASE,
             "source_sha": SOURCE_SHA,
             "boot_id": boot,
@@ -224,6 +243,8 @@ class LayoutCaseTests(unittest.TestCase):
                 )
 
             self.assertEqual(validate(case), boot)
+            with self.assertRaisesRegex(ValueError, "guest or exact source"):
+                validate(case | {"denial": "foreign-generation"})
             with self.assertRaisesRegex(ValueError, "original marker"):
                 validate(case | {"marker_sha256": "1" * 64})
             for key, wrong in (
@@ -1090,6 +1111,35 @@ class LayoutCaseTests(unittest.TestCase):
             fixture.graphical_login(42)
         read.assert_called_once()
 
+    def test_compositor_login_inspection_accepts_an_unrelated_seatless_ssh_session(
+        self,
+    ):
+        fixture = progress.LAYOUT["sibling"]("replace-s21-protection")
+
+        def loginctl(args: list[str], **_kwargs: object) -> bytes:
+            if args[1] == "list-sessions":
+                return b"c1\nc2\n"
+            if args[2] == "c1":
+                seat = b"Seat=\n" if "--all" in args else b""
+                return (
+                    b"Id=c1\nUser=1000\nLeader=99\nService=sshd\nActive=yes\n"
+                    b"Remote=yes\nType=tty\nTimestampMonotonic=51\n" + seat
+                )
+            return (
+                b"Id=c2\nUser=1000\nLeader=42\nSeat=seat0\n"
+                b"Service=linura-s17-qualification\nActive=yes\nRemote=no\n"
+                b"Type=wayland\nTimestampMonotonic=52\n"
+            )
+
+        with patch.object(fixture.subprocess, "check_output", side_effect=loginctl):
+            observed = fixture.observe_graphical_login(
+                42, "seat0", time.monotonic() + 1
+            )
+            assert observed is not None
+            self.assertEqual(observed["id"], "c2")
+            with self.assertRaisesRegex(RuntimeError, "unsupported compositor login"):
+                fixture.observe_graphical_login(99, "seat0", time.monotonic() + 1)
+
     def test_journal_fault_checkpoints_real_committed_pages_and_refuses_busy_wal(self):
         import sqlite3
         from contextlib import chdir, closing
@@ -1368,7 +1418,18 @@ os._exit(0)
         self.assertIn("kill-during-recovery-and-terminal-commit", passed)
         self.assertIn("shared-reference-retirement-and-bounded-archival", passed)
         self.assertIn("kill-during-each-native-write-phase", missing)
-        self.assertIn("seat-boot-and-build-replacement-denial", missing)
+        family = "seat-boot-and-build-replacement-denial"
+        self.assertIn(family, passed)
+        for case in (
+            layout.BOOT_REPLACEMENT_CASE,
+            layout.BUILD_REPLACEMENT_CASE,
+            layout.SEAT_REPLACEMENT_CASE,
+        ):
+            with self.subTest(case=case):
+                self.assertIn(
+                    family,
+                    verifier.level_a_coverage(layout, set(layout.CASES) - {case})[1],
+                )
         self.assertEqual(len(passed) + len(missing), 16)
         allowed = set(layout.CASES) - {
             "layout-mirror",

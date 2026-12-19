@@ -113,6 +113,8 @@ def observe_graphical_login(pid: int, seat: str, deadline: float) -> dict | None
                 "show-session",
                 session,
                 "--no-pager",
+                # Preserve the empty Seat property of unrelated SSH sessions.
+                "--all",
                 "--property=" + ",".join(fields),
             ],
             stdin=subprocess.DEVNULL,
@@ -339,7 +341,7 @@ def replace_graphical_seat(provision) -> dict:
     stage("original-identity")
     before = unit_identity(unit, image)
     stage("original-compositor")
-    candidate = provision.inspect_display_candidate(before["pid"])
+    candidate = provision.inspect_display_candidate(before["pid"], stage)
     stage("original-login")
     old_login = graphical_login(before["pid"])
     stage("old-exit")
@@ -366,7 +368,7 @@ def replace_graphical_seat(provision) -> dict:
             "StandardInput=null\n"
             "TTYReset=no\n"
             "TTYVHangup=no\n"
-            "UnsetEnvironment=XDG_VTNR AQ_NO_KMS_REQUIREMENT\n"
+            "UnsetEnvironment=AQ_NO_KMS_REQUIREMENT\n"
             "Environment=XDG_SEAT=seat-s21 XDG_VTNR=0\n"
         )
     provision.command(systemctl, "daemon-reload")
@@ -393,7 +395,7 @@ def replace_graphical_seat(provision) -> dict:
         or [row for row in properties if row.startswith("ID_SEAT=")]
         != ["ID_SEAT=seat-s21"]
         or drm.connector_rows() != (device, connectors)
-        or provision.inspect_display_candidate(after["pid"]) != candidate
+        or provision.inspect_display_candidate(after["pid"], stage) != candidate
         or unit_identity(unit, image) != after
     ):
         raise RuntimeError(
@@ -946,7 +948,7 @@ def main() -> None:
     report: dict[str, object] = {"source_sha": source, "boot_id": boot, "before": pre}
     if compositor:
         stage("original-compositor")
-        provision.inspect_display_candidate(pre["pid"])
+        provision.inspect_display_candidate(pre["pid"], stage)
         stage("original-login")
         original_login = graphical_login(pre["pid"])
     if compositor or owner or control or root_crash:
@@ -967,7 +969,7 @@ def main() -> None:
     post = unit_identity(unit, image)
     if compositor:
         stage("new-compositor")
-        provision.inspect_display_candidate(post["pid"])
+        provision.inspect_display_candidate(post["pid"], stage)
         stage("new-login")
         replacement_login = graphical_login(post["pid"])
         if unit_identity(unit, image) != post or (

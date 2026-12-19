@@ -3028,6 +3028,13 @@ fn ordinary_root_power_requires_same_review_and_independent_absence() {
                         .is_err()
                 );
             }
+            let rendezvous = Arc::new((Mutex::new(0), std::sync::Condvar::new()));
+            if fault == 0 {
+                machine
+                    .lock()
+                    .unwrap_or_else(|_| unreachable!())
+                    .ordinary_current_probe_gate = Some(rendezvous.clone());
+            }
             let start = now_unix_ms();
             let result = control.retire_ordinary_display_root_power(
                 principal(),
@@ -3051,6 +3058,10 @@ fn ordinary_root_power_requires_same_review_and_independent_absence() {
                 let mut m = machine.lock().unwrap_or_else(|_| unreachable!());
                 m.ordinary_current_fault = 0;
                 m.ordinary_root_power_store_fault = 0;
+                m.ordinary_current_probe_gate = None;
+                if fault == 0 {
+                    assert_eq!(*rendezvous.0.lock().unwrap_or_else(|_| unreachable!()), 6);
+                }
                 m.ordinary_native_power_retired = true;
                 assert_eq!(m.ordinary_root_power_calls, usize::from(dispatched));
             }
