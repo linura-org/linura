@@ -59,6 +59,7 @@ BUILD_TOOLS = (
     "tools/hyprland_display_build.py",
     "tools/hyprland_display_source.py",
     "tools/hyprland_display_candidate.py",
+    "tools/qualification_base_image.py",
     "tools/s21_development.py",
 )
 BUILD_INPUTS = (
@@ -72,6 +73,7 @@ SUBSTRATE_INPUTS = (
     str(VERIFIER),
     str(VM / "start-vm.sh"),
     str(SDK_CONTRACT),
+    "tools/qualification_base_image.py",
     *BUILD_TOOLS[:2],
 )
 KERNEL = "kernel-connector"
@@ -300,15 +302,18 @@ def prepare(root: Path) -> int:
             work = Path(env["LINURA_WORK_DIR"])
             sdk = tomllib.loads((root / SDK_CONTRACT).read_text())
             runtime = tomllib.loads((root / RUNTIME_CONTRACT).read_text())
-            if sdk["base_image_url"] != runtime["base_image_url"]:
-                raise ValueError("no digest pin for the current runtime base image")
-            pin = sdk["base_image_sha256"]
+            pin = runtime["base_image_sha256"]
+            if (runtime["base_image_url"], pin) != (
+                sdk["base_image_url"],
+                sdk["base_image_sha256"],
+            ):
+                raise ValueError("S21 SDK and runtime base image pins differ")
             image = vm / "arch-base.qcow2"
             image_cache.acquire(
                 base.parent / f"arch-{pin}.qcow2",
                 image,
                 pin,
-                runtime["base_image_url"],
+                image_cache.arch_transport(runtime["base_image_url"], pin),
             )
             launch(
                 root,

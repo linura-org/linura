@@ -519,10 +519,10 @@ class ProtectedWireEndpoint::Impl final
                               std::move(owned))
                         : std::nullopt;
             const bool valid = digest(scope) && material && current;
-            if (!valid || !state->scene->beginOrdinaryRelease({scope,
-                                                     ProtectedInteraction::Purpose::OrdinaryRelease,
-                                                     joined(high, low), joined(bootHigh, bootLow)},
-                                                    *material)) {
+            if (!valid || !state->scene->beginOrdinaryRelease(
+                              {scope, ProtectedInteraction::Purpose::OrdinaryRelease,
+                               joined(high, low), joined(bootHigh, bootLow)},
+                              *material)) {
                 if (!valid)
                     std::fputs("linura-s21-display: compositor-ordinary-wire\n", stderr);
                 if (state)

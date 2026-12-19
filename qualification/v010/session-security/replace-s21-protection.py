@@ -71,7 +71,7 @@ def unit_identity(unit: str, image: str) -> dict:
     return {"invocation": fields["InvocationID"], "pid": pid}
 
 
-def graphical_login(pid: int) -> dict:
+def graphical_login(pid: int, seat: str = "seat0") -> dict:
     deadline = time.monotonic() + 10
     fields = (
         "Id",
@@ -129,7 +129,7 @@ def graphical_login(pid: int) -> dict:
                 or values["Service"] != "linura-s17-qualification"
                 or values["Remote"] != "no"
                 or values["Type"] != "wayland"
-                or values["Seat"] != "seat0"
+                or values["Seat"] != seat
                 or re.fullmatch(r"[1-9][0-9]{0,9}", values["User"]) is None
                 or re.fullmatch(r"[1-9][0-9]{0,19}", values["TimestampMonotonic"])
                 is None
@@ -275,6 +275,90 @@ def kill_service(unit: str, image: str, original: dict) -> None:
         signal.pidfd_send_signal(pidfd, signal.SIGKILL)
         if not any(events & select.POLLIN for _, events in ready.poll(5_000)):
             raise RuntimeError("S21 service replacement could not prove exit")
+
+
+def replace_graphical_seat(provision) -> dict:
+    # Move only the guest's independently identified virtio DRM card. A
+    # secondary seat has its own graphical session and does not use a VT.
+    module = FIXTURE / "s21_drm_connectors.py"
+    provision.require_root_file(module)
+    spec = importlib.util.spec_from_file_location("s21_seat_drm", module)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("S21 seat replacement lacks the pinned DRM observer")
+    drm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(drm)
+    device, connectors = drm.connector_rows()
+    card = (Path("/sys/dev/char") / device).resolve(strict=True)
+    drm.require_virtio_gpu(card)
+    systemctl = "/usr/bin/systemctl"
+    loginctl = "/usr/bin/loginctl"
+    unit, image = COMPOSITOR
+    stage("original-identity")
+    before = unit_identity(unit, image)
+    stage("original-compositor")
+    candidate = provision.inspect_display_candidate(before["pid"])
+    stage("original-login")
+    old_login = graphical_login(before["pid"])
+    stage("old-exit")
+    with process_exit(before["pid"]) as (_, exited):
+        if unit_identity(unit, image) != before or exited.poll(0):
+            raise RuntimeError("S21 seat replacement lost its original compositor")
+        provision.command(systemctl, "stop", unit)
+        if not any(events & select.POLLIN for _, events in exited.poll(0)):
+            raise RuntimeError("S21 seat replacement could not prove compositor exit")
+        if sorted(
+            provision.command(
+                systemctl, "show", "--property=MainPID,ActiveState", unit
+            ).splitlines()
+        ) != ["ActiveState=inactive", "MainPID=0"]:
+            raise RuntimeError("S21 seat replacement requires the compositor stopped")
+    provision.command(loginctl, "attach", "seat-s21", str(card))
+
+    conf = Path("/run/systemd/system") / (unit + ".d")
+    conf.mkdir(mode=0o755)
+    with (conf / "seat-s21.conf").open("x", encoding="ascii") as drop_in:
+        drop_in.write(
+            "[Service]\n"
+            "TTYPath=\n"
+            "StandardInput=null\n"
+            "TTYReset=no\n"
+            "TTYVHangup=no\n"
+            "UnsetEnvironment=XDG_VTNR AQ_NO_KMS_REQUIREMENT\n"
+            "Environment=XDG_SEAT=seat-s21\n"
+        )
+    provision.command(systemctl, "daemon-reload")
+    provision.command("/usr/bin/udevadm", "settle", "--timeout=5")
+    stage("new-start")
+    provision.command(systemctl, "start", unit)
+    stage("new-identity")
+    after = unit_identity(unit, image)
+    stage("new-login")
+    new_login = graphical_login(after["pid"], "seat-s21")
+    seat = provision.command(
+        loginctl, "show-seat", "seat-s21", "--property=ActiveSession", "--value"
+    )
+    properties = provision.command(
+        "/usr/bin/udevadm", "info", "--query=property", "--path=" + str(card)
+    ).splitlines()
+    stage("new-compositor")
+    if (
+        seat != new_login["id"]
+        or [row for row in properties if row.startswith("ID_SEAT=")]
+        != ["ID_SEAT=seat-s21"]
+        or drm.connector_rows() != (device, connectors)
+        or provision.inspect_display_candidate(after["pid"]) != candidate
+        or unit_identity(unit, image) != after
+    ):
+        raise RuntimeError(
+            "S21 replacement does not own the original DRM on its new seat"
+        )
+    return {
+        "before": before,
+        "after": after,
+        "login": {"before": old_login, "after": new_login},
+        "device": device,
+        "candidate": candidate,
+    }
 
 
 def replace_authority_build(provision, qualified_digest: str) -> dict:
@@ -713,6 +797,7 @@ def main() -> None:
             ["owner"],
             ["control"],
             ["authority-build"],
+            ["seat"],
             ["root-crash"],
             ["corrupt-journal"],
             ["torn-journal"],
@@ -726,13 +811,14 @@ def main() -> None:
     owner = sys.argv[1:] == ["owner"]
     control = sys.argv[1:] == ["control"]
     authority_build = sys.argv[1:] == ["authority-build"]
+    seat = sys.argv[1:] == ["seat"]
     root_crash = sys.argv[1:] == ["root-crash"]
     journal_fault = sys.argv[1:] in (["corrupt-journal"], ["torn-journal"])
     unit, image = (
         CONTROL
         if control or journal_fault or authority_build
         else COMPOSITOR
-        if compositor
+        if compositor or seat
         else PROTECTION
     )
     if owner:
@@ -798,6 +884,14 @@ def main() -> None:
     if authority_build:
         digest = binding.removesuffix(b"\n").rsplit(b"=", 1)[1].decode("ascii")
         report = replace_authority_build(provision, digest)
+        print(
+            json.dumps(report | {"source_sha": source, "boot_id": boot}, sort_keys=True)
+        )
+        return
+    if seat:
+        report = replace_graphical_seat(provision)
+        if provision.BOOT_ID.read_text(encoding="ascii").strip() != boot:
+            raise RuntimeError("S21 seat changed across a kernel restart")
         print(
             json.dumps(report | {"source_sha": source, "boot_id": boot}, sort_keys=True)
         )

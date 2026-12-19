@@ -50,8 +50,7 @@ std::optional<ProtectedInteraction> ProtectedInteraction::start(Scope scope, con
 {
     if (!validScope(scope, clock) ||
         (scope.keptAdoption && scope.keptAdoption->securityEpoch != sample.securityEpoch) ||
-        epoch == 0 ||
-        epoch >= std::numeric_limits<std::uint64_t>::max() - 1 ||
+        epoch == 0 || epoch >= std::numeric_limits<std::uint64_t>::max() - 1 ||
         sample.generation == 0 || sample.generation == std::numeric_limits<std::uint64_t>::max() ||
         sample.securityEpoch == 0 ||
         sample.securityEpoch == std::numeric_limits<std::uint64_t>::max() || sample.heads.empty() ||

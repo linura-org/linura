@@ -543,10 +543,9 @@ class WireEndpoint::Impl final
             }
             attempt.owner.origins.emplace(attempt.bound.transaction,
                                           Origin{attempt.client, *invocation});
-            const auto outcome =
-                attempt.owner.service.begin(attempt.bound, baseline, desired,
-                                            attempt.captured->sample, attempt.captured->at,
-                                            std::move(fence));
+            const auto outcome = attempt.owner.service.begin(
+                attempt.bound, baseline, desired, attempt.captured->sample, attempt.captured->at,
+                std::move(fence));
             if (outcome == CompositorDisplayService::Begin::Rejected)
                 std::fputs("linura-s21-display: compositor-apply-rejected\n", stderr);
             if (!attempt.owner.service.status(attempt.bound))

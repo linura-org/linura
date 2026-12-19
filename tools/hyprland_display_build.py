@@ -106,7 +106,9 @@ def acquire_base_image(paths: dict, run_id: str, contract: dict, image: Path) ->
         base / f"arch-{contract['base_image_sha256']}.qcow2",
         image,
         contract["base_image_sha256"],
-        contract["base_image_url"],
+        image_cache.arch_transport(
+            contract["base_image_url"], contract["base_image_sha256"]
+        ),
     )
 
 

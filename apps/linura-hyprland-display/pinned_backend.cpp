@@ -163,7 +163,7 @@ class PinnedBackend final : public Backend
                 binding.monitor.lock() != monitorFor(head.key))
                 return std::nullopt;
             const auto high = head.current.enabled ? found->second->history->highWater()
-                                                  : found->second->history->commitNotices();
+                                                   : found->second->history->commitNotices();
             if (!high || *high == 0)
                 return std::nullopt;
             result.push_back({head.key, *high});
@@ -1491,7 +1491,8 @@ std::optional<Target> nativeOwnedTarget(Monitor::CMonitor *monitor)
     if (!ownedModesetInProgress() || !monitor)
         return std::nullopt;
     const auto target = backend->overlay.find(monitor);
-    if (target == backend->overlay.end() || backend->monitorFor(target->second.output).get() != monitor)
+    if (target == backend->overlay.end() ||
+        backend->monitorFor(target->second.output).get() != monitor)
         return std::nullopt;
     return target->second;
 }

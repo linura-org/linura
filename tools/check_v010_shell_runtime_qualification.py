@@ -10,6 +10,7 @@ import sys
 import tomllib
 from urllib.parse import urlparse
 
+from qualification_base_image import ARCH_DIGEST, ARCH_TRANSPORT
 from workstation_acceptance import validate_contract as validate_acceptance_contract
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -342,6 +343,7 @@ def validate(root: Path) -> list[str]:
         "verifier": "qualification/v010/shell-runtime/verify-substrate.py",
         "base_image_url": contract.get("base_image_url"),
         "base_image_checksum_url": contract.get("base_image_checksum_url"),
+        "base_image_sha256": ARCH_DIGEST,
         "arch_archive_snapshot": contract.get("arch_archive_snapshot"),
         "arch_archive_url": contract.get("arch_archive_url"),
         "architecture": "x86_64",
@@ -824,6 +826,11 @@ def validate(root: Path) -> list[str]:
     for fragment in (
         'image="$LINURA_VM_BASE_DIR/arch-v010-shell.qcow2"',
         'destination="$LINURA_VM_DIR/arch-v010-shell.qcow2"',
+        'digest="$BASE_IMAGE_SHA256"',
+        """--proto '=https' --proto-redir '=https'""",
+        '--max-filesize 1073741824 --output "$incoming" "$BASE_IMAGE_DOWNLOAD_URL"',
+        'printf \'%s  %s\\n\' "$digest" "$incoming" | sha256sum --check --strict',
+        'ln -- "$incoming" "$image"',
         '[[ -f "$image" && ! -L "$image" ]]',
         'test "$(stat -c %h "$image")" = 1',
         '[[ ! -e "$destination" && ! -L "$destination" ]]',
@@ -850,6 +857,12 @@ def validate(root: Path) -> list[str]:
         failures.append(
             "prepared substrate builder must digest-verify the official base image before construction"
         )
+    for key, expected in (
+        ("BASE_IMAGE_SHA256", ARCH_DIGEST),
+        ("BASE_IMAGE_DOWNLOAD_URL", ARCH_TRANSPORT),
+    ):
+        if re.findall(rf"^  {key}: (\S+)$", workflow, re.M) != [expected]:
+            failures.append(f"official base image must use the reviewed {key}")
 
     runtime_job_index = workflow.find("  runtime:")
     if runtime_job_index < 0:

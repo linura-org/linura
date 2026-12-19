@@ -374,11 +374,68 @@ def verify_build_replacement(layout, drm, native, args, item: dict) -> str:
     return boot
 
 
+def verify_replaced_seat_denial(layout, drm, native, args, item: dict) -> str:
+    if (
+        set(item)
+        != {
+            "schema",
+            "claim",
+            "case",
+            "source_sha",
+            "boot_id",
+            "native_bootstrap",
+            "client_snapshot",
+            "replacement_snapshot",
+            "intent",
+            "replacement_compositor",
+            "pre_replacement",
+            "pre_denial",
+            "post_denial",
+            "prepared_substrate_sha256",
+            "runtime_bundle_sha256",
+        }
+        or type(item["schema"]) is not int
+        or item["schema"] != 1
+        or item["case"] != layout.SEAT_REPLACEMENT_CASE
+        or item["claim"] != "s21-seat-replacement-denial-with-independent-kms"
+        or item["source_sha"] != args.source_sha
+        or item["prepared_substrate_sha256"] != args.substrate_sha256
+        or item["runtime_bundle_sha256"] != args.bundle_sha256
+    ):
+        raise ValueError("S21 seat replacement differs from its guest or exact source")
+    boot = item["boot_id"]
+    bootstrap, _ = verify_bootstrap_binding(
+        layout, native, args, boot, item["native_bootstrap"]
+    )
+    original, before, after = (
+        item["pre_replacement"],
+        item["pre_denial"],
+        item["post_denial"],
+    )
+    for sample in (original, before, after):
+        drm.verify_scanout(sample, args.source_sha, boot)
+    intent, _, _, _ = layout.layout_intent(item["client_snapshot"], boot)
+    if item["intent"] != intent:
+        raise ValueError("S21 seat replacement substituted the denied original intent")
+    layout.verify_seat_replacement(
+        item["replacement_compositor"],
+        bootstrap,
+        item["client_snapshot"],
+        item["replacement_snapshot"],
+        original,
+        before,
+    )
+    layout.require_same_routed_modes(before, after)
+    return boot
+
+
 def validate_case(layout, drm, native, args, case: str, item: dict) -> str:
     if case == layout.BOOT_REPLACEMENT_CASE:
         return verify_stale_boot_denial(layout, drm, native, args, item)
     if case == layout.BUILD_REPLACEMENT_CASE:
         return verify_build_replacement(layout, drm, native, args, item)
+    if case == layout.SEAT_REPLACEMENT_CASE:
+        return verify_replaced_seat_denial(layout, drm, native, args, item)
     if (
         set(item)
         != {

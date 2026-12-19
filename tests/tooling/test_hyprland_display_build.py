@@ -242,13 +242,17 @@ class HyprlandDisplayBuildTests(unittest.TestCase):
                     return_value=argparse.Namespace(storage_root=root),
                 ),
                 patch.object(build.storage, "private_tree") as guard,
+                patch.object(
+                    build.image_cache, "ARCH_ORIGIN", contract["base_image_url"]
+                ),
+                patch.object(build.image_cache, "ARCH_DIGEST", digest),
                 patch.object(build.image_cache.subprocess, "run") as transfer,
             ):
 
                 def deliver(command, *, check):
                     guard.assert_called_with(root, base)
                     self.assertFalse(check)
-                    self.assertEqual(command[-1], contract["base_image_url"])
+                    self.assertEqual(command[-1], build.image_cache.ARCH_TRANSPORT)
                     self.assertEqual(
                         command[command.index("--max-filesize") + 1],
                         str(build.image_cache.MAX_IMAGE_BYTES),

@@ -49,6 +49,103 @@ ROWS = [
 
 
 class LayoutCaseTests(unittest.TestCase):
+    def test_seat_replacement_requires_a_new_logind_session_with_its_original_drm(self):
+        layout = Namespace(**progress.LAYOUT)
+        boot = BOOT.decode().strip()
+        candidate = {"binary_sha256": "b" * 64}
+
+        def snapshot(seat: str, login: str, epoch: int, invocation: str) -> dict:
+            scope = f"{boot}:1000:{login}:{epoch}"
+            return {
+                "lock_resource": f"session:lock:{scope}:{invocation}:1",
+                "layout": (
+                    f"LNDL:1;display:topology:{scope}:{seat}:{invocation}:1;"
+                    "1:1:enabled:1920:1080:60000:1000:0:0:0:-;"
+                    "2:1:enabled:1920:1080:60000:1000:0:1920:0:-;"
+                ),
+                "execution_authority": "none",
+                "output.0.handle": "1",
+                "output.0.generation": "1",
+                "output.0.powered": "true",
+                "output.1.handle": "2",
+                "output.1.generation": "1",
+                "output.1.powered": "true",
+            }
+
+        original = snapshot("seat0", "c2", 42, boot)
+        replacement = snapshot("seat-s21", "c3", 99, "2" * 32)
+        bootstrap = {
+            "lock_resource": original["lock_resource"],
+            "compositor_pid": 101,
+            "native_display_compositor_build": candidate,
+        }
+        fixture = {
+            "source_sha": SOURCE_SHA,
+            "boot_id": boot,
+            "before": {"pid": 101, "invocation": "1" * 32},
+            "after": {"pid": 102, "invocation": "2" * 32},
+            "login": {
+                "before": {
+                    "id": "c2",
+                    "uid": 1000,
+                    "pid": 101,
+                    "seat": "seat0",
+                    "monotonic_usec": 42,
+                },
+                "after": {
+                    "id": "c3",
+                    "uid": 1000,
+                    "pid": 102,
+                    "seat": "seat-s21",
+                    "monotonic_usec": 99,
+                },
+            },
+            "device": "226:0",
+            "candidate": candidate,
+        }
+        initial = {
+            "source_sha": SOURCE_SHA,
+            "boot_id": boot,
+            "drm_device": "226:0",
+            "connectors": ROWS,
+            "sampled_unix_ns": 10,
+            "sampled_boot_ns": 10,
+            "uevent_sequence": 1,
+            "scanouts": [
+                {
+                    "crtc_id": index,
+                    "encoder_id": index,
+                    "mode": {"width": 1920, "height": 1080},
+                }
+                for index in (1, 2)
+            ],
+        }
+        latest = initial | {
+            "sampled_unix_ns": 30,
+            "sampled_boot_ns": 30,
+            "uevent_sequence": 2,
+        }
+        verify = layout.verify_seat_replacement
+        verify(fixture, bootstrap, original, replacement, initial, latest)
+        for field, wrong in (
+            ("seat", "seat0"),
+            ("id", "c2"),
+            ("uid", 1001),
+            ("pid", 101),
+            ("monotonic_usec", 42),
+        ):
+            altered = deepcopy(fixture)
+            altered["login"]["after"][field] = wrong
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                verify(altered, bootstrap, original, replacement, initial, latest)
+        for before in (
+            latest | {"drm_device": "226:1"},
+            latest | {"sampled_boot_ns": 9},
+            latest | {"scanouts": []},
+        ):
+            with self.assertRaises(RuntimeError):
+                verify(fixture, bootstrap, original, replacement, initial, before)
+
     def test_build_replacement_requires_bound_executable_lifetime_and_unchanged_kms(
         self,
     ):

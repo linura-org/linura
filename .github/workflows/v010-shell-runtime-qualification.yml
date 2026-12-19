@@ -58,6 +58,8 @@ env:
   ACCEPTANCE_CONTRACT: contracts/v010-workstation-acceptance.toml
   BASE_IMAGE_URL: https://geo.mirror.pkgbuild.com/images/v20260915.594445/Arch-Linux-x86_64-cloudimg-20260915.594445.qcow2
   BASE_IMAGE_CHECKSUM_URL: https://geo.mirror.pkgbuild.com/images/v20260915.594445/Arch-Linux-x86_64-cloudimg-20260915.594445.qcow2.SHA256
+  BASE_IMAGE_DOWNLOAD_URL: https://github.com/linura-org/linura/releases/download/qualification-inputs-arch-20260915.594445/Arch-Linux-x86_64-cloudimg-20260915.594445.qcow2
+  BASE_IMAGE_SHA256: d7cc7c86a21b32d6678c001464714f71f4ef7e0d7bbbfca65e99123ac5afc25b
   ARCH_ARCHIVE_URL: https://umea.archive.pkgbuild.com/repos/2026/09/16/$repo/os/$arch
   VM_ACCELERATION: kvm
   RELEASE_TARGET: x86_64-unknown-linux-gnu
@@ -158,23 +160,26 @@ jobs:
           set -euo pipefail
           image="$LINURA_VM_BASE_DIR/arch-v010-shell.qcow2"
           destination="$LINURA_VM_DIR/arch-v010-shell.qcow2"
-          checksum="$LINURA_WORK_DIR/arch-v010-shell.qcow2.SHA256"
+          digest="$BASE_IMAGE_SHA256"
+          [[ "$BASE_IMAGE_CHECKSUM_URL" == "$BASE_IMAGE_URL.SHA256" ]]
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
           if [[ -e "$image" || -L "$image" ]]; then
             [[ -f "$image" && ! -L "$image" ]]
             test "$(stat -c %h "$image")" = 1
             test "$(stat -c %d "$image")" = "$(stat -c %d "$LINURA_VM_BASE_DIR")"
           fi
-          curl --fail --location --proto '=https' --tlsv1.2 --retry 3 \
-            --output "$checksum" "$BASE_IMAGE_CHECKSUM_URL"
-          expected_name="$(basename "$BASE_IMAGE_URL")"
-          digest="$(awk -v name="$expected_name" '$2 == name || $2 == "*" name {print $1}' "$checksum")"
-          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
           if [[ -f "$image" ]] && ! printf '%s  %s\n' "$digest" "$image" | sha256sum --check --strict; then
-            rm -f "$image"
+            exit 1
           fi
           if [[ ! -f "$image" ]]; then
-            curl --fail --location --proto '=https' --tlsv1.2 --retry 3 \
-              --output "$image" "$BASE_IMAGE_URL"
+            incoming="$(mktemp "$LINURA_VM_BASE_DIR/.arch-qualification.XXXXXX")"
+            trap 'rm -f -- "$incoming"' EXIT
+            curl --disable --fail --location --proto '=https' --proto-redir '=https' \
+              --tlsv1.2 --retry 3 --connect-timeout 25 --max-time 900 \
+              --max-filesize 1073741824 --output "$incoming" "$BASE_IMAGE_DOWNLOAD_URL"
+            printf '%s  %s\n' "$digest" "$incoming" | sha256sum --check --strict
+            ln -- "$incoming" "$image"
+            rm -- "$incoming"
           fi
           printf '%s  %s\n' "$digest" "$image" | sha256sum --check --strict
           [[ ! -e "$destination" && ! -L "$destination" ]]

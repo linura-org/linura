@@ -87,8 +87,8 @@ void continuationPurposesCanEnterTheReplayLedgerExactlyOnce()
     using Purpose = ProtectedInteraction::Purpose;
     constexpr ClockSample now{10'000, 1000};
     const auto sample = inventory();
-    for (const auto purpose : {Purpose::OrdinaryRelease, Purpose::KeptAdoption,
-                               Purpose::KeptPredecessorRetirement}) {
+    for (const auto purpose :
+         {Purpose::OrdinaryRelease, Purpose::KeptAdoption, Purpose::KeptPredecessorRetirement}) {
         auto bound = scope(purpose);
         bound.deadlineUnixMs = now.unixMs + ProtectedInteraction::MaximumWindowMs;
         bound.deadlineBootMs = now.bootMs + ProtectedInteraction::MaximumWindowMs;

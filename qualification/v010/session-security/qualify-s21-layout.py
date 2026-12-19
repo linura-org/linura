@@ -44,6 +44,7 @@ CURRENT_COMMIT_RESTART_CASE = "control-loss-after-ordinary-current-commit"
 FINAL_RETIREMENT_RESTART_CASE = "control-loss-before-released-metadata"
 BOOT_REPLACEMENT_CASE = "stale-display-boot-fence"
 BUILD_REPLACEMENT_CASE = "replaced-display-authority-build"
+SEAT_REPLACEMENT_CASE = "replaced-display-seat"
 ORDINARY_RESTART_POINTS = {
     CURRENT_COMMIT_RESTART_CASE: "commit-current",
     FINAL_RETIREMENT_RESTART_CASE: "retire-final",
@@ -73,6 +74,7 @@ CASES = (
     COMPOSITOR_KEPT_CASE,
     BOOT_REPLACEMENT_CASE,
     BUILD_REPLACEMENT_CASE,
+    SEAT_REPLACEMENT_CASE,
     *JOURNAL_FAULTS,
     OWNER_LOSS_CASE,
     POWER_CONFLICT_CASE,
@@ -945,7 +947,11 @@ def ordinary_release(
 
 
 def verify_service_replacement(
-    value: dict, source: str, boot: str, locks: tuple[str, str] | None = None
+    value: dict,
+    source: str,
+    boot: str,
+    locks: tuple[str, str] | None = None,
+    seats: tuple[str, str] = ("seat0", "seat0"),
 ) -> None:
     fields = {"source_sha", "boot_id", "before", "after"}
     if locks is not None:
@@ -975,12 +981,12 @@ def verify_service_replacement(
     logins = value["login"]
     if not isinstance(logins, dict) or set(logins) != {"before", "after"}:
         raise RuntimeError("S21 compositor replacement lacks both native logins")
-    for phase, lock in zip(("before", "after"), locks, strict=True):
+    for phase, lock, seat in zip(("before", "after"), locks, seats, strict=True):
         login = logins[phase]
         if (
             not isinstance(login, dict)
             or set(login) != {"id", "uid", "pid", "seat", "monotonic_usec"}
-            or login["seat"] != "seat0"
+            or login["seat"] != seat
             or type(login["uid"]) is not int
             or type(login["pid"]) is not int
             or type(login["monotonic_usec"]) is not int
@@ -2333,6 +2339,104 @@ def replaced_build_denial(args, guest, native, bootstrap, observe, initial) -> d
     }
 
 
+def verify_seat_replacement(
+    value: dict,
+    bootstrap: dict,
+    original: dict,
+    fresh: dict,
+    initial: dict,
+    before: dict,
+) -> None:
+    if not isinstance(value, dict) or set(value) != {
+        "source_sha",
+        "boot_id",
+        "before",
+        "after",
+        "login",
+        "device",
+        "candidate",
+    }:
+        raise RuntimeError("S21 seat replacement has incomplete supervised evidence")
+    boot = initial["boot_id"]
+    original_parts, original_rows = enabled_output_rows(original, boot)
+    fresh_parts, fresh_rows = enabled_output_rows(fresh, boot)
+    original_lock, fresh_lock = original["lock_resource"], fresh["lock_resource"]
+    verify_service_replacement(
+        {
+            key: entry
+            for key, entry in value.items()
+            if key not in {"device", "candidate"}
+        },
+        initial["source_sha"],
+        boot,
+        (original_lock, fresh_lock),
+        ("seat0", "seat-s21"),
+    )
+    old_login, new_login = value["login"]["before"], value["login"]["after"]
+    require_ordered_samples(initial, before)
+    if (
+        original_lock != bootstrap["lock_resource"]
+        or value["before"]["pid"] != bootstrap["compositor_pid"]
+        or value["candidate"] != bootstrap["native_display_compositor_build"]
+        or value["device"] != initial["drm_device"]
+        or value["device"] != before["drm_device"]
+        or initial["connectors"] != before["connectors"]
+        or old_login["uid"] != new_login["uid"]
+        or old_login["id"] == new_login["id"]
+        or original_parts[1].split(":")[3:7]
+        != original_lock.split(":")[3:6] + ["seat0"]
+        or fresh_parts[1].split(":")[3:7] != fresh_lock.split(":")[3:6] + ["seat-s21"]
+        or sorted(dimensions(initial))
+        != sorted(tuple(map(int, row[2:4])) for row in original_rows)
+        or sorted(dimensions(before))
+        != sorted(tuple(map(int, row[2:4])) for row in fresh_rows)
+    ):
+        raise RuntimeError(
+            "S21 seat replacement does not bind both live DRM and logind identities"
+        )
+
+
+def replaced_seat_denial(args, guest, native, bootstrap, observe, initial) -> dict:
+    command = CLIENT + "own-display-snapshot"
+    original = native.fields(guest.run(command))
+    intent, _, _, _ = layout_intent(original, args.boot_id)
+    authority = bootstrap["s21_runtime_binding"]["services"]["authority"]
+    if supervised_authority(guest, native, authority["sha256"]) != authority:
+        raise RuntimeError("S21 seat replacement lost its original Authority peer")
+    replacement = json.loads(
+        guest.run(REPLACE_SERVICE + " seat", budget=65),
+        object_pairs_hook=native.unique_object,
+    )
+    fresh = native.fields(guest.run(command))
+    before = observe()
+    verify_seat_replacement(replacement, bootstrap, original, fresh, initial, before)
+    request_layout_denial(guest, intent, "foreign-generation")
+    after = observe()
+    require_same_routed_modes(before, after)
+    terminal = native.fields(guest.run(command))
+    if {
+        key: value for key, value in terminal.items() if key != "observed_at_unix_ms"
+    } != {
+        key: value for key, value in fresh.items() if key != "observed_at_unix_ms"
+    } or supervised_authority(guest, native, authority["sha256"]) != authority:
+        raise RuntimeError("S21 replacement seat changed identity during denial")
+    return {
+        "schema": 1,
+        "claim": "s21-seat-replacement-denial-with-independent-kms",
+        "case": SEAT_REPLACEMENT_CASE,
+        "source_sha": args.source_sha,
+        "boot_id": args.boot_id,
+        "native_bootstrap": bootstrap,
+        "client_snapshot": original,
+        "replacement_snapshot": fresh,
+        "intent": intent,
+        "replacement_compositor": replacement,
+        "pre_replacement": initial,
+        "pre_denial": before,
+        "post_denial": after,
+    }
+
+
 def run(args: argparse.Namespace) -> dict:
     if (
         re.fullmatch(SOURCE, args.source_sha) is None
@@ -2387,6 +2491,8 @@ def run(args: argparse.Namespace) -> dict:
         )
     if args.case == BUILD_REPLACEMENT_CASE:
         return replaced_build_denial(args, guest, native, bootstrap, observe, initial)
+    if args.case == SEAT_REPLACEMENT_CASE:
+        return replaced_seat_denial(args, guest, native, bootstrap, observe, initial)
     owner_loss = args.case == OWNER_LOSS_CASE
     power_conflict = args.case == POWER_CONFLICT_CASE
     locked = args.case == "locked-two-output-apply-keep" or owner_loss or power_conflict
