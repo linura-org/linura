@@ -306,6 +306,7 @@ def verify_build_replacement(layout, drm, native, args, item: dict) -> str:
             "client_snapshot",
             "intent",
             "replacement_authority",
+            "marker_sha256",
             "pre_replacement",
             "pre_denial",
             "post_denial",
@@ -325,6 +326,12 @@ def verify_build_replacement(layout, drm, native, args, item: dict) -> str:
     bootstrap, services = verify_bootstrap_binding(
         layout, native, args, boot, item["native_bootstrap"]
     )
+    marker = (
+        f"LNS21Q:1\nsource_sha={args.source_sha}\nboot_id={boot}\n"
+        f"authority_sha256={args.authority_sha256}\n"
+    ).encode("ascii")
+    if item["marker_sha256"] != hashlib.sha256(marker).hexdigest():
+        raise ValueError("S21 build replacement did not preserve its original marker")
     replacement = item["replacement_authority"]
     identity = {"pid", "invocation", "sha256"}
     if (
@@ -346,11 +353,11 @@ def verify_build_replacement(layout, drm, native, args, item: dict) -> str:
         or not isinstance(after["invocation"], str)
         or re.fullmatch(r"[a-f0-9]{32}", after["invocation"]) is None
         or after["invocation"] in {replacement["before"]["invocation"], "0" * 32}
-        or after["sha256"] != args.standard_authority_sha256
+        or after["sha256"] != args.replacement_authority_sha256
         or after["sha256"] in {args.authority_sha256, "0" * 64}
     ):
         raise ValueError(
-            "S21 build replacement lacks a new supervised standard Authority"
+            "S21 build replacement lacks a new supervised replacement Authority"
         )
     snapshot = item["client_snapshot"]
     if snapshot.get("lock_resource") != bootstrap["lock_resource"]:
@@ -941,7 +948,7 @@ def main() -> None:
         "compositor",
         "integration",
         "authority",
-        "standard-authority",
+        "replacement-authority",
         "executor",
         "observer",
     )

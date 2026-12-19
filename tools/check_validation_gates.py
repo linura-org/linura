@@ -3807,6 +3807,16 @@ def check(root: Path = ROOT) -> list[str]:
         and 'crates/linura-linux-session/native/stock_loopback.c -lcrypto -o "$observer"'
         in (layout_bundle or "")
         and "S21_OBSERVER_SHA256=%s" in (layout_bundle or "")
+        and all(
+            fragment in (layout_bundle or "")
+            for fragment in (
+                "cargo rustc --locked --release -p linura-authorityd --features s21-display-qualification",
+                "--bin linura-authorityd -- -C debuginfo=line-tables-only",
+                'sha256sum "$staging/authority/replacement-authorityd"',
+                'test "$replacement_authority_sha" != "$authority_sha"',
+                "S21_REPLACEMENT_AUTHORITY_SHA256=%s",
+            )
+        )
         and step_is_unconditional(layout_run, 4)
         and re.findall(r"(?m)^        id: (.+)$", layout_run or "")
         == ["s21_layout_run"]
@@ -3883,6 +3893,7 @@ def check(root: Path = ROOT) -> list[str]:
                 "verify-s21-layout-observations.py \\",
                 '--observations "$directory" --source-sha "$SOURCE_SHA"',
                 "--authority-sha256",
+                '--replacement-authority-sha256 "$S21_REPLACEMENT_AUTHORITY_SHA256"',
                 "--executor-sha256",
                 '--observer-sha256 "$S21_OBSERVER_SHA256"',
             )

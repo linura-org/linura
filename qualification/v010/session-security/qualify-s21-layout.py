@@ -84,8 +84,7 @@ DENIALS = {
     "foreign-generation": b"native display topology generation was replaced",
     "disable-last-visible-output": b"display layout removes every visible root",
     "dpms-loss": b"no powered independent output establishes a last-known-good candidate",
-    "stale-boot": b"S21 display qualification is unavailable outside its exact-source disposable guest",
-    "replaced-build": b"native display management is unsupported in this authority composition",
+    "qualification-binding": b"S21 display qualification is unavailable outside its exact-source disposable guest",
 }
 ORDINARY_RELEASE_STEPS = (
     "begin-ordinary-release",
@@ -2229,7 +2228,7 @@ def stale_boot_denial(
     new_authority = supervised_authority(guest, native, old_authority["sha256"])
     replacement = argparse.Namespace(**(vars(args) | {"boot_id": fresh_boot}))
     fresh_before = drm._host_scanout(replacement)
-    request_layout_denial(guest, intent, "stale-boot")
+    request_layout_denial(guest, intent, "qualification-binding")
     fresh_after = drm._host_scanout(replacement)
     if (
         supervised_authority(guest, native, old_authority["sha256"]) != new_authority
@@ -2275,6 +2274,13 @@ def replaced_build_denial(args, guest, native, bootstrap, observe, initial) -> d
         )
     original = bootstrap["s21_runtime_binding"]["services"]["authority"]
     prior = supervised_authority(guest, native, original["sha256"])
+    marker_command = "/usr/bin/cat /etc/linura-qualification/s21-display-qualification"
+    marker = (
+        f"LNS21Q:1\nsource_sha={args.source_sha}\nboot_id={args.boot_id}\n"
+        f"authority_sha256={prior['sha256']}\n"
+    ).encode("ascii")
+    if prior != original or guest.run(marker_command) != marker:
+        raise RuntimeError("S21 build replacement lost its qualified original binding")
     replacement = json.loads(
         guest.run(REPLACE_SERVICE + " authority-build", budget=45),
         object_pairs_hook=native.unique_object,
@@ -2317,12 +2323,18 @@ def replaced_build_denial(args, guest, native, bootstrap, observe, initial) -> d
         raise RuntimeError("S21 build replacement lacks an active Authority1 object")
 
     before = observe()
-    request_layout_denial(guest, intent, "replaced-build")
+    # Both builds have the same guarded method. On this unchanged boot,
+    # refusal under the original marker is confined to the image binding.
+    request_layout_denial(guest, intent, "qualification-binding")
     terminal = observe()
     require_same_routed_modes(initial, before)
     require_same_routed_modes(before, terminal)
-    if supervised_authority(guest, native, after["sha256"]) != after:
-        raise RuntimeError("S21 build replacement changed lifetime during denial")
+    if (
+        supervised_authority(guest, native, after["sha256"]) != after
+        or guest.run(marker_command) != marker
+        or guest.run(CLIENT + "own-session-lock") != owner
+    ):
+        raise RuntimeError("S21 build replacement changed its live denial scope")
     return {
         "schema": 1,
         "claim": "s21-build-replacement-denial-with-independent-kms",
@@ -2333,6 +2345,7 @@ def replaced_build_denial(args, guest, native, bootstrap, observe, initial) -> d
         "client_snapshot": snapshot,
         "intent": intent,
         "replacement_authority": replacement,
+        "marker_sha256": hashlib.sha256(marker).hexdigest(),
         "pre_replacement": initial,
         "pre_denial": before,
         "post_denial": terminal,

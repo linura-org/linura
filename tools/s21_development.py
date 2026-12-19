@@ -48,7 +48,7 @@ NATIVE_BINDINGS = {
     "compositor",
     "integration",
     "authority",
-    "standard-authority",
+    "replacement-authority",
     "executor",
     "observer",
 }
@@ -747,6 +747,32 @@ def build_bundle(
     (authority / "binding.txt").write_text(
         f"LNS21QA:1\nsource_sha={sha}\nauthority_sha256={authority_sha}\n"
     )
+    launch(
+        root,
+        [
+            "cargo",
+            "rustc",
+            *cargo[2:],
+            "-p",
+            "linura-authorityd",
+            "--features",
+            "s21-display-qualification",
+            "--bin",
+            "linura-authorityd",
+            "--",
+            "-C",
+            "debuginfo=line-tables-only",
+        ],
+        log / "replacement-authority.log",
+        seconds=1800,
+        env={**env, "LINURA_S21_QUALIFICATION_SOURCE_SHA": sha},
+    )
+    replacement = authority / "replacement-authorityd"
+    shutil.copyfile(outputs / qualified.name, replacement)
+    replacement.chmod(0o755)
+    replacement_sha = digest(replacement)
+    if authority_sha == replacement_sha:
+        raise Blocked("S21 executable replacement must change the pinned build digest")
     observer = authority / "stock-loopback"
     launch(
         root,
@@ -815,7 +841,7 @@ def build_bundle(
     )
     return {
         "authority": authority_sha,
-        "standard-authority": digest(release / "linura-authorityd"),
+        "replacement-authority": replacement_sha,
         "observer": observer_sha,
         "compositor": metadata["files"]["Hyprland"]["sha256"],
         "integration": metadata["integration_source_digest"],

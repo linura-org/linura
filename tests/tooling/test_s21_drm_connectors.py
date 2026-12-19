@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from argparse import Namespace
 import base64
+from contextlib import nullcontext
 from copy import deepcopy
 import ctypes
 import hashlib
@@ -12,6 +13,7 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import selectors
 import signal
 import socket
@@ -157,13 +159,13 @@ class LayoutCaseTests(unittest.TestCase):
             substrate_sha256="b" * 64,
             bundle_sha256="c" * 64,
             authority_sha256="d" * 64,
-            standard_authority_sha256="e" * 64,
+            replacement_authority_sha256="e" * 64,
         )
         before = {"pid": 42, "invocation": "1" * 32, "sha256": args.authority_sha256}
         after = {
             "pid": 43,
             "invocation": "2" * 32,
-            "sha256": args.standard_authority_sha256,
+            "sha256": args.replacement_authority_sha256,
         }
         lock = f"session:lock:{boot}:1000:c2:42:{boot}:1"
         case = {
@@ -175,6 +177,12 @@ class LayoutCaseTests(unittest.TestCase):
             "native_bootstrap": {"lock_resource": lock},
             "client_snapshot": {"lock_resource": lock},
             "intent": "original typed material",
+            "marker_sha256": hashlib.sha256(
+                (
+                    f"LNS21Q:1\nsource_sha={SOURCE_SHA}\nboot_id={boot}\n"
+                    f"authority_sha256={args.authority_sha256}\n"
+                ).encode("ascii")
+            ).hexdigest(),
             "replacement_authority": {
                 "source_sha": SOURCE_SHA,
                 "boot_id": boot,
@@ -216,6 +224,8 @@ class LayoutCaseTests(unittest.TestCase):
                 )
 
             self.assertEqual(validate(case), boot)
+            with self.assertRaisesRegex(ValueError, "original marker"):
+                validate(case | {"marker_sha256": "1" * 64})
             for key, wrong in (
                 ("sha256", args.authority_sha256),
                 ("sha256", "9" * 64),
@@ -226,7 +236,7 @@ class LayoutCaseTests(unittest.TestCase):
                 substituted["replacement_authority"]["after"][key] = wrong
                 with (
                     self.subTest(key=key),
-                    self.assertRaisesRegex(ValueError, "standard Authority"),
+                    self.assertRaisesRegex(ValueError, "replacement Authority"),
                 ):
                     validate(substituted)
             changed = deepcopy(case)
@@ -1033,13 +1043,31 @@ class LayoutCaseTests(unittest.TestCase):
                 "Type=wayland\nTimestampMonotonic=51\n"
             ).encode()
 
-        with patch.object(
-            fixture.subprocess,
-            "check_output",
-            side_effect=[b"c1\nc2\n", session("c1", 42), session("c2", 99)],
+        monitor = Mock()
+        monitor.poll.return_value = [(7, select.POLLIN)]
+        flush = Mock(return_value=0)
+        with (
+            patch.object(
+                fixture,
+                "login_notifications",
+                return_value=nullcontext((monitor, flush)),
+            ),
+            patch.object(
+                fixture.subprocess,
+                "check_output",
+                side_effect=[b"", b"c1\nc2\n", session("c1", 42), session("c2", 99)],
+            ),
         ):
             self.assertEqual(fixture.graphical_login(42)["id"], "c1")
+        monitor.poll.assert_called_once()
+        self.assertEqual(flush.call_count, 2)
+
         with (
+            patch.object(
+                fixture,
+                "login_notifications",
+                return_value=nullcontext((monitor, flush)),
+            ),
             patch.object(
                 fixture.subprocess,
                 "check_output",
@@ -1048,6 +1076,19 @@ class LayoutCaseTests(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "multiple active"),
         ):
             fixture.graphical_login(42)
+
+        monitor.poll.return_value = [(7, select.POLLERR)]
+        with (
+            patch.object(
+                fixture,
+                "login_notifications",
+                return_value=nullcontext((monitor, flush)),
+            ),
+            patch.object(fixture.subprocess, "check_output", return_value=b"") as read,
+            self.assertRaisesRegex(RuntimeError, "lost readiness"),
+        ):
+            fixture.graphical_login(42)
+        read.assert_called_once()
 
     def test_journal_fault_checkpoints_real_committed_pages_and_refuses_busy_wal(self):
         import sqlite3
@@ -1362,7 +1403,7 @@ os._exit(0)
             "compositor",
             "integration",
             "authority",
-            "standard-authority",
+            "replacement-authority",
             "executor",
             "observer",
         ):
@@ -1429,7 +1470,7 @@ os._exit(0)
             "compositor",
             "integration",
             "authority",
-            "standard-authority",
+            "replacement-authority",
             "executor",
             "observer",
         ):
@@ -1489,7 +1530,7 @@ os._exit(0)
             "compositor",
             "integration",
             "authority",
-            "standard-authority",
+            "replacement-authority",
             "executor",
             "observer",
         ):

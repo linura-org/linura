@@ -1752,6 +1752,14 @@ jobs:
           authority_sha="$(sha256sum "$staging/authority/linura-authorityd" | cut -d' ' -f1)"
           printf 'LNS21QA:1\nsource_sha=%s\nauthority_sha256=%s\n' "$SOURCE_SHA" "$authority_sha" \
             > "$staging/authority/binding.txt"
+          # Keep display support and source identity, but produce distinct executable bytes.
+          LINURA_S21_QUALIFICATION_SOURCE_SHA="$SOURCE_SHA" \
+            cargo rustc --locked --release -p linura-authorityd --features s21-display-qualification \
+            --target "$RELEASE_TARGET" --target-dir "$LINURA_CARGO_TARGET" \
+            --bin linura-authorityd -- -C debuginfo=line-tables-only
+          install -m 0755 "$release/linura-authorityd" "$staging/authority/replacement-authorityd"
+          replacement_authority_sha="$(sha256sum "$staging/authority/replacement-authorityd" | cut -d' ' -f1)"
+          test "$replacement_authority_sha" != "$authority_sha"
           # A fixed observation-only program for the stock Arch guest. Build
           # once per exact source and never load it on the workflow host.
           observer="$staging/authority/stock-loopback"
@@ -1768,8 +1776,7 @@ jobs:
           install -m 0600 "$staging/runtime.tar" "$bundle"
           printf 'S21_STAGE_BUNDLE=%s\n' "$bundle" >> "$GITHUB_ENV"
           executor_sha="$(sha256sum "$staging/release/linura-executor-session" | cut -d' ' -f1)"
-          standard_authority_sha="$(sha256sum "$staging/release/linura-authorityd" | cut -d' ' -f1)"
-          printf 'S21_STANDARD_AUTHORITY_SHA256=%s\n' "$standard_authority_sha" >> "$GITHUB_ENV"
+          printf 'S21_REPLACEMENT_AUTHORITY_SHA256=%s\n' "$replacement_authority_sha" >> "$GITHUB_ENV"
           printf 'S21_AUTHORITY_SHA256=%s\nS21_EXECUTOR_SHA256=%s\n' "$authority_sha" "$executor_sha" >> "$GITHUB_ENV"
 
       - name: Run real S21 two-output cases in fresh KVM guests
@@ -1867,7 +1874,7 @@ jobs:
               --compositor-sha256 "$(sha256sum "$candidate/Hyprland" | cut -d' ' -f1)" \
               --integration-sha256 "$integration_sha" \
               --authority-sha256 "$S21_AUTHORITY_SHA256" --executor-sha256 "$S21_EXECUTOR_SHA256" \
-              --standard-authority-sha256 "$S21_STANDARD_AUTHORITY_SHA256" \
+              --replacement-authority-sha256 "$S21_REPLACEMENT_AUTHORITY_SHA256" \
               --observer-sha256 "$S21_OBSERVER_SHA256" "$@" > "$directory/verification.json"
           }
           if [[ -n "$S21_DIAGNOSTIC_CASE" ]]; then

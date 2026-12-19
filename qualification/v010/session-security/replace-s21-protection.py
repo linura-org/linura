@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import ctypes
 import importlib.util
 import hashlib
 import json
@@ -28,7 +29,7 @@ PROTECTION = (
 COMPOSITOR = ("linura-s17-session.service", "/usr/bin/Hyprland")
 CONTROL = ("linura-authorityd.service", "/usr/lib/linura/linura-authorityd")
 OWNER_IMAGE = "/usr/lib/linura/linura-security-owner"
-STANDARD_AUTHORITY = Path("/tmp/linura-s17-binaries/linura-authorityd")
+REPLACEMENT_AUTHORITY = Path("/opt/linura-s21-authority/replacement-authorityd")
 REQUEST_DIRECTORY = Path("/var/lib/linura-authority")
 REQUEST_JOURNAL = "approved-requests.sqlite3"
 MAX_JOURNAL = 8 * 1024 * 1024
@@ -71,8 +72,7 @@ def unit_identity(unit: str, image: str) -> dict:
     return {"invocation": fields["InvocationID"], "pid": pid}
 
 
-def graphical_login(pid: int, seat: str = "seat0") -> dict:
-    deadline = time.monotonic() + 10
+def observe_graphical_login(pid: int, seat: str, deadline: float) -> dict | None:
     fields = (
         "Id",
         "User",
@@ -84,71 +84,114 @@ def graphical_login(pid: int, seat: str = "seat0") -> dict:
         "Type",
         "TimestampMonotonic",
     )
-    while time.monotonic() < deadline:
-        rows = (
-            subprocess.check_output(
-                ["/usr/bin/loginctl", "list-sessions", "--no-legend", "--no-pager"],
-                stdin=subprocess.DEVNULL,
-                timeout=min(2, deadline - time.monotonic()),
-            )
-            .decode("ascii")
-            .splitlines()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise RuntimeError("S21 compositor login observation expired")
+    rows = (
+        subprocess.check_output(
+            ["/usr/bin/loginctl", "list-sessions", "--no-legend", "--no-pager"],
+            stdin=subprocess.DEVNULL,
+            timeout=min(2, remaining),
         )
-        if len(rows) > 16:
-            raise RuntimeError("S21 compositor login inventory is ambiguous")
-        observed = None
-        for row in rows:
-            columns = row.split()
-            if not columns or re.fullmatch(r"[a-zA-Z0-9]{1,64}", columns[0]) is None:
-                raise RuntimeError("S21 compositor login identity is malformed")
-            session = columns[0]
+        .decode("ascii")
+        .splitlines()
+    )
+    if len(rows) > 16:
+        raise RuntimeError("S21 compositor login inventory is ambiguous")
+    observed = None
+    for row in rows:
+        columns = row.split()
+        if not columns or re.fullmatch(r"[a-zA-Z0-9]{1,64}", columns[0]) is None:
+            raise RuntimeError("S21 compositor login identity is malformed")
+        session = columns[0]
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("S21 compositor login observation expired")
+        wire = subprocess.check_output(
+            [
+                "/usr/bin/loginctl",
+                "show-session",
+                session,
+                "--no-pager",
+                "--property=" + ",".join(fields),
+            ],
+            stdin=subprocess.DEVNULL,
+            timeout=min(2, remaining),
+        )
+        if len(wire) > 4096:
+            raise RuntimeError("S21 compositor login evidence exceeds its bound")
+        pairs = [line.split("=", 1) for line in wire.decode("ascii").splitlines()]
+        values = dict(pairs)
+        if len(pairs) != len(fields) or set(values) != set(fields):
+            raise RuntimeError("S21 compositor login evidence is incomplete")
+        if values["Leader"] != str(pid) or values["Active"] != "yes":
+            continue
+        if (
+            values["Id"] != session
+            or values["Service"] != "linura-s17-qualification"
+            or values["Remote"] != "no"
+            or values["Type"] != "wayland"
+            or values["Seat"] != seat
+            or re.fullmatch(r"[1-9][0-9]{0,9}", values["User"]) is None
+            or re.fullmatch(r"[1-9][0-9]{0,19}", values["TimestampMonotonic"]) is None
+        ):
+            raise RuntimeError("S21 substituted or unsupported compositor login")
+        if observed is not None:
+            raise RuntimeError("S21 compositor has multiple active local logins")
+        observed = {
+            "id": session,
+            "uid": int(values["User"]),
+            "pid": pid,
+            "seat": values["Seat"],
+            "monotonic_usec": int(values["TimestampMonotonic"]),
+        }
+    return observed
+
+
+@contextmanager
+def login_notifications():
+    systemd = ctypes.CDLL("/usr/lib/libsystemd.so.0")
+    handle = ctypes.c_void_p()
+    systemd.sd_login_monitor_new.argtypes = [
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    for name in ("get_fd", "get_events", "flush", "unref"):
+        getattr(systemd, "sd_login_monitor_" + name).argtypes = [ctypes.c_void_p]
+    systemd.sd_login_monitor_unref.restype = ctypes.c_void_p
+    if systemd.sd_login_monitor_new(b"session", ctypes.byref(handle)) < 0:
+        raise RuntimeError("S21 logind session monitor is unavailable")
+    try:
+        fd = systemd.sd_login_monitor_get_fd(handle)
+        events = systemd.sd_login_monitor_get_events(handle)
+        if fd < 0 or events != select.POLLIN:
+            raise RuntimeError("S21 logind session monitor has unsupported readiness")
+        watcher = select.poll()
+        watcher.register(fd, events)
+        yield watcher, lambda: systemd.sd_login_monitor_flush(handle)
+    finally:
+        systemd.sd_login_monitor_unref(handle)
+
+
+def graphical_login(pid: int, seat: str = "seat0") -> dict:
+    deadline = time.monotonic() + 10
+    # Subscribe before the first snapshot. Drain notifications before sampling
+    # so a change during the read remains queued for the next observation.
+    with login_notifications() as (watcher, flush):
+        while time.monotonic() < deadline:
+            if flush() < 0:
+                raise RuntimeError("S21 logind session monitoring was interrupted")
+            observed = observe_graphical_login(pid, seat, deadline)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise RuntimeError("S21 compositor login observation expired")
-            wire = subprocess.check_output(
-                [
-                    "/usr/bin/loginctl",
-                    "show-session",
-                    session,
-                    "--no-pager",
-                    "--property=" + ",".join(fields),
-                ],
-                stdin=subprocess.DEVNULL,
-                timeout=min(2, remaining),
-            )
-            if len(wire) > 4096:
-                raise RuntimeError("S21 compositor login evidence exceeds its bound")
-            pairs = [line.split("=", 1) for line in wire.decode("ascii").splitlines()]
-            values = dict(pairs)
-            if len(pairs) != len(fields) or set(values) != set(fields):
-                raise RuntimeError("S21 compositor login evidence is incomplete")
-            if values["Leader"] != str(pid) or values["Active"] != "yes":
-                continue
-            if (
-                values["Id"] != session
-                or values["Service"] != "linura-s17-qualification"
-                or values["Remote"] != "no"
-                or values["Type"] != "wayland"
-                or values["Seat"] != seat
-                or re.fullmatch(r"[1-9][0-9]{0,9}", values["User"]) is None
-                or re.fullmatch(r"[1-9][0-9]{0,19}", values["TimestampMonotonic"])
-                is None
-            ):
-                raise RuntimeError("S21 substituted or unsupported compositor login")
+                break
             if observed is not None:
-                raise RuntimeError("S21 compositor has multiple active local logins")
-            observed = {
-                "id": session,
-                "uid": int(values["User"]),
-                "pid": pid,
-                "seat": values["Seat"],
-                "monotonic_usec": int(values["TimestampMonotonic"]),
-            }
-        if observed is not None:
-            if time.monotonic() >= deadline:
-                raise RuntimeError("S21 compositor login observation expired")
-            return observed
-        time.sleep(0.02)
+                return observed
+            readable = watcher.poll(1 + int(remaining * 1000))
+            if not readable:
+                break
+            if any(events != select.POLLIN for _, events in readable):
+                raise RuntimeError("S21 logind session monitoring lost readiness")
     raise RuntimeError("S21 replacement lacks its active local Wayland login")
 
 
@@ -324,7 +367,7 @@ def replace_graphical_seat(provision) -> dict:
             "TTYReset=no\n"
             "TTYVHangup=no\n"
             "UnsetEnvironment=XDG_VTNR AQ_NO_KMS_REQUIREMENT\n"
-            "Environment=XDG_SEAT=seat-s21\n"
+            "Environment=XDG_SEAT=seat-s21 XDG_VTNR=0\n"
         )
     provision.command(systemctl, "daemon-reload")
     provision.command("/usr/bin/udevadm", "settle", "--timeout=5")
@@ -337,12 +380,16 @@ def replace_graphical_seat(provision) -> dict:
     seat = provision.command(
         loginctl, "show-seat", "seat-s21", "--property=ActiveSession", "--value"
     )
+    vt = provision.command(
+        loginctl, "show-session", new_login["id"], "--property=VTNr", "--value"
+    )
     properties = provision.command(
         "/usr/bin/udevadm", "info", "--query=property", "--path=" + str(card)
     ).splitlines()
     stage("new-compositor")
     if (
         seat != new_login["id"]
+        or vt != "0"
         or [row for row in properties if row.startswith("ID_SEAT=")]
         != ["ID_SEAT=seat-s21"]
         or drm.connector_rows() != (device, connectors)
@@ -364,21 +411,11 @@ def replace_graphical_seat(provision) -> dict:
 def replace_authority_build(provision, qualified_digest: str) -> dict:
     unit, image = CONTROL
     installed = Path(image)
-    # The bundle stager owns this root-private child of the sticky guest tmp.
-    # The requested fault accepts no path or executable from the SSH client.
-    for path, mode in (
-        (STANDARD_AUTHORITY.parent.parent, 0o1777),
-        (STANDARD_AUTHORITY.parent, 0o700),
-    ):
-        info = path.lstat()
-        if (
-            not stat.S_ISDIR(info.st_mode)
-            or info.st_uid != 0
-            or stat.S_IMODE(info.st_mode) != mode
-        ):
-            raise RuntimeError("S21 standard authority bundle directory is untrusted")
+    # The exact bundle stager owns this immutable guest directory. The
+    # replacement never accepts a path or executable from the transport.
+    provision.require_root_file(REPLACEMENT_AUTHORITY)
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-    with os.fdopen(os.open(STANDARD_AUTHORITY, flags), "rb") as source:
+    with os.fdopen(os.open(REPLACEMENT_AUTHORITY, flags), "rb") as source:
         info = os.fstat(source.fileno())
         if (
             not stat.S_ISREG(info.st_mode)
@@ -387,7 +424,7 @@ def replace_authority_build(provision, qualified_digest: str) -> dict:
             or stat.S_IMODE(info.st_mode) != 0o755
             or not 0 < info.st_size <= provision.S21_AUTHORITY_MAX_BYTES
         ):
-            raise RuntimeError("S21 standard authority executable is untrusted")
+            raise RuntimeError("S21 replacement authority executable is untrusted")
         before = unit_identity(unit, image)
         with installed.open("rb") as executable:
             if (
@@ -407,7 +444,7 @@ def replace_authority_build(provision, qualified_digest: str) -> dict:
                 while remaining:
                     chunk = source.read(min(remaining, 64 * 1024))
                     if not chunk:
-                        raise RuntimeError("S21 standard authority was truncated")
+                        raise RuntimeError("S21 replacement authority was truncated")
                     digest.update(chunk)
                     target.write(chunk)
                     remaining -= len(chunk)
@@ -417,12 +454,14 @@ def replace_authority_build(provision, qualified_digest: str) -> dict:
                     or end.st_size != info.st_size
                     or end.st_ctime_ns != info.st_ctime_ns
                 ):
-                    raise RuntimeError("S21 standard authority changed during staging")
-                standard_digest = digest.hexdigest()
+                    raise RuntimeError(
+                        "S21 replacement authority changed during staging"
+                    )
+                replacement_digest = digest.hexdigest()
                 os.fchmod(target.fileno(), 0o755)
                 target.flush()
                 os.fsync(target.fileno())
-            if standard_digest == qualified_digest:
+            if replacement_digest == qualified_digest:
                 raise RuntimeError(
                     "S21 build replacement requires two different executables"
                 )
@@ -468,16 +507,17 @@ def replace_authority_build(provision, qualified_digest: str) -> dict:
         after = unit_identity(unit, image)
         with installed.open("rb") as executable:
             if (
-                hashlib.file_digest(executable, "sha256").hexdigest() != standard_digest
+                hashlib.file_digest(executable, "sha256").hexdigest()
+                != replacement_digest
                 or before["invocation"] == after["invocation"]
                 or before["pid"] == after["pid"]
             ):
                 raise RuntimeError(
-                    "S21 standard authority replacement differs from its staged image"
+                    "S21 replacement authority replacement differs from its staged image"
                 )
     return {
         "before": before | {"sha256": qualified_digest},
-        "after": after | {"sha256": standard_digest},
+        "after": after | {"sha256": replacement_digest},
     }
 
 
