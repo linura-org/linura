@@ -490,10 +490,6 @@ class V010ShellRuntimeQualificationTests(unittest.TestCase):
                 image_fixture.write_bytes(
                     b"invalid download" if state == "bad-download" else payload
                 )
-                checksum_fixture = root / "official.SHA256"
-                checksum_fixture.write_text(
-                    f"{digest}  official.qcow2\n", encoding="utf-8"
-                )
                 if state == "symlink":
                     cached.symlink_to(image_fixture)
                 elif state not in ("miss", "bad-download"):
@@ -506,10 +502,10 @@ class V010ShellRuntimeQualificationTests(unittest.TestCase):
                 curl.write_text(
                     f"#!{sys.executable}\n"
                     "import os, pathlib, shutil, sys\n"
-                    "kind = 'CHECKSUM' if sys.argv[-1] == os.environ['BASE_IMAGE_CHECKSUM_URL'] else 'IMAGE'\n"
-                    "shutil.copyfile(os.environ['MOCK_' + kind], sys.argv[sys.argv.index('--output') + 1])\n"
+                    "assert sys.argv[-1] == os.environ['BASE_IMAGE_DOWNLOAD_URL']\n"
+                    "shutil.copyfile(os.environ['MOCK_IMAGE'], sys.argv[sys.argv.index('--output') + 1])\n"
                     "with pathlib.Path(os.environ['MOCK_CALLS']).open('a') as log:\n"
-                    "    log.write(kind + '\\n')\n",
+                    "    log.write('IMAGE\\n')\n",
                     encoding="utf-8",
                 )
                 curl.chmod(0o700)
@@ -524,9 +520,10 @@ class V010ShellRuntimeQualificationTests(unittest.TestCase):
                         "LINURA_WORK_DIR": str(work),
                         "GITHUB_ENV": str(root / "env"),
                         "BASE_IMAGE_URL": "https://fixture.invalid/official.qcow2",
-                        "BASE_IMAGE_CHECKSUM_URL": "https://fixture.invalid/official.SHA256",
+                        "BASE_IMAGE_CHECKSUM_URL": "https://fixture.invalid/official.qcow2.SHA256",
+                        "BASE_IMAGE_DOWNLOAD_URL": "https://fixture.invalid/archive/official.qcow2",
+                        "BASE_IMAGE_SHA256": digest,
                         "MOCK_IMAGE": str(image_fixture),
-                        "MOCK_CHECKSUM": str(checksum_fixture),
                         "MOCK_CALLS": str(calls),
                     },
                     capture_output=True,
@@ -534,20 +531,26 @@ class V010ShellRuntimeQualificationTests(unittest.TestCase):
                     timeout=10,
                     check=False,
                 )
-                if state in ("symlink", "retained", "bad-download"):
+                if state in ("symlink", "retained", "bad-download", "corrupt"):
                     self.assertNotEqual(result.returncode, 0)
                     if state == "retained":
                         self.assertEqual(destination.read_bytes(), b"retained guest")
                     else:
                         self.assertFalse(destination.exists())
+                    if state == "bad-download":
+                        self.assertFalse(cached.exists())
+                        self.assertEqual(list(cache.iterdir()), [])
+                    if state == "corrupt":
+                        self.assertEqual(cached.read_bytes(), b"corrupt cache")
+                        self.assertFalse(calls.exists())
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(destination.read_bytes(), payload)
                     self.assertEqual(cached.read_bytes(), payload)
                     self.assertNotEqual(destination.stat().st_ino, cached.stat().st_ino)
-                    self.assertEqual(
-                        "IMAGE" in calls.read_text().splitlines(), state != "hit"
-                    )
+                    self.assertEqual(calls.exists(), state == "miss")
+                    if calls.exists():
+                        self.assertEqual(calls.read_text().splitlines(), ["IMAGE"])
 
     def test_prepared_substrate_copy_steps_preserve_existing_destinations(self) -> None:
         workflow = (

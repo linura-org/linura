@@ -4,6 +4,7 @@
 #include "native_scale.h"
 
 #include <cassert>
+#include <functional>
 #include <limits>
 #include <stdexcept>
 
@@ -31,13 +32,14 @@ class Fixture final : public Backend
                      true,
                      false}},
                    Coverage::Unlocked};
-    int writes = 0;
+    unsigned writes = 0;
     bool available = true, acknowledge = true, throwWrite = false, performWrite = true;
     ClockSample now = Start;
     bool expireAfterWrite = false;
     bool permitInhibitor = true, inhibited = false, changeDuringInhibition = false;
     unsigned inhibitorReleases = 0;
     unsigned restores = 0;
+    std::function<void(unsigned, std::size_t)> afterHeadWrite;
     bool ownedStateRestored = true;
     [[nodiscard]] bool restoredOwnedState() override
     {
@@ -79,8 +81,11 @@ class Fixture final : public Backend
         if (expireAfterWrite)
             now.bootMs = 65'000;
         if (performWrite) {
-            for (std::size_t i = 0; i < layout.size(); ++i)
+            for (std::size_t i = 0; i < layout.size(); ++i) {
                 facts.heads[i].current = layout[i];
+                if (afterHeadWrite)
+                    afterHeadWrite(writes, i);
+            }
         }
         if (throwWrite)
             throw std::runtime_error("injected native reply loss");
@@ -775,6 +780,46 @@ void failedProtectedRestorationNeverReplaysOrReleasesItsFence()
     assert(native.inhibited && native.inhibitorReleases == 0 && protection->releases == 0);
 }
 
+void partialApplyAndCompensationKeepTheirOriginalProtection()
+{
+    using Phase = DisplayTransaction::Phase;
+    for (const unsigned interruptedWrite : {1U, 2U}) {
+        Fixture native;
+        const auto baseline = native.baseline();
+        const auto desired = native.desired();
+        auto protection = std::make_shared<Test::MutationFixture>();
+        protection->restorePresented = false;
+        native.afterHeadWrite = [&](unsigned write, std::size_t index) {
+            if (write != interruptedWrite || index != 0)
+                return;
+            assert(native.inhibited && protection->releases == 0);
+            assert(protection->ends == write - 1);
+            const Layout partial =
+                write == 1 ? Layout{desired[0], baseline[1]} : Layout{baseline[0], desired[1]};
+            assert(native.baseline() == partial);
+            throw std::runtime_error("injected inter-output reply loss");
+        };
+        auto attempt = DisplayTransaction::start(native, Bound, baseline, desired, native.facts,
+                                                 Start, protection);
+        assert(attempt && native.inhibited);
+        if (interruptedWrite == 2) {
+            assert(attempt->phase() == Phase::Pending);
+            attempt->restore();
+            assert(attempt->phase() == Phase::RecoveryFailed);
+        } else {
+            assert(attempt->phase() == Phase::Restoring);
+            assert(native.baseline() == baseline);
+        }
+        assert(!attempt->confirm(Bound, Start));
+        attempt->restore();
+        attempt->tick(Start);
+        assert(attempt->phase() != Phase::Restored && attempt->fenced());
+        assert(native.writes == 2 && native.restores == 1 && protection->ends == 2);
+        attempt.reset();
+        assert(native.inhibited && native.inhibitorReleases == 0 && protection->releases == 0);
+    }
+}
+
 void scenePreparationCannotRenewTheDispatchBudget()
 {
     Fixture native;
@@ -870,4 +915,5 @@ int main()
     lockedRestoreWaitsForTheOutstandingFlipOnlyBeforeDispatch();
     stalledFlipOrChangedInventoryCannotWriteOrClaimRestoration();
     failedProtectedRestorationNeverReplaysOrReleasesItsFence();
+    partialApplyAndCompensationKeepTheirOriginalProtection();
 }

@@ -1180,7 +1180,7 @@ os._exit(0)
         ).read_text(encoding="utf-8")
         self.assertIn(load, launcher)
         self.assertIn(
-            'grep -Fxq -- "$case_id" <<< "$case_inventory" || exit 2', launcher
+            'grep -Fxq -- "$case_id" <<<"$case_inventory" || exit 2', launcher
         )
 
     def test_launcher_refuses_multiline_case_names_before_guest_work(self):

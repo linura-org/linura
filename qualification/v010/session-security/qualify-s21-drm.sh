@@ -9,7 +9,7 @@ case_id="${1:-kernel-connector}"
 [[ "$case_id" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || exit 2
 layout_scope=()
 if [[ $# == 2 && "$case_id" == unlocked-two-output-apply-keep &&
-    ( "$2" == --diagnostic-unlocked || "$2" == --diagnostic-ordinary-release ) ]]; then
+    ("$2" == --diagnostic-unlocked || "$2" == --diagnostic-ordinary-release) ]]; then
     layout_scope+=("$2")
 else
     [[ $# -le 1 ]]
@@ -22,7 +22,7 @@ if [[ "$case_id" == kernel-connector ]]; then
     bundle_sha=""
 else
     case_inventory="$(python3 -I -S qualification/v010/session-security/qualify-s21-layout.py --list-cases)"
-    grep -Fxq -- "$case_id" <<< "$case_inventory" || exit 2
+    grep -Fxq -- "$case_id" <<<"$case_inventory" || exit 2
     : "${S21_STAGE_BUNDLE:?}"
     [[ "$S21_STAGE_BUNDLE" == "$LINURA_WORK_DIR/s21-layout-bundle.tar" &&
         -f "$S21_STAGE_BUNDLE" && ! -L "$S21_STAGE_BUNDLE" ]]
