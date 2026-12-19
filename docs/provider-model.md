@@ -34,7 +34,7 @@ Operation class is a trusted Linura semantic contract, not provider-owned metada
 
 A provider/observer may perform a narrow probe against its authoritative upstream subsystem. Cross-provider fan-out, global retry policy, query deadlines, cancellation, concurrency limits, admission control, query coalescing, cache policy, backpressure, partial-result policy and aggregate resource budgets belong to Linura's control-plane query orchestration rather than to individual providers.
 
-The current `Observer` interface is intentionally small and synchronous. ADR 0017 defines the boundary for a future context-query runtime without requiring a speculative runtime today. When that runtime is introduced, it may wrap or evolve observer calls to carry explicit budgets/cancellation while preserving the existing authority and freshness semantics.
+The `Observer` interface is synchronous. Deadline-aware observation methods accept an absolute monotonic deadline from Control. The Linux display and logind adapters use the deadline to stop waiting for native replies, and Control discards late results. Concurrent observations limit outstanding work. When an observer cannot cancel a synchronous read, that worker remains occupied until the read exits. These limits preserve the authority and freshness rules defined by ADR 0017.
 
 The probe boundary should remain narrow and stable: semantic request/result types cross it, while D-Bus objects, file descriptors, sockets, process/session handles and other implementation-specific handles remain provider-owned and lifetime-bounded. They are not portable Linura resource identities.
 

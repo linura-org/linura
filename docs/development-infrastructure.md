@@ -27,6 +27,10 @@ sequential Qt component builds. The
 boundaries without installing, mounting, deleting or accepting evidence. Resource
 and physical-migration limitations remain explicit operator responsibilities.
 
+[Focused development qualification](development-qualification.md) provides
+local defect checks, individual disposable S21 guest cases and diagnostic replay
+before the final integrated runs.
+
 ## Canonical entry point
 
 ```bash
@@ -34,6 +38,14 @@ cargo xtask check
 ```
 
 This checks Rust formatting, pinned Ruff Python lint and repository-wide formatting, Clippy, workspace tests, repository invariants, and structured asset validation. Additional commands expose acceptance scenarios and build plans without requiring contributors to memorize implementation-specific scripts.
+
+The test profile compiles SHA-256, transaction digests and SQLite integrity code
+at optimization level 2, with debug assertions and overflow checks explicitly
+enabled. Complete authenticated-history scans must fit the same real-clock
+freshness windows used by production. This exercises their computational cost
+without widening deadlines, caching away integrity checks or skipping cases.
+Control and test harnesses retain their ordinary debug settings; release build
+settings are unchanged.
 
 The canonical tooling test suite is discovered in full, then partitioned by
 module into up to two isolated Python workers (bounded by available CPU affinity).
@@ -291,6 +303,51 @@ own reviewed endpoint and access contract, while retaining the repository SHA,
 HTTPS restrictions, fresh guest identity and fail-closed checks. Do not mix
 qualification inputs with qualification-evidence buckets.
 
+## v0.6 VM accelerator and S21 fault-matrix observability
+
+The v0.6 managed-lifecycle qualification on GitHub-hosted Ubuntu x86_64 uses
+**explicit KVM** instead of QEMU TCG software emulation. This is a qualification
+*execution-substrate* change, not permission to modify native effects or remove
+tests. The job exclusively owns its disposable `/dev/kvm` access and checks the
+opened KVM character device and kernel API version **before** image retrieval,
+toolchain setup or any expensive build. A runner without usable KVM fails the
+infrastructure prerequisite; do **not** silently downgrade to TCG, change
+matrix acceptance or claim a qualified guest.
+
+The QEMU launch remains explicit (`--accel kvm`) and source-bound. The guest
+disk and cloud-init identities remain per-run disposable, with the original
+Ubuntu image hash and independent post-effect/SQLite evidence requirements.
+The record retains the requested accelerator; QEMU cannot start with the
+specified KVM accelerator if the host cannot create the VM.
+
+The qualification-execution envelope binds this v0.6 lane to the separately
+reviewed `ubuntu_24_04_qemu_kvm` guest profile (version 2), including the
+independently captured `virtualization=kvm` result and explicit
+`VM_ACCELERATION=kvm`. Other Ubuntu qualification lanes remain pinned to
+their established `ubuntu_24_04_qemu`/TCG profile. An old or substituted
+guest profile fails envelope validation; a successful guest test alone cannot
+overrule this identity binding.
+
+After native guest service installation, the host must not use a
+`Type=dbus` service name or `systemctl is-active` as proof that its object
+server is ready. The v0.6 guest checks the actual required Authority1 and
+Executor.Systemd1 methods, pins each independent D-Bus name owner throughout
+readiness, and rejects changed ownership, stopped units and incorrect
+interfaces immediately. Only startup-time transport nonresponse is retried
+under a bounded method-call budget; failure to obtain a real contract proof
+fails qualification and retains diagnostics, never a synthetic pass.
+
+The S21 guest regression retains three mandatory executions: 78 sequential
+fault tests, 78 two-thread concurrent tests and the original 11-case regression.
+The nested ordinary handoff test executes all 33 fault scenarios without
+injecting progress messages into the canonical Rust test-harness transcript.
+The independent evidence verifier requires exactly one intact harness result
+per reviewed test and rejects malformed or missing results. Performance
+measurements belong in a separately retained diagnostic stream, not in the
+accepted test transcript. This v0.6 VM does not replace S21 Level A actual-
+display acceptance, Level B interactive qualification or Level C/Q11 physical
+workstation tests.
+
 ## Dependency-input caching
 
 Canonical CI follows the same cache-authority boundary as the prepared v0.10 runtime substrate: caches accelerate immutable prerequisites but never become correctness authority. Repository-owned composite actions may retain Cargo registry/git inputs and Ubuntu package payloads only. Cache identities bind the reviewed implementation plus exact dependency/toolchain or runner-package resolution state; broad restore keys are forbidden.
@@ -301,7 +358,22 @@ The machine-readable policy is `.github/actions/dependency-input-cache-policy.to
 
 The canonical CI job and step structure is also verified: conditional, skipped or failure-suppressed builds and checks cannot silently satisfy the policy. The QML source-build script has its own reviewed fingerprint; ordinary unrelated CI changes do not require re-pinning it. A fingerprint update requires a deliberate code and adversarial review, not automatic acceptance.
 
-Cache bytes are untrusted: the cache service does not sign the stored content. APT validates package integrity against signed repository metadata during normal installation, while Cargo continues to enforce the lockfile and crate checksums. Pull-request caches are scoped to their merge refs and do not automatically accelerate unrelated PRs; a trusted default-branch run can warm shared inputs.
+Cache bytes are untrusted. APT validates package integrity against signed
+repository metadata during normal installation. The existing Cargo input cache
+action, Codex setup, and dependency-only maintenance share the all-target locked
+metadata and archive verifier. It checks each registry archive SHA-256 against
+`Cargo.lock` in the registry selected by Cargo, including on a warm cache hit.
+An independent offline resolution must cover the entire external lockfile
+inventory. CI caches only the Cargo registry index, archives and Git object
+database, and extracts and builds dependencies on the exact checkout.
+Pull-request caches are scoped to their merge refs and do not automatically
+accelerate unrelated PRs. A trusted default-branch run can warm shared inputs.
+
+Dependency-input maintenance disables Cargo's automatic cleanup for its own
+invocation. The host retains its existing shared-cache cleanup policy. Run
+dependency-only maintenance after a lockfile change or before reusing a cache
+subject to eviction. An offline preflight fails if an input is missing or its
+archive checksum has changed.
 
 The routing report sets `qualification_evidence` to false. Qualified records
 must independently bind the exact source SHA, environment/image and toolchain,

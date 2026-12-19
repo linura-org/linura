@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "v010-s21-approved-request-inventory-seal",
+  "introduced_in": "0.10.0",
+  "scope": "system",
+  "reversible": false,
+  "requires_snapshot": true,
+  "preconditions": [
+    "preserve the released LNRT transaction database and version 1 LNRQ approved-request journals",
+    "initialize LNRQ version 2 only in a fresh journal with the exact schema and an independently provisioned integrity key",
+    "authenticate the entire ordered row set and append each row and its updated seal in one verified durable transaction",
+    "refuse complete-inventory claims on version 1 journals because individual authenticated rows cannot establish historical completeness",
+    "preserve existing authenticated version 1 reads and writes without inventing an upgrade or reconstructing absent references",
+    "keep shared-reference retirement and archival unavailable without separate complete authenticated closure and current managed authorization"
+  ]
+}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -81,6 +82,19 @@ def assistive(phase):
     }
 
 
+def display_admission():
+    return {
+        "schema_version": 1,
+        "claim": "native-display-owner-admission-predicate-cases-only",
+        "native_owner_pid": 123,
+        "native_owner_uid": 1000,
+        "native_owner_invocation": LOCK.split(":")[6].replace("-", ""),
+        "checks": dict.fromkeys(sorted(runner.DISPLAY_ADMISSION_CHECKS), True),
+        "s21_2_complete": False,
+        "release_support_promotion": False,
+    }
+
+
 class FakeGuest:
     def __init__(self, fail_at=None):
         self.commands = []
@@ -108,8 +122,12 @@ class FakeGuest:
         if command.endswith("clear-response"):
             self.configured = False
         args = command.split()
+        if args[-1] == "own-session-lock":
+            return wire({"resource": LOCK})
         if command.startswith(runner.ASSISTIVE_COMMAND):
             return json.dumps(assistive(args[-1])).encode("ascii")
+        if command == runner.DISPLAY_ADMISSION_COMMAND:
+            return json.dumps(display_admission()).encode("ascii")
         if command.endswith("/usr/bin/hyprctl -i 0 -j monitors all"):
             monitors = [
                 {
@@ -668,7 +686,7 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
         report = runner.qualify(guest, Mock(), LOCK, SOURCE)
         self.assertTrue(all(report["checks"].values()))
         self.assertEqual(guest.maximum_failures, 2)
-        self.assertEqual(guest.authenticated_after_failure, 2)
+        self.assertEqual(guest.authenticated_after_failure, 3)
         self.assertFalse(any("faillock" in command for command in guest.commands))
 
     def test_native_cooldown_wait_tracks_the_production_failure_boundary(self):
@@ -760,6 +778,13 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
             self.assertEqual(
                 runner.failure_categories(b"private-wire-marker"), "unclassified"
             )
+            self.assertEqual(
+                runner.failure_categories(
+                    b"S21 replacement stage journal-checkpoint\n"
+                    b"S21 replacement stage private-wire-marker\n"
+                ),
+                "s21-replacement-journal-checkpoint",
+            )
             for category, marker in (
                 (
                     "native-auth-denied",
@@ -802,6 +827,14 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
         self,
     ):
         for category, marker in (
+            (
+                "native-power-other-session",
+                "deterministic planning failed: machine power operation affects another user session",
+            ),
+            (
+                "native-power-unavailable",
+                "deterministic planning failed: native power operation is unavailable",
+            ),
             (
                 "native-suspend-sample-changed",
                 "native suspend state changed during observation",
@@ -997,13 +1030,15 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
             for index, command in enumerate(guest.commands)
             if index > 0 and command == runner.ASSISTIVE_COMMAND + "locked"
         ][1:]  # The initial locked presentation is independently checked too.
-        self.assertEqual(len(returned_to_lock), 6)
+        self.assertEqual(len(returned_to_lock), 8)
         for command, expected in zip(
             returned_to_lock,
             (
                 "/usr/bin/hyprctl -i 0 -j monitors all",
                 "unlock-session s17-native-account-locked-",
                 "configure-protective-lock enable ",
+                "/usr/bin/hyprctl -i 0 -j monitors all",
+                "own-session-lock",
                 "configure-protective-lock revoke ",
                 "unlock-session s17-native-cancel-",
                 "unlock-session s17-native-incorrect-",
@@ -1031,7 +1066,7 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
         self.assertTrue(supplied[4] == response, "final unlock response differs")
         self.assertEqual(
             [call.args[0] for call in self.sleep.call_args_list],
-            [runner.NATIVE_DENIAL_SETTLE_SECONDS] * 3,
+            [runner.NATIVE_DENIAL_SETTLE_SECONDS] * 4,
         )
         self.assertGreater(runner.NATIVE_DENIAL_SETTLE_SECONDS, 5)
         self.assertIs(report["s17_complete"], False)
@@ -1051,6 +1086,12 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
             },
         )
         self.assertEqual(set(report["assistive_probes"]), {"locked", "unlock-prompt"})
+        self.assertEqual(report["native_display_admission"], display_admission())
+        self.assertTrue(
+            report["checks"][
+                "native-display-owner-supervision-admitted-and-same-uid-denied"
+            ]
+        )
         self.assertEqual(
             report["compositor_output_context"]["during-hotplug"]["count"], 2
         )
@@ -1059,6 +1100,15 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
             report["compositor_output_context"]["after-recovery"],
         )
         self.assertIsNone(guest.output_name)
+        self.assertTrue(
+            report["checks"][
+                "output-hotplug-cancels-protected-authentication-without-release"
+            ]
+        )
+        self.assertEqual(
+            report["compositor_output_context"]["authentication-after-hotplug"],
+            report["compositor_output_context"]["after-recovery"],
+        )
         runner.require_same_retained_effect(
             report["receipts"]["lock"], report["receipts"]["lock-recovery"]
         )
@@ -1314,6 +1364,187 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
             identity.chmod(0o644)
             with self.assertRaises(RuntimeError):
                 runner.Guest(identity)
+
+    def test_runner_waits_for_exit_without_polling_closed_output_pipes(self):
+        class OutputSelector(runner.selectors.DefaultSelector):
+            def select(self, timeout=None):
+                if not self.get_map():
+                    raise AssertionError("polled after both output pipes closed")
+                return super().select(timeout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            identity = Path(directory) / "component-identity"
+            identity.touch(mode=0o600)
+            guest = runner.Guest(identity)
+            stdout_read, stdout_write = os.pipe()
+            stderr_read, stderr_write = os.pipe()
+            os.write(stdout_write, b"bounded\n")
+            os.close(stdout_write)
+            os.close(stderr_write)
+            process = Mock(returncode=None, stdin=None)
+            with (
+                os.fdopen(stdout_read, "rb") as stdout,
+                os.fdopen(stderr_read, "rb") as stderr,
+            ):
+                process.stdout = stdout
+                process.stderr = stderr
+                process.poll.side_effect = lambda: process.returncode
+
+                def wait(timeout):
+                    self.assertGreater(timeout, 0)
+                    process.returncode = 0
+                    return 0
+
+                process.wait.side_effect = wait
+                with (
+                    patch.object(runner.subprocess, "Popen", return_value=process),
+                    patch.object(runner.selectors, "DefaultSelector", OutputSelector),
+                ):
+                    self.assertEqual(guest.run("component-only"), b"bounded\n")
+                process.kill.assert_not_called()
+
+    def test_denial_mismatch_keeps_only_the_closed_reason(self):
+        with tempfile.TemporaryDirectory() as directory:
+            identity = Path(directory) / "component-identity"
+            identity.touch(mode=0o600)
+            guest = runner.Guest(identity)
+            guest.ssh = [
+                sys.executable,
+                "-c",
+                "import sys; sys.stderr.write("
+                "'native display restoration readiness expired: private-wire-marker'); "
+                "raise SystemExit(1)",
+            ]
+            with self.assertRaises(RuntimeError) as caught:
+                guest.run(
+                    "component-only",
+                    expect_failure=True,
+                    expected_failure_text=b"native owner refused the scoped interaction",
+                )
+            self.assertIn(
+                "categories=display-restoration-readiness-expired",
+                str(caught.exception),
+            )
+            self.assertNotIn("private-wire-marker", str(caught.exception))
+            self.assertEqual(
+                runner.failure_categories(
+                    b"independent verification failed: "
+                    b"ordinary release evidence expired during durable preparation"
+                ),
+                "verification,ordinary-release-prepare-evidence-expired",
+            )
+            self.assertEqual(
+                runner.failure_categories(
+                    b"independent verification failed: "
+                    b"ordinary release refused at root-after-evidence private-wire-marker"
+                ),
+                "verification,ordinary-release-root-after-evidence",
+            )
+            self.assertEqual(
+                runner.failure_categories(
+                    b"independent verification failed: "
+                    b"ordinary release refused at private-wire-marker"
+                ),
+                "verification",
+            )
+
+    def test_ordinary_handoff_diagnostics_use_only_exact_source_stages(self):
+        for stage, suffix in (
+            ("display.ordinary-release.observe", ",ordinary-handoff-root-read"),
+            ("display.ordinary-handoff.observe", ",ordinary-handoff-frame-read"),
+            ("post-read durable history", ",ordinary-handoff-history"),
+            ("display.ordinary-release.observe-private", ""),
+            ("private-wire-marker", ""),
+        ):
+            error = (
+                "independent verification failed: "
+                f"ordinary handoff unavailable at {stage}; no completion authority"
+            ).encode("ascii")
+            self.assertEqual(runner.failure_categories(error), "verification" + suffix)
+
+    def test_ordinary_power_diagnostics_distinguish_input_and_history(self):
+        for detail, category in (
+            (
+                "ordinary release refused at power-input-not-drained",
+                "ordinary-release-power-input-not-drained",
+            ),
+            (
+                "ordinary current completion unavailable at retained completion preparation; no completion authority",
+                "ordinary-current-preparation",
+            ),
+            (
+                "ordinary current completion unavailable at private marker; no completion authority",
+                "",
+            ),
+        ):
+            wire = f"independent verification failed: {detail}".encode("ascii")
+            self.assertEqual(
+                runner.failure_categories(wire),
+                ",".join(filter(None, ("verification", category))),
+            )
+
+    def test_focused_display_timing_accepts_only_bounded_journal_stages(self):
+        stage = "control-ordinary-transferring"
+        row = {
+            "MESSAGE": "linura-s21-display: " + stage,
+            "__MONOTONIC_TIMESTAMP": "1012500",
+            "_CMDLINE": "private arguments",
+        }
+
+        def parse(value):
+            return fixture.timed_display_stage(json.dumps(value).encode("ascii"))
+
+        self.assertEqual(parse(row), (stage, 1012))
+        for value in (
+            [],
+            dict(row, MESSAGE="linura-s21-display: arbitrary"),
+            dict(row, MESSAGE=[row["MESSAGE"]]),
+            dict(row, __MONOTONIC_TIMESTAMP="1012500\nsecret"),
+            dict(row, __MONOTONIC_TIMESTAMP="9" * 13),
+            dict(row, __MONOTONIC_TIMESTAMP=1012500),
+        ):
+            self.assertIsNone(parse(value))
+
+    def test_polkit_uevent_probe_correlates_only_bounded_pid_one_activations(self):
+        helper = {
+            "UNIT": "polkit-agent-helper@01-test.service",
+            "_PID": "1",
+            "__MONOTONIC_TIMESTAMP": "11",
+        }
+        raw = json.dumps(helper).encode("ascii")
+        self.assertEqual(fixture.helper_starts(raw, 10, 12), 1)
+        self.assertEqual(fixture.helper_starts(raw, 12, 14), 0)
+        for invalid in (
+            raw + b"\n" + raw,
+            json.dumps(dict(helper, _PID="91")).encode("ascii"),
+            json.dumps(dict(helper, UNIT="other.service")).encode("ascii"),
+        ):
+            with self.assertRaises(RuntimeError):
+                fixture.helper_starts(invalid, 10, 12)
+
+        listener = Mock()
+        listener.recvmsg.side_effect = [
+            BlockingIOError,
+            (b"SEQNUM=102\0", [], 0, (0, 1)),
+            BlockingIOError,
+        ]
+        observer = fixture.PolkitUeventProgress(listener)
+        with (
+            patch.object(fixture, "kernel_watermark", side_effect=[100, 103]),
+            patch.object(fixture.time, "monotonic_ns", side_effect=[10_000, 12_000]),
+            patch.object(
+                fixture.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, raw),
+            ),
+            patch("builtins.print") as output,
+        ):
+            observer.step("control-polkit-request")
+            observer.step("control-display-consumed")
+        output.assert_called_once_with(
+            "S21 Polkit uevent diagnostic apply helpers=1 global=3 visible=1 missing=2",
+            flush=True,
+        )
 
     def test_completion_requires_exact_managed_identity_stages_and_freshly_verified_result(
         self,

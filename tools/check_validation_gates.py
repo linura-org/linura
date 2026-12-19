@@ -39,6 +39,7 @@ SPECIALIZED = {
             "scripts/lib/codex_source_state.sh",
             "scripts/lib/bootstrap_rustup.sh",
             "tools/codex/doctor.py",
+            "tools/codex/cargo_inputs.py",
             "tools/codex/native.py",
             "tools/codex/native_install.py",
             "tools/codex/native-profiles.toml",
@@ -46,6 +47,7 @@ SPECIALIZED = {
             "tools/check_toolchain_env.py",
             "tests/tooling/test_toolchain_env.py",
             "tests/tooling/test_codex_readiness.py",
+            "tests/tooling/test_codex_cargo_inputs.py",
             "tests/tooling/test_codex_native.py",
             "bindings/python/build-requirements.lock",
             "rust-toolchain.toml",
@@ -134,11 +136,42 @@ SPECIALIZED = {
         ".github/workflows/v010-qualification.yml",
         (
             "apps/linura-shell/bridge/CMakeLists.txt",
+            "apps/linura-hyprland-display/CMakeLists.txt",
+            "contracts/hyprland-display-integration.toml",
+            "tools/hyprland_display_source.py",
+            "contracts/s21-hyprland-build-environment.toml",
+            "tools/hyprland_display_environment.py",
+            "tools/arch_qualification_package_inputs.py",
+            "tests/tooling/test_arch_qualification_package_inputs.py",
+            "tools/hyprland_display_build.py",
+            "tools/qualification_base_image.py",
+            "tests/tooling/test_qualification_base_image.py",
+            "tools/hyprland_display_candidate.py",
+            "tools/qualification_build_artifacts.py",
+            "tools/codex/native-profiles.toml",
+            "tools/codex/native.py",
+            "tests/tooling/test_codex_readiness.py",
+            "tests/tooling/test_codex_native.py",
+            "tests/tooling/test_hyprland_display_environment.py",
+            "tests/tooling/test_hyprland_display_build.py",
+            "tests/tooling/test_hyprland_display_candidate.py",
+            "tests/tooling/test_hyprland_display_source.py",
             "contracts/v010-workstation-slices.toml",
             "qualification/v010/shell-runtime/run-shell-runtime.sh",
             "qualification/v010/shell-runtime/native-keyboard.c",
             "tools/verify_tray_keyboard.py",
             "tests/tooling/test_native_keyboard.py",
+            "qualification/v010/session-security/display_console.py",
+            "qualification/v010/session-security/s21_drm_connectors.py",
+            "qualification/v010/session-security/qualify-s21-drm.sh",
+            "qualification/v010/session-security/qualify-s21-layout.py",
+            "qualification/v010/session-security/filter-s21-progress.py",
+            "qualification/v010/session-security/stage-s21-layout.py",
+            "qualification/v010/session-security/verify-s21-layout-observations.py",
+            "qualification/v010/session-security/replace-s21-protection.py",
+            "qualification/v010/session-security/observe-s21-archive.py",
+            "tests/tooling/test_s21_display_console.py",
+            "tests/tooling/test_s21_drm_connectors.py",
             ".github/workflows/v010-shell-runtime-qualification.yml",
             "tools/qualification_guest_identity.py",
             "tools/development_workspace.py",
@@ -733,6 +766,12 @@ SPECIALIZED_REQUIRED_JOBS = {
     "evidence-publication": ("verify",),
 }
 
+S21_LAYOUT_VERIFY_STEP = "Independently bind the retained S21 layout cases to their exact source and KMS observations"
+S21_LAYOUT_VERIFY_CONDITION = (
+    "${{ success() || (failure() && steps.toolchain_data.outcome == 'success' "
+    "&& steps.s21_layout_run.outcome == 'failure' && inputs.s21_diagnostic_case) }}"
+)
+
 # Exact allowed step conditions, bound to reviewed step identities.
 # Qualification and exact-source steps otherwise execute unconditionally.
 REVIEWED_STEP_CONDITIONS = {
@@ -776,6 +815,7 @@ REVIEWED_STEP_CONDITIONS = {
         "Stage restored prepared substrate into private run": "steps.prepared-substrate.outputs.cache-hit == 'true'",
         "Stage verified prepared substrate in stable prerequisite cache": "steps.prepared-substrate.outputs.cache-hit != 'true'",
         "Install disposable substrate builder dependencies": "steps.prepared-substrate.outputs.cache-hit != 'true'",
+        "Verify substrate builder KVM access": "steps.prepared-substrate.outputs.cache-hit != 'true'",
         "Restore official Arch base-image cache": "steps.prepared-substrate.outputs.cache-hit != 'true'",
         "Download and verify official Arch base image": "steps.prepared-substrate.outputs.cache-hit != 'true'",
         "Build sanitized prepared runtime substrate": "steps.prepared-substrate.outputs.cache-hit != 'true'",
@@ -785,6 +825,9 @@ REVIEWED_STEP_CONDITIONS = {
         "Stop disposable guest": "${{ always() && steps.toolchain_data.outcome == 'success' }}",
         "Collect QEMU diagnostics": "${{ always() && steps.toolchain_data.outcome == 'success' }}",
         "Upload unqualified v0.10 shell diagnostics": "${{ failure() && steps.toolchain_data.outcome == 'success' }}",
+    },
+    ("v010-reusable", "display-build"): {
+        "Upload S21 compositor build diagnostics": "${{ always() && steps.toolchain_data.outcome == 'success' }}",
     },
 }
 
@@ -1255,31 +1298,34 @@ def dynamic_shell_execution(
 # Digests bind exceptions to complete reviewed files, including every variable
 # definition. Adding an invocation or changing a variable invalidates review.
 REVIEWED_SHELL_EXECUTION = {
+    # Fixed package-only commands and local account parsers, no runtime caller inputs.
+    "packaging/hyprland-display/install-secure-entry.sh": "99b79bc2be6878ffac5f122a5950c82c238e4f3c4c82b80896a2c761aadde035",
     # Qualification entrypoints retain their exact reviewed guest commands,
     # recorder paths and callback helpers. Here-doc data is conservatively
     # included in the scan; the digest also binds those opaque bodies.
     "scripts/prepare_qualification_storage.sh": "4967e7217aeb4644fb645f47e1f47c4983785e4a134c146ab1dbea770bd55546",
-    "qualification/v010/shell-runtime/prepare-substrate.sh": "3343b0bb022e493a9cba6f28d22aa2c31625d2fd43d7671d96edba3afccda3b9",
+    "qualification/v010/session-security/qualify-s21-drm.sh": "3cbcd6a6a86ea90f7f02c97d51079ccf54b6a40f82481831018cdf4217d9aeb1",
+    "qualification/v010/shell-runtime/prepare-substrate.sh": "34d2eb1f7bca02a19bbc3683a94989d2385fd3f426feda4e01ca926693bb183f",
     "qualification/v010/shell-runtime/run-shell-runtime.sh": "69c489d06175c89840e38adbc80ecdbea7486d8ff6a955f3a68e1073c05d8755",
-    "qualification/v010/shell-runtime/start-vm.sh": "c2f516674ee155d6cd6f25caab2cd90d6aaa264fc4ddb997a0d4c036dbd6267b",
+    "qualification/v010/shell-runtime/start-vm.sh": "09171a2fb4fdd53e289aa907a496493c2ec25f5630c2f995f2895f2c3799c3fe",
     "qualification/v010/workstation-acceptance/capture-hardware-session.sh": "ce2257338be8b6b1f9b07248102f28808bbbecf83277f886163127e244d11ad3",
-    "qualification/v010/workstation-acceptance/launch-interactive.sh": "1c8ed5fc180526a8176e7a88635fae9b122daa0b64090e826ec3e3c6af957dd6",
+    "qualification/v010/workstation-acceptance/launch-interactive.sh": "9a19a79b9e3f7b8b68d6a2e98d4895c45be7d13ad0feaa5cd4470c0f6d8afbba",
     "qualification/v010/workstation-acceptance/run-hardware-qualification.sh": "fa08f7a5cf050d9692de40227b8e40668859d54e801318dfa7dfe7181ed90b72",
-    "qualification/v010/workstation-acceptance/run-live-session.sh": "e8013a8b52a6eeac5b53e1bfa3861a2a4879e4b33978f3d22b08ce634e06360f",
+    "qualification/v010/workstation-acceptance/run-live-session.sh": "cb9c1087b7fb712613f0baeade871dfa8781d428b43e74f22285df200e3a16e4",
     "scripts/qualification/v09-adversarial-guest.sh": "f4a12a53b830ceffb7c8ea3c30ab67f3bed9c84de763c8db205d48e75aaa9c9f",
-    "tests/acceptance/v06/qualify-guest.sh": "44031433394771a32cb85f8875ed1f88e90deab3f263de7e15a54ec0dc305126",
-    "tests/acceptance/v06/qualify-host.sh": "ff3f2282b2ca8b6674f6eb6cea65f09dcaaa53088ea3f3515bba0ea2807222d8",
-    "tests/acceptance/v06/qualify-native-session.sh": "203a7a695ef7fe4e9268477e60861d9eef611f429075ee91fefb6b29705de777",
+    "tests/acceptance/v06/qualify-guest.sh": "2c0c7a51eb2228684bfaa0d7d75a8f78e4624a4d0fce7a7b7dea1b7072a4b92c",
+    "tests/acceptance/v06/qualify-host.sh": "4cce1f98860da21fe9536318a99fb10d32b87d7b2d2724ec63a6109862fa3d97",
+    "tests/acceptance/v06/qualify-native-session.sh": "7b8d49ae79048f65c7c148e0f98df12cf93857e4bd9136fd4766e4222a43fc8f",
     # Development-only tools run at the caller's existing permissions.
     "scripts/lib/bootstrap_rustup.sh": "60db235ffa3f448b1182665285dc3347f017cbcb5785f087f056c3b30e836ad8",
     # This library executes before validation to protect source integrity even
     # when the validator fails. Bind its entire body, not selected commands.
     "scripts/lib/codex_source_state.sh": "3b27ccc177aeb948df5dd4620dcb5f18dd1a570c91511adc847951b295de6281",
-    "scripts/maintain_codex_environment.sh": "74f26eccb9362479490f5ad954d6c8570f116bddd75894fd647f783775e5bcf4",
+    "scripts/maintain_codex_environment.sh": "69830decc0e4bc06c8ee63940cd522928d28cd3399e15c6f3080adb7f17ae4b6",
     "scripts/lint_github_workflows.sh": "ce5b656f70d742885521fd7d5fddc0fdd7f2e7f0db984f7fcfb17600142a8bd3",
-    "scripts/preflight_codex_environment.sh": "18d48028b461ada8691cb5abab14d045cce9993034e2bee7009d36012fac07c0",
+    "scripts/preflight_codex_environment.sh": "2a72b25fe06eec015ba2afcb3d39e8f3e531d144bbae47f2a0e835767e645f44",
     "scripts/run_codex.sh": "b6928e621faea0581ab6d91e55624d1572216f7b95e2d31b2cfe4495188dd54c",
-    "scripts/setup_codex_environment.sh": "8cf16b8ae854b19988a50d2cee6bb70e8bb56500dceaefceef7814c3f745d38a",
+    "scripts/setup_codex_environment.sh": "74ba4ee2d2604a794bede971564fd3655e9a554fec1b33392b8aa37a80974d08",
 }
 
 PREVALIDATION_SHELL_FILES = (
@@ -1819,7 +1865,10 @@ def _workflow_jobs(workflow: str, relative: str) -> tuple[str, bool] | None:
             ):
                 return None
             step_lines = steps.splitlines()
+            step_heading = ""
             for index, line in enumerate(step_lines):
+                if line.startswith("      - "):
+                    step_heading = line
                 condition_match = re.fullmatch(
                     r"(?:        |      - )if:[ \t]*(.*)", line
                 )
@@ -1839,10 +1888,17 @@ def _workflow_jobs(workflow: str, relative: str) -> tuple[str, bool] | None:
                 if following and len(following) - len(following.lstrip()) > 8:
                     return None
                 if re.search(r"\b(?:always|failure|cancelled|success)\s*\(", condition):
-                    if condition not in TOOLCHAIN_SUCCESS_CONDITIONS | {
-                        "success()",
-                        "${{ success() }}",
-                    }:
+                    if (
+                        condition not in TOOLCHAIN_SUCCESS_CONDITIONS
+                        and condition not in {"success()", "${{ success() }}"}
+                        and (relative, name, step_heading, condition)
+                        != (
+                            ".github/workflows/v010-shell-runtime-qualification.yml",
+                            "layout-cases",
+                            f"      - name: {S21_LAYOUT_VERIFY_STEP}",
+                            S21_LAYOUT_VERIFY_CONDITION,
+                        )
+                    ):
                         return None
             executable = True
         filtered += jobs[header.start() : ending]
@@ -2037,6 +2093,13 @@ TOOLCHAIN_DATA_ENV_KEYS = frozenset(
         "SHARD_ID",
         "SHARD_ROOT",
         "SOURCE_SHA",
+        "S21_DIAGNOSTIC_CASE",
+        "S21_DIAGNOSTIC_ORDINARY_RELEASE",
+        "S21_DIAGNOSTIC_UNLOCKED",
+        "S21_EXPLICIT_SOURCE",
+        "S21_KERNEL_HOTPLUG",
+        "S21_NATIVE_LAYOUT",
+        "S21_REQUIRE_LEVEL_A",
         "SSH_PORT",
         "SUBSTRATE_CONTRACT",
         "TREE_SHA",
@@ -3560,7 +3623,7 @@ def check(root: Path = ROOT) -> list[str]:
             workflow + ": missing exact-source executable binding",
         )
 
-    # The reusable workflow has its own two checkouts. A correctly bound
+    # Every reusable job has its own checkout. A correctly bound
     # caller cannot compensate for an overridden checkout in either callee job.
     reusable = read(".github/workflows/v010-shell-runtime-qualification.yml")
     reusable_jobs = section(reusable, "jobs") or ""
@@ -3572,9 +3635,15 @@ def check(root: Path = ROOT) -> list[str]:
         and re.search(r"(?m)^[ \t]*defaults\s*:", reusable) is None,
         "v0.10 shell-runtime: exact-source environment must not be overridden",
     )
+    runtime_job_condition = (
+        "${{ github.event_name != 'workflow_dispatch' || "
+        "(!inputs.s21_diagnostic_unlocked && !inputs.s21_diagnostic_ordinary_release "
+        "&& !inputs.s21_diagnostic_case) }}"
+    )
     for job_name, assertion in (
         ("substrate", "Assert exact source and substrate contract"),
         ("runtime", "Assert exact source and runtime contract"),
+        ("display-build", "Assert exact source and display build contract"),
     ):
         body = section(reusable_jobs, job_name, 2)
         step = workflow_step(body or "", 4, "name", assertion)
@@ -3589,8 +3658,10 @@ def check(root: Path = ROOT) -> list[str]:
         )
         require(
             body is not None
-            and re.search(r"(?m)^    (?:if|continue-on-error|defaults):", body or "")
+            and re.search(r"(?m)^    (?:continue-on-error|defaults):", body or "")
             is None
+            and re.findall(r"(?m)^    if: (.+)$", body or "")
+            == ([runtime_job_condition] if job_name == "runtime" else [])
             and specialized_exact_source_checkout(
                 body or "", 4, "ref: ${{ inputs.source_sha || github.sha }}"
             )
@@ -3605,6 +3676,333 @@ def check(root: Path = ROOT) -> list[str]:
             + job_name
             + ": missing exact-source executable binding",
         )
+    display_build = section(reusable_jobs, "display-build", 2) or ""
+    native_runtime = section(reusable_jobs, "runtime", 2) or ""
+    kernel_hotplug = section(reusable_jobs, "kernel-hotplug", 2) or ""
+    kernel_source_assertion = workflow_step(
+        kernel_hotplug, 4, "name", "Assert exact source for S21 kernel hotplug"
+    )
+    require(
+        re.findall(r"(?m)^    if: (.+)$", kernel_hotplug)
+        == [
+            "${{ github.event_name == 'workflow_dispatch' && (inputs.s21_kernel_hotplug || inputs.s21_require_level_a) }}"
+        ]
+        and re.findall(r"(?m)^    needs: (.+)$", kernel_hotplug) == ["substrate"]
+        and "-attempt-${{ github.run_attempt }}-unqualified" in kernel_hotplug,
+        "v0.10 S21 kernel connector diagnostics must bind manual dispatch and unqualified artifact scope",
+    )
+    require(
+        specialized_exact_source_checkout(
+            kernel_hotplug, 4, "ref: ${{ inputs.source_sha || github.sha }}"
+        )
+        and step_is_unconditional(kernel_source_assertion, 4)
+        and executable_run_block(kernel_source_assertion, 4)[:3]
+        == (
+            "set -euo pipefail",
+            '[[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]',
+            'test "$(git rev-parse HEAD)" = "$SOURCE_SHA"',
+        ),
+        "v0.10 shell-runtime kernel-hotplug: missing exact-source executable binding",
+    )
+    layout_cases = section(reusable_jobs, "layout-cases", 2) or ""
+    layout_source = workflow_step(
+        layout_cases, 4, "name", "Assert exact source for S21 display effects"
+    )
+    layout_bundle = workflow_step(
+        layout_cases, 4, "name", "Stage the exact-source S21 disposable display bundle"
+    )
+    layout_run = workflow_step(
+        layout_cases, 4, "name", "Run real S21 two-output cases in fresh KVM guests"
+    )
+    layout_verification = workflow_step(
+        layout_cases,
+        4,
+        "name",
+        S21_LAYOUT_VERIFY_STEP,
+    )
+    diagnostic_selection = (
+        "python3 -I -S qualification/v010/session-security/qualify-s21-layout.py "
+        '--list-diagnostic-cases "$S21_DIAGNOSTIC_CASE"'
+    )
+    diagnostics = tuple(
+        line
+        for mode, purpose in (
+            ("UNLOCKED", "unlocked"),
+            ("ORDINARY_RELEASE", "ordinary-release"),
+        )
+        for line in (
+            f'if [[ "$S21_DIAGNOSTIC_{mode}" == true ]]; then',
+            f'  evidence="$LINURA_WORK_DIR/s21-{purpose}-diagnostic"',
+            '  install -d -m 0700 "$evidence"',
+            "  case_id=unlocked-two-output-apply-keep",
+            *(("  result=0",) if mode == "ORDINARY_RELEASE" else ()),
+            "  for attempt in 1 2 3; do",
+            f'    run_layout_case "$case_id-$attempt" "$case_id" --diagnostic-{purpose}'
+            + (" || result=1" if mode == "ORDINARY_RELEASE" else ""),
+            "  done",
+            '  exit "$result"' if mode == "ORDINARY_RELEASE" else "  exit 0",
+            "fi",
+        )
+    ) + (
+        'if [[ -n "$S21_DIAGNOSTIC_CASE" ]]; then',
+        f'  case_inventory="$({diagnostic_selection})"',
+        '  mapfile -t cases <<< "$case_inventory"',
+        "  result=0",
+        '  for case_id in "${cases[@]}"; do',
+        '    evidence="$LINURA_WORK_DIR/s21-case-diagnostic/$case_id"',
+        '    install -d -m 0700 "$evidence"',
+        '    run_layout_case "$case_id" "$case_id" || result=1',
+        "  done",
+        '  exit "$result"',
+        "fi",
+    )
+    diagnostic_verification = (
+        'if [[ -n "$S21_DIAGNOSTIC_CASE" ]]; then',
+        f'  case_inventory="$({diagnostic_selection})"',
+        '  mapfile -t cases <<< "$case_inventory"',
+        "  result=0",
+        '  for case_id in "${cases[@]}"; do',
+        '    verify_layout_cases "$LINURA_WORK_DIR/s21-case-diagnostic/$case_id" '
+        '--diagnostic-case "$case_id" || result=1',
+        "  done",
+        '  exit "$result"',
+        "fi",
+    )
+    require(
+        re.findall(r"(?m)^    if: (.+)$", layout_cases)
+        == [
+            "${{ github.event_name == 'workflow_dispatch' && "
+            "(inputs.s21_native_layout || inputs.s21_require_level_a || "
+            "inputs.s21_diagnostic_unlocked || inputs.s21_diagnostic_ordinary_release "
+            "|| inputs.s21_diagnostic_case) }}"
+        ]
+        and re.findall(r"(?m)^    needs: (.+)$", layout_cases)
+        == ["[substrate, display-build]"]
+        and specialized_exact_source_checkout(
+            layout_cases, 4, "ref: ${{ inputs.source_sha || github.sha }}"
+        )
+        and step_is_unconditional(layout_source, 4)
+        and "S21_DIAGNOSTIC_CASE: ${{ inputs.s21_diagnostic_case }}"
+        in (layout_source or "")
+        and executable_run_block(layout_source, 4)
+        == (
+            "set -euo pipefail",
+            '[[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]',
+            'test "$(git rev-parse HEAD)" = "$SOURCE_SHA"',
+            'if [[ "$S21_DIAGNOSTIC_UNLOCKED" == true || '
+            '"$S21_DIAGNOSTIC_ORDINARY_RELEASE" == true || -n "$S21_DIAGNOSTIC_CASE" ]]; then',
+            '  test "$S21_DIAGNOSTIC_UNLOCKED/$S21_DIAGNOSTIC_ORDINARY_RELEASE" != true/true',
+            '  test "$S21_EXPLICIT_SOURCE" = "$SOURCE_SHA"',
+            '  test "$S21_NATIVE_LAYOUT/$S21_REQUIRE_LEVEL_A/$S21_KERNEL_HOTPLUG" = false/false/false',
+            "fi",
+            'if [[ -n "$S21_DIAGNOSTIC_CASE" ]]; then',
+            '  test "$S21_DIAGNOSTIC_UNLOCKED/$S21_DIAGNOSTIC_ORDINARY_RELEASE" = false/false',
+            f"  {diagnostic_selection} > /dev/null",
+            "fi",
+            "python3 tools/check_v010_shell_runtime_qualification.py",
+        )
+        and '"$LINURA_WORK_DIR/s21-candidate" --source-sha "$SOURCE_SHA"'
+        in layout_cases
+        and step_is_unconditional(layout_bundle, 4)
+        and 'crates/linura-linux-session/native/stock_loopback.c -lcrypto -o "$observer"'
+        in (layout_bundle or "")
+        and "S21_OBSERVER_SHA256=%s" in (layout_bundle or "")
+        and all(
+            fragment in (layout_bundle or "")
+            for fragment in (
+                "cargo rustc --locked --release -p linura-authorityd --features s21-display-qualification",
+                "--bin linura-authorityd -- -C debuginfo=line-tables-only",
+                'sha256sum "$staging/authority/replacement-authorityd"',
+                'test "$replacement_authority_sha" != "$authority_sha"',
+                "S21_REPLACEMENT_AUTHORITY_SHA256=%s",
+            )
+        )
+        and step_is_unconditional(layout_run, 4)
+        and re.findall(r"(?m)^        id: (.+)$", layout_run or "")
+        == ["s21_layout_run"]
+        and executable_run_block(layout_run, 4)[:1] == ("set -euo pipefail",)
+        and executable_run_block(layout_run, 4)[-len(diagnostics) - 10 :]
+        == (
+            *diagnostics,
+            'evidence="$LINURA_WORK_DIR/s21-layout-observations"',
+            'install -d -m 0700 "$evidence"',
+            "result=0",
+            'case_inventory="$(python3 -I -S '
+            'qualification/v010/session-security/qualify-s21-layout.py --list-cases)"',
+            '[[ -n "$case_inventory" ]]',
+            'mapfile -t cases <<< "$case_inventory"',
+            'for case_id in "${cases[@]}"; do',
+            '  run_layout_case "$case_id" "$case_id" || result=1',
+            "done",
+            'exit "$result"',
+        )
+        and all(
+            flag in (layout_run or "")
+            for flag in (
+                "S21_DIAGNOSTIC_CASE: ${{ inputs.s21_diagnostic_case }}",
+                "S21_DIAGNOSTIC_UNLOCKED: ${{ inputs.s21_diagnostic_unlocked }}",
+                "S21_DIAGNOSTIC_ORDINARY_RELEASE: ${{ inputs.s21_diagnostic_ordinary_release }}",
+                'qualify-s21-drm.sh "$@"',
+                '2>&1 > "$evidence/$name.json" | tee -- "$evidence/$name.stderr"',
+                "python3 -I -S qualification/v010/session-security/filter-s21-progress.py",
+            )
+        )
+        and re.search(
+            r'^ +LINURA_S21_QUALIFICATION_SOURCE_SHA="\$SOURCE_SHA" \\\n'
+            r" +cargo build --locked --release -p linura-authorityd --features s21-display-qualification \\\n",
+            layout_bundle or "",
+            re.MULTILINE,
+        )
+        is not None
+        and re.findall(r"(?m)^        if: (.+)$", layout_verification or "")
+        == [S21_LAYOUT_VERIFY_CONDITION]
+        and re.search(
+            r"(?m)^        (?:continue-on-error|shell):", layout_verification or ""
+        )
+        is None
+        and executable_run_block(layout_verification, 4)[
+            -len(diagnostic_verification) - 13 :
+        ]
+        == (
+            *diagnostic_verification,
+            'evidence="$LINURA_WORK_DIR/s21-layout-observations"',
+            "acceptance=()",
+            'if [[ "$S21_REQUIRE_LEVEL_A" == true ]]; then',
+            "  acceptance+=(--require-level-a)",
+            "fi",
+            'if [[ "$S21_DIAGNOSTIC_UNLOCKED" == true ]]; then',
+            '  evidence="$LINURA_WORK_DIR/s21-unlocked-diagnostic"',
+            "  acceptance+=(--diagnostic-unlocked)",
+            'elif [[ "$S21_DIAGNOSTIC_ORDINARY_RELEASE" == true ]]; then',
+            '  evidence="$LINURA_WORK_DIR/s21-ordinary-release-diagnostic"',
+            "  acceptance+=(--diagnostic-ordinary-release)",
+            "fi",
+            'verify_layout_cases "$evidence" "${acceptance[@]}"',
+        )
+        and all(
+            flag in (layout_verification or "")
+            for flag in (
+                "S21_DIAGNOSTIC_CASE: ${{ inputs.s21_diagnostic_case }}",
+                "S21_REQUIRE_LEVEL_A: ${{ inputs.s21_require_level_a }}",
+                "S21_DIAGNOSTIC_UNLOCKED: ${{ inputs.s21_diagnostic_unlocked }}",
+                "S21_DIAGNOSTIC_ORDINARY_RELEASE: ${{ inputs.s21_diagnostic_ordinary_release }}",
+                "acceptance+=(--require-level-a)",
+                "acceptance+=(--diagnostic-unlocked)",
+                "acceptance+=(--diagnostic-ordinary-release)",
+                '"${acceptance[@]}"',
+                "verify-s21-layout-observations.py \\",
+                '--observations "$directory" --source-sha "$SOURCE_SHA"',
+                "--authority-sha256",
+                '--replacement-authority-sha256 "$S21_REPLACEMENT_AUTHORITY_SHA256"',
+                "--executor-sha256",
+                '--observer-sha256 "$S21_OBSERVER_SHA256"',
+            )
+        )
+        and "'s21-case-diagnostic' || 's21-layout-observations'" in layout_cases
+        and "-attempt-${{ github.run_attempt }}-unqualified" in layout_cases,
+        "v0.10 shell-runtime layout-cases: missing exact-source executable binding or unqualified case isolation",
+    )
+    require(
+        re.findall(r"(?m)^    needs: (.+)$", native_runtime)
+        == ["[substrate, display-build]"]
+        and re.findall(r"(?m)^    if: (.+)$", native_runtime)
+        == [runtime_job_condition],
+        "v0.10 native runtime: exact-source compositor build must be a required dependency",
+    )
+    candidate_name = (
+        "linura-s21-compositor-${{ inputs.source_sha || github.sha }}"
+        "-attempt-${{ github.run_attempt }}-unqualified-candidate"
+    )
+    for body, name, action, extra in (
+        (
+            display_build,
+            "Retain exact-source compositor candidate for this runtime",
+            "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
+            "          if-no-files-found: error\n          retention-days: 7\n          compression-level: 1",
+        ),
+        (
+            native_runtime,
+            "Download this workflow attempt's compositor candidate",
+            "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2",
+            "",
+        ),
+    ):
+        step = workflow_step(body, 4, "name", name)
+        expected = (
+            "      - name: " + name + "\n"
+            "        uses: " + action + "\n"
+            "        with:\n"
+            "          name: " + candidate_name + "\n"
+            "          path: ${{ env.LINURA_WORK_DIR }}/s21-candidate/\n" + extra
+        )
+        require(
+            step_is_unconditional(step, 4) and (step or "").strip() == expected.strip(),
+            "v0.10 native runtime: candidate handoff must bind this exact workflow attempt",
+        )
+    candidate_check = workflow_step(
+        native_runtime,
+        4,
+        "name",
+        "Verify exact-source compositor candidate before runtime",
+    )
+    require(
+        step_is_unconditional(candidate_check, 4)
+        and executable_run_block(candidate_check, 4)
+        == (
+            "set -euo pipefail",
+            "python3 tools/hyprland_display_candidate.py \\",
+            '  --candidate "$LINURA_WORK_DIR/s21-candidate" --source-sha "$SOURCE_SHA"',
+        ),
+        "v0.10 native runtime: compositor candidate verification cannot be skipped or substituted",
+    )
+    image_cache_step = workflow_step(
+        display_build, 4, "name", "Cache pinned Arch display-build input"
+    )
+    try:
+        arch_input_digest = tomllib.loads(
+            read("contracts/s21-hyprland-build-environment.toml")
+        ).get("base_image_sha256")
+    except tomllib.TOMLDecodeError:
+        arch_input_digest = None
+    valid_arch_input = (
+        isinstance(arch_input_digest, str)
+        and re.fullmatch(r"[0-9a-f]{64}", arch_input_digest) is not None
+    )
+    if not isinstance(arch_input_digest, str):
+        arch_input_digest = "invalid"
+    expected_image_cache = (
+        "      - name: Cache pinned Arch display-build input\n"
+        "        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n"
+        "        with:\n"
+        "          path: ${{ env.LINURA_VM_BASE_DIR }}/arch-"
+        + arch_input_digest
+        + ".qcow2\n"
+        "          key: linura-s21-arch-input-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('contracts/s21-hyprland-build-environment.toml') }}"
+    )
+    require(
+        valid_arch_input
+        and step_is_unconditional(image_cache_step, 4)
+        and (image_cache_step or "").strip() == expected_image_cache.strip(),
+        "v0.10 display build: cache must select only the pinned upstream image input",
+    )
+    build_step = workflow_step(
+        display_build,
+        4,
+        "name",
+        "Build exact-source display integration with pinned Arch SDK",
+    )
+    require(
+        step_is_unconditional(build_step, 4)
+        and executable_run_block(build_step, 4)
+        == (
+            "set -euo pipefail",
+            "python3 tools/hyprland_display_build.py ci-build \\",
+            '  --run "${LINURA_RUN_ID}-display" \\',
+            '  --diagnostics "$LINURA_WORK_DIR" \\',
+            "  --acceleration kvm --memory-mib 4096 --jobs 1",
+        ),
+        "v0.10 display build: pinned SDK/compositor build cannot be skipped or substituted",
+    )
     for filename, job, environment in (
         ("vm-acceptance.yml", "vm", "generic-vm"),
         ("v04-durability-vm.yml", "durability", "generic-vm"),
@@ -3614,6 +4012,21 @@ def check(root: Path = ROOT) -> list[str]:
         ("v09-adversarial-security.yml", "exact-guest", "generic-vm"),
         ("v010-shell-runtime-qualification.yml", "substrate", "arch-hyprland-runtime"),
         ("v010-shell-runtime-qualification.yml", "runtime", "arch-hyprland-runtime"),
+        (
+            "v010-shell-runtime-qualification.yml",
+            "kernel-hotplug",
+            "arch-hyprland-runtime",
+        ),
+        (
+            "v010-shell-runtime-qualification.yml",
+            "layout-cases",
+            "arch-hyprland-runtime",
+        ),
+        (
+            "v010-shell-runtime-qualification.yml",
+            "display-build",
+            "arch-hyprland-runtime",
+        ),
     ):
         text = read(".github/workflows/" + filename)
         body = section(text, job, 2) or ""

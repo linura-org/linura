@@ -11,6 +11,7 @@ from pathlib import Path
 import pwd
 import re
 import stat
+import time
 
 ROOT = Path("/opt/linura-source/qualification/v010/session-security")
 BINARY = Path("/usr/lib/linura/qualification/linura-s17-assistive-probe")
@@ -27,7 +28,10 @@ PHASES = {
     "logout-prompt",
     "reboot-prompt",
     "power-off-prompt",
+    "display-prompt",
+    "display-review",
 }
+DISPLAY_PHASES = {"display-prompt", "display-review"}
 PROBE_FAILURE_STAGES = (
     "input",
     "session-bus",
@@ -149,7 +153,8 @@ def validate_report(value: object, pid: int, phase: str, codec) -> dict:
             "s17_complete",
             "release_support_promotion",
         }
-        | ({"native_prompt"} if phase in codec.POWER_PROMPT_PHASES else set())
+        | ({"native_prompt"} if phase in codec.NATIVE_PROMPT_PHASES else set())
+        | ({"native_display_page"} if phase == "display-review" else set())
         or type(value["schema_version"]) is not int
         or value["schema_version"] != 1
         or value["claim"] != "native-assistive-metadata-cases-only"
@@ -165,8 +170,10 @@ def validate_report(value: object, pid: int, phase: str, codec) -> dict:
         raise RuntimeError(
             "native assistive report is not exact positive partial evidence"
         )
-    if phase in codec.POWER_PROMPT_PHASES:
+    if phase in codec.NATIVE_PROMPT_PHASES:
         codec.validate_power_prompt(value["native_prompt"])
+    if phase == "display-review":
+        codec.validate_display_page(value["native_display_page"])
     return value
 
 
@@ -175,15 +182,29 @@ def operate(phase: str) -> dict:
         raise RuntimeError("native assistive fixture phase is unsupported")
     fixture, codec = shared()  # Before commands, process probes or execution.
     before = identity(fixture, codec)
-    try:
-        wire = fixture.command(
-            [str(BINARY), str(before[0]), phase], budget=12, owner=True
-        )
-    except fixture.CommandRefused as error:
-        # Numeric exit status selects only source-owned labels. Never expose
-        # service text, addresses, tree content or authentication responses.
-        category = PROBE_FAILURES.get(error.returncode, "unclassified")
-        raise RuntimeError("native assistive probe failed: " + category) from None
+    deadline = time.monotonic() + 12
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            wire = fixture.command(
+                [str(BINARY), str(before[0]), phase],
+                budget=remaining if phase in DISPLAY_PHASES else 12,
+                owner=True,
+            )
+            break
+        except fixture.CommandRefused as error:
+            if phase in DISPLAY_PHASES and error.returncode == 20:
+                if identity(fixture, codec) != before:
+                    raise RuntimeError(
+                        "native assistive owner changed across the probe"
+                    ) from None
+                time.sleep(0.05)
+                continue
+            # Use source-owned labels without exposing service text or responses.
+            category = PROBE_FAILURES.get(error.returncode, "unclassified")
+            raise RuntimeError("native assistive probe failed: " + category) from None
+    else:
+        kind = "prompt" if phase == "display-prompt" else "review"
+        raise RuntimeError(f"native display {kind} was not independently observed")
     try:
         value = json.loads(wire, object_pairs_hook=codec.unique_object)
     except (ValueError, RecursionError):
@@ -191,6 +212,8 @@ def operate(phase: str) -> dict:
     value = validate_report(value, before[0], phase, codec)
     if identity(fixture, codec) != before:
         raise RuntimeError("native assistive owner changed across the probe")
+    if phase in DISPLAY_PHASES and time.monotonic() >= deadline:
+        raise RuntimeError("native assistive evidence exceeded the original deadline")
     return {
         **value,
         "native_owner_invocation": before[1],
