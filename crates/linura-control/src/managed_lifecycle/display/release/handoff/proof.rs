@@ -40,6 +40,21 @@ impl OrdinaryDisplayHandoffVerification {
         }
         Ok(())
     }
+    pub(in crate::managed_lifecycle::display::release) fn require_matching_inspection(
+        &self,
+        principal: &PrincipalId,
+        fresh: &OrdinaryDisplayHandoffInspection,
+    ) -> Result<(), ManagedLifecycleError> {
+        if identity(principal, fresh)? != identity(principal, &self.inspection)?
+            || !fresh.frames.reconciles(&self.inspection.frames)
+            || !fresh.root.reconciles(&self.inspection.root)
+            || now_ms()? >= self.first_valid_until_unix_ms
+        {
+            return Err(invalid_original());
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub const fn inspection(&self) -> &OrdinaryDisplayHandoffInspection {
         &self.inspection
@@ -159,10 +174,36 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         attempt: &mut P,
         verifier: &mut V,
     ) -> Result<OrdinaryDisplayHandoffVerification, ManagedLifecycleError> {
+        let principal_id = PrincipalId::new(principal.as_str()).map_err(|_| invalid_original())?;
         let inspection =
             self.inspect_ordinary_display_handoff(principal.clone(), request, attempt, verifier)?;
-        let principal_id = PrincipalId::new(principal.as_str()).map_err(|_| invalid_original())?;
-        let immutable = identity(&principal_id, &inspection)?;
+        let (proof, deadline) = self.retain_ordinary_display_handoff(&principal_id, inspection)?;
+        // A standalone verification still independently rereads every source
+        // after publication and authenticates the unchanged proof in the bracket.
+        let fresh = self.compare_ordinary_display_handoff(
+            principal,
+            request,
+            attempt,
+            verifier,
+            deadline,
+            |checked, _| proof.require_retained(checked.journal, &principal_id, request),
+        )?;
+        proof.require_matching_inspection(&principal_id, &fresh)?;
+        Ok(OrdinaryDisplayHandoffVerification {
+            inspection: fresh,
+            ..proof
+        })
+    }
+
+    // This only publishes the first comparison. Before any continuation, the
+    // caller must authenticate that retained record around fresh observations.
+    pub(in crate::managed_lifecycle::display::release) fn retain_ordinary_display_handoff(
+        &mut self,
+        principal: &PrincipalId,
+        inspection: OrdinaryDisplayHandoffInspection,
+    ) -> Result<(OrdinaryDisplayHandoffVerification, Instant), ManagedLifecycleError> {
+        let request = &inspection.request.request_id;
+        let immutable = identity(principal, &inspection)?;
         let key = RequestId::new(format!(
             "request:v010:display-ordinary-physical-verified:{}",
             digest_bytes(
@@ -199,7 +240,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             let _scope = journal
                 .checked_read_scope()
                 .map_err(|_| invalid_original())?;
-            journal.load(&principal_id, &key)
+            journal.load(principal, &key)
         };
         match existing {
             Err(TransactionStoreError::NotFound) => self
@@ -207,7 +248,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 .as_mut()
                 .ok_or_else(invalid_original)?
                 .retain(
-                    &RetainedRequest::new(principal_id.clone(), key.clone(), canonical)
+                    &RetainedRequest::new(principal.clone(), key.clone(), canonical)
                         .map_err(|_| invalid_original())?,
                 )
                 .map_err(|_| invalid_original())?,
@@ -220,10 +261,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 .checked_read_scope()
                 .map_err(|_| invalid_original())?;
             journal
-                .load(&principal_id, &key)
+                .load(principal, &key)
                 .map_err(|_| invalid_original())?
         };
-        if retained.principal() != &principal_id
+        if retained.principal() != principal
             || retained.request_id() != &key
             || retained.canonical().len() > MAX_BYTES
         {
@@ -247,30 +288,17 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         {
             return Err(invalid_original());
         }
-        // Storage latency or concurrent source change cannot turn a historical
-        // readback into current proof. Re-read every contributor after retention.
         let deadline = started
             + HANDOFF_READ_BUDGET.min(Duration::from_millis(first_valid_until_unix_ms - now));
-        let fresh = self.compare_ordinary_display_handoff(
-            principal,
-            request,
-            attempt,
-            verifier,
+        Ok((
+            OrdinaryDisplayHandoffVerification {
+                inspection,
+                record_digest: digest_bytes(DOMAIN, retained.canonical()),
+                first_verified_unix_ms,
+                first_valid_until_unix_ms,
+            },
             deadline,
-            |_, _| Ok(()),
-        )?;
-        if identity(&principal_id, &fresh)? != immutable
-            || !fresh.frames.reconciles(&inspection.frames)
-            || now_ms()? >= first_valid_until_unix_ms
-        {
-            return Err(invalid_original());
-        }
-        Ok(OrdinaryDisplayHandoffVerification {
-            inspection: fresh,
-            record_digest: digest_bytes(DOMAIN, retained.canonical()),
-            first_verified_unix_ms,
-            first_valid_until_unix_ms,
-        })
+        ))
     }
 }
 

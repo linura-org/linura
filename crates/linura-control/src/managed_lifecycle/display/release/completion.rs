@@ -190,12 +190,13 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             io::stderr(),
             "linura-s21-display: control-ordinary-completing"
         );
-        let proof = self.verify_ordinary_display_handoff(
+        let first = self.inspect_ordinary_display_handoff(
             principal.clone(),
             release_request,
             attempt,
             verifier,
         )?;
+        let (proof, proof_deadline) = self.retain_ordinary_display_handoff(&principal_id, first)?;
         self.revalidate_ordinary_completion_review(&principal, &proof, &review)?;
         let inspection = proof.inspection();
         let release = inspection.release().clone();
@@ -211,8 +212,10 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         if prepared_at >= expiry {
             return Err(ordinary_verification("completion-preparation-expired"));
         }
-        let deadline = preparation_started
-            + handoff::HANDOFF_READ_BUDGET.min(Duration::from_millis(expiry - prepared_at));
+        let deadline = proof_deadline.min(
+            preparation_started
+                + handoff::HANDOFF_READ_BUDGET.min(Duration::from_millis(expiry - prepared_at)),
+        );
         let mut canonical = Vec::new();
         for value in [
             DOMAIN.into(),
@@ -260,9 +263,9 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             io::stderr(),
             "linura-s21-display: control-ordinary-completion-retained"
         );
-        // Check the durable preparation and immutable proof in both checked
-        // history reads of the fresh handoff bracket. The provider reads
-        // still occur after durable publication under the first deadline.
+        // The first proof and preparation are adjacent durable writes with
+        // no intervening effect. One fresh bracket revalidates every source
+        // after both publications and checks both records on either side.
         let fresh = self.compare_ordinary_display_handoff(
             principal.clone(),
             release_request,
@@ -282,12 +285,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 proof.require_retained(checked.journal, &principal_id, release_request)
             },
         )?;
-        if fresh.release() != &release
-            || !fresh.frames().reconciles(inspection.frames())
-            || !fresh.root().reconciles(inspection.root())
-        {
-            return Err(invalid_original());
-        }
+        proof.require_matching_inspection(&principal_id, &fresh)?;
         self.revalidate_ordinary_completion_review(&principal, &proof, &review)?;
         let preparation = linura_transaction::digest_bytes(DOMAIN, retained.canonical());
         let now = now_ms()?;

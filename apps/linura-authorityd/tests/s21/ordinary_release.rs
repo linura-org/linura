@@ -1811,6 +1811,10 @@ fn ordinary_completion_requires_original_review_and_cannot_replay() {
                         .is_err()
                 );
             }
+            let first_read = machine
+                .lock()
+                .unwrap_or_else(|_| unreachable!())
+                .ordinary_handoff_reads;
             let outcome = control.dispatch_ordinary_display_completion(
                 principal(),
                 actor(true),
@@ -1842,6 +1846,11 @@ fn ordinary_completion_requires_original_review_and_cannot_replay() {
             }
             {
                 let mut m = machine.lock().unwrap_or_else(|_| unreachable!());
+                if dispatched {
+                    // There is one complete bracket before publication and
+                    // one after both durable writes, each with two frame reads.
+                    assert_eq!(m.ordinary_handoff_reads - first_read, 4);
+                }
                 if fault == 13 {
                     assert_eq!(m.ordinary_handoff_reads, 2);
                     assert!(m.ordinary_retained_history_fault.is_some());
