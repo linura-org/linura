@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FILES = (
     ".github/actions/dependency-input-cache-policy.toml",
     ".github/actions/cargo-input-cache/action.yml",
+    "tools/codex/cargo_inputs.py",
     ".github/actions/ubuntu-apt-input-cache/action.yml",
     ".github/workflows/ci.yml",
 )
@@ -31,6 +32,18 @@ class CiCachePolicyTests(unittest.TestCase):
     def test_repository_policy_passes(self) -> None:
         self.assertEqual(policy.check(ROOT), [])
 
+    def test_cargo_cache_verifier_cannot_be_replaced_with_a_success_stub(self) -> None:
+        root = self.copy_root()
+        (root / policy.CARGO_INPUTS).write_text(
+            "raise SystemExit(0)\n", encoding="utf-8"
+        )
+        self.assertTrue(
+            any(
+                policy.CARGO_INPUTS in failure and "reviewed SHA-256" in failure
+                for failure in policy.check(root)
+            )
+        )
+
     def test_native_authentication_cannot_be_disabled(self) -> None:
         root = self.copy_root()
         path = root / ".github/workflows/ci.yml"
@@ -46,6 +59,39 @@ class CiCachePolicyTests(unittest.TestCase):
             any("native security-owner build recipe drifted" in f for f in failures),
             failures,
         )
+
+    def test_native_display_build_and_ctest_cannot_be_bypassed(self) -> None:
+        for old, new in (
+            ("cmake -S apps/linura-hyprland-display", "echo skipped"),
+            (
+                "-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON",
+                "-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF",
+            ),
+            ('ctest --test-dir "$build_dir" --output-on-failure', "true"),
+        ):
+            with self.subTest(old=old):
+                root = self.copy_root()
+                path = root / ".github/workflows/ci.yml"
+                text = path.read_text(encoding="utf-8")
+                marker = "      - name: Build and test native display mechanism\n"
+                before, remaining = text.split(marker, 1)
+                native, after = remaining.split(
+                    "      - name: Build and test native security-owner foundation", 1
+                )
+                self.assertIn(old, native)
+                path.write_text(
+                    before
+                    + marker
+                    + native.replace(old, new, 1)
+                    + "      - name: Build and test native security-owner foundation"
+                    + after,
+                    encoding="utf-8",
+                )
+                failures = policy.check(root)
+                self.assertTrue(
+                    any("native display build recipe drifted" in f for f in failures),
+                    failures,
+                )
 
     def test_native_ctest_cannot_be_bypassed(self) -> None:
         root = self.copy_root()

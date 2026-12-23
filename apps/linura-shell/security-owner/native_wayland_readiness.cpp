@@ -7,7 +7,8 @@
 
 namespace Linura::SecurityOwner {
 
-bool waitForNativeWaylandReady(wl_display *display, std::chrono::milliseconds budget)
+bool waitForNativeWaylandReady(wl_display *display, std::chrono::milliseconds budget,
+                               const std::function<bool()> &replied)
 {
     using Clock = std::chrono::steady_clock;
     if (!display || budget <= std::chrono::milliseconds::zero() ||
@@ -34,7 +35,7 @@ bool waitForNativeWaylandReady(wl_display *display, std::chrono::milliseconds bu
     while (Clock::now() < deadline) {
         if (wl_display_dispatch_pending(display) < 0 || wl_display_get_error(display) != 0)
             return false;
-        if (completed)
+        if (completed && (!replied || replied()))
             return Clock::now() < deadline;
         if (wl_display_prepare_read(display) != 0)
             continue;

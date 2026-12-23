@@ -93,6 +93,15 @@ int main()
             assert(elapsed >= 100ms);
         else
             assert(elapsed >= 40ms); // A connected silent peer never supplies readiness.
+        if (responsive) {
+            // A completed sync alone cannot admit a seat without its keymap.
+            bool synchronized = false;
+            assert(!waitForNativeWaylandReady(client, 250ms, [&] {
+                synchronized = true;
+                return false;
+            }));
+            assert(synchronized);
+        }
         stop = true;
         if (worker.joinable())
             worker.join();

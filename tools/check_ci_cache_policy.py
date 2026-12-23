@@ -13,16 +13,18 @@ from typing import TypedDict
 ROOT = Path(__file__).resolve().parents[1]
 CACHE_SHA = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
 CARGO_ACTION = ".github/actions/cargo-input-cache/action.yml"
+CARGO_INPUTS = "tools/codex/cargo_inputs.py"
 APT_ACTION = ".github/actions/ubuntu-apt-input-cache/action.yml"
 CI_WORKFLOW = ".github/workflows/ci.yml"
 CONTRACT = ".github/actions/dependency-input-cache-policy.toml"
 
 # Reviewed source identities, not cache identities. A shell command can be present
 # as inert here-document text or unreachable code, so substring checks alone
-# cannot authorize executable cache actions. Changing either action requires
-# explicit adversarial review and a deliberate fingerprint update here.
+# cannot authorize executable cache actions. Changes to the actions and their
+# Cargo verifier require explicit review and a deliberate fingerprint update.
 REVIEWED_ACTION_SHA256 = {
-    CARGO_ACTION: "87ff8a5e51554c1118e30467f11762c9e1a7cf2479f04124bd2e0773909d973b",
+    CARGO_ACTION: "c444b65e840d2b772a19e298c2e82e5928737ed5fee040e109679ce2ff4a3a44",
+    CARGO_INPUTS: "f258d8f8f964294c40d85a3ed9f6b8c7d42474797e74d6d533e74cd45fa1c407",
     APT_ACTION: "2e9923f6656ce64cde1e4563f135f6061b0e12191755da906ec4540eb3961a39",
 }
 
@@ -328,6 +330,7 @@ def _verify_ci_execution_steps(source: str) -> None:
         ("Install Linura Shell bridge build dependencies", {"name", "uses", "with"}),
         ("Build and install Linura Shell QML modules", {"name", "run"}),
         ("Build and test native security-owner foundation", {"name", "run"}),
+        ("Build and test native display mechanism", {"name", "run"}),
         ("Run canonical Linura checks", {"name", "run"}),
         ("Validate CI dependency cache policy before builds", {"name", "run"}),
     ):
@@ -389,6 +392,16 @@ def _verify_ci_execution_steps(source: str) -> None:
             "canonical CI QML build differs from reviewed SHA-256; "
             "re-audit executable source-build commands before updating"
         )
+    display = required("Build and test native display mechanism")
+    if display["fields"].get("run") != "|" or display["run_lines"] != [
+        "set -euo pipefail",
+        'build_dir="$RUNNER_TEMP/linura-native-display-mechanism-build"',
+        'cmake -S apps/linura-hyprland-display -B "$build_dir" -G Ninja \\',
+        "  -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON",
+        'cmake --build "$build_dir" --parallel 2',
+        'ctest --test-dir "$build_dir" --output-on-failure',
+    ]:
+        raise ValueError("canonical CI native display build recipe drifted")
     native = required("Build and test native security-owner foundation")
     if set(native["fields"]) != {"name", "run"} or native["fields"].get("run") != "|":
         raise ValueError(
@@ -405,6 +418,10 @@ def _verify_ci_execution_steps(source: str) -> None:
     ]:
         raise ValueError("canonical CI native security-owner build recipe drifted")
     order = list(named)
+    if order.index("Build and test native display mechanism") + 1 != order.index(
+        "Build and test native security-owner foundation"
+    ):
+        raise ValueError("canonical CI native display execution order drifted")
     if order.index(
         "Build and test native security-owner foundation"
     ) + 1 != order.index("Run canonical Linura checks"):
@@ -418,13 +435,18 @@ def check(root: Path = ROOT) -> list[str]:
     failures: list[str] = []
     try:
         cargo = _read(root, CARGO_ACTION)
+        cargo_inputs = _read(root, CARGO_INPUTS)
         apt = _read(root, APT_ACTION)
         ci = _read(root, CI_WORKFLOW)
         contract = tomllib.loads(_read(root, CONTRACT))
     except (ValueError, tomllib.TOMLDecodeError) as exc:
         return [str(exc)]
 
-    for action_path, source in ((CARGO_ACTION, cargo), (APT_ACTION, apt)):
+    for action_path, source in (
+        (CARGO_ACTION, cargo),
+        (CARGO_INPUTS, cargo_inputs),
+        (APT_ACTION, apt),
+    ):
         fingerprint = hashlib.sha256(source.encode("utf-8")).hexdigest()
         if fingerprint != REVIEWED_ACTION_SHA256[action_path]:
             failures.append(
@@ -450,7 +472,9 @@ def check(root: Path = ROOT) -> list[str]:
         "rust-version",
         "rust-toolchain.toml",
         "Cargo.lock",
+        ".cargo/config.toml",
         CARGO_ACTION,
+        CARGO_INPUTS,
     ]
     expected_apt_identity = [
         "runner.os",
@@ -480,6 +504,8 @@ def check(root: Path = ROOT) -> list[str]:
         }
         or contract.get("verification")
         != {
+            "cargo_locked_all_target_offline_graph": True,
+            "cargo_registry_archive_sha256": True,
             "apt_signed_index_resolution": True,
             "apt_requested_candidate_match_after_install": True,
             "exact_source_builds_remain_required": True,
@@ -509,8 +535,14 @@ def check(root: Path = ROOT) -> list[str]:
         failures.append(
             "APT input cache must use exactly one canonical pinned actions/cache step"
         )
-    if len(cargo_steps) != 2 or cargo_steps[1].get("id") != "cache":
-        failures.append("Cargo cache action step structure is noncanonical")
+    if (
+        len(cargo_steps) != 3
+        or cargo_steps[1].get("id") != "cache"
+        or cargo_steps[2].get("name") != "Provision and verify locked Cargo inputs"
+    ):
+        failures.append(
+            "Cargo cache must restore inputs and then provision and verify them"
+        )
     if (
         len(apt_steps) != 3
         or apt_steps[0].get("id") != "resolve"
@@ -534,11 +566,12 @@ def check(root: Path = ROOT) -> list[str]:
     if tuple(cargo_paths) != CARGO_ALLOWED_PATHS:
         failures.append("Cargo cache path set must remain dependency-input-only")
     if (
-        "hashFiles('rust-toolchain.toml', 'Cargo.lock', '.github/actions/cargo-input-cache/action.yml')"
+        "hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml', "
+        "'.github/actions/cargo-input-cache/action.yml', 'tools/codex/cargo_inputs.py')"
         not in cargo
     ):
         failures.append(
-            "Cargo cache key must bind toolchain, lockfile, and cache implementation"
+            "Cargo cache key must bind toolchain, lockfile, Cargo config, and cache implementation"
         )
     if "${{ inputs.rust-version }}" not in cargo:
         failures.append("Cargo cache key must bind the reviewed Rust version")

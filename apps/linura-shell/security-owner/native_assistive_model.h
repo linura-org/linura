@@ -129,7 +129,8 @@ class NativeAssistiveModel final
             // Published AT-SPI bit positions. No editable/selection/value state.
             guint32 flags =
                 value.visible && (index != 2 || value.accepting) ? (1U << 25) | (1U << 30) : 0;
-            if (index != 2 || value.accepting)
+            if (index == 0 || (index == 1 && !value.reviewBlocked) ||
+                (index == 2 && value.accepting))
                 flags |= (1U << 8) | (1U << 24);
             if (index == 1 && value.visible)
                 flags |= (1U << 1) | (1U << 16);

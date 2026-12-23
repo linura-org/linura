@@ -3,11 +3,11 @@
 
 #include <QDir>
 #include <QLibraryInfo>
+#include <QPainter>
 #include <QQmlAbstractUrlInterceptor>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickRenderControl>
-#include <QQuickRenderTarget>
 #include <QQuickWindow>
 #include <QQuickStyle>
 #include <QThread>
@@ -60,9 +60,12 @@ class NativePresentation::Impl final
     SecretEntry entry;
     State state = State::Locked;
     ApprovalPurpose authenticationPurpose = ApprovalPurpose::AuthenticateUnlock;
+    std::optional<NativeDisplayReviewPage> displayPage;
+    QString displayPrimary;
     bool attempted = false;
     bool initialized = false;
     bool rendering = false;
+    bool sizingOutput = false;
     bool scheduled = false;
     bool faulted = false;
     quint64 interactionRevision = 1;
@@ -79,8 +82,6 @@ class NativePresentation::Impl final
     {
         entry.setParentItem(nullptr);
         root.reset();
-        if (window)
-            window->setRenderTarget({});
         if (control)
             control->invalidate();
         window.reset();
@@ -128,6 +129,11 @@ class NativePresentation::Impl final
                                          "Escape cancels.");
             break;
         case State::Authenticating:
+            if (displayPage) {
+                title = QStringLiteral("Authenticate: ") + displayPage->heading;
+                explanation = displayPage->explanation;
+                break;
+            }
             switch (authenticationPurpose) {
             case ApprovalPurpose::AuthenticateUnlock:
                 title = QStringLiteral("Authenticate to unlock");
@@ -172,6 +178,54 @@ class NativePresentation::Impl final
                 return;
             }
             break;
+        case State::ReviewingDisplay:
+            if (!displayPage) {
+                faulted = true;
+                return;
+            }
+            title = displayPage->heading;
+            explanation = displayPage->explanation;
+            break;
+        case State::PreparingDisplay:
+            if (authenticationPurpose == ApprovalPurpose::ReleaseOrdinaryDisplay) {
+                title = QStringLiteral("Finishing display change");
+                explanation =
+                    QStringLiteral("Authentication completed. Linura is repeating the "
+                                   "independent display checks. Protection stays active.");
+            } else if (authenticationPurpose == ApprovalPurpose::FinalizeOriginalDisplay) {
+                title = QStringLiteral("Finishing display recovery");
+                explanation =
+                    QStringLiteral("Authentication completed. Linura is repeating the "
+                                   "independent recovery checks. Protection stays active.");
+            } else if (authenticationPurpose == ApprovalPurpose::AdoptKeptDisplay) {
+                title = QStringLiteral("Preparing display adoption");
+                explanation = QStringLiteral("Authentication completed. Linura is checking the "
+                                             "kept settings and current display protection.");
+            } else if (authenticationPurpose == ApprovalPurpose::RetireKeptPredecessor) {
+                title = QStringLiteral("Checking display ownership");
+                explanation =
+                    QStringLiteral("Linura is checking the verified replacement and "
+                                   "its retained references. Display protection stays active.");
+            } else if (authenticationPurpose == ApprovalPurpose::RestoreOriginalDisplay) {
+                title = QStringLiteral("Preparing display recovery");
+                explanation = QStringLiteral("Authentication completed. Linura is checking the "
+                                             "original display settings before restoration.");
+            } else {
+                title = QStringLiteral("Preparing display change");
+                explanation = QStringLiteral("Authentication completed. Linura is checking this "
+                                             "display change before applying it.");
+            }
+            break;
+        case State::ApplyingDisplay:
+            title = QStringLiteral("Applying display layout");
+            explanation = QStringLiteral("Linura is checking each display. Recovery may be "
+                                         "needed if the change cannot be verified.");
+            break;
+        case State::DisplayRecoveryRequired:
+            title = QStringLiteral("Display recovery required");
+            explanation = QStringLiteral("Display recovery is unresolved. Unlock is blocked. "
+                                         "Check again; Linura never replays changes.");
+            break;
         case State::Denied:
             title = QStringLiteral("Authentication not completed");
             explanation =
@@ -199,17 +253,27 @@ class NativePresentation::Impl final
         }
         const bool actionable = state == State::Locked || state == State::SleepNotVerified ||
                                 state == State::ConfirmingLock || state == State::Recovering ||
+                                state == State::DisplayRecoveryRequired ||
+                                state == State::ReviewingDisplay ||
                                 (state == State::Authenticating && entry.acceptsInput());
         const bool cancellable = state == State::ConfirmingLock ||
+                                 state == State::ReviewingDisplay ||
                                  (state == State::Authenticating && entry.acceptsInput());
+        QString primaryLabel = QStringLiteral("Request unlock");
+        if (state == State::ReviewingDisplay)
+            primaryLabel = displayPrimary;
+        else if (state == State::ConfirmingLock)
+            primaryLabel = QStringLiteral("Lock session");
+        else if (state == State::Authenticating)
+            primaryLabel = QStringLiteral("Submit response");
+        else if (state == State::DisplayRecoveryRequired)
+            primaryLabel = QStringLiteral("Check display recovery");
+        else if (state == State::Recovering)
+            primaryLabel = QStringLiteral("Check recovery");
         if (!root->setProperty("inputVisible", state == State::Authenticating) ||
             !root->setProperty("heading", title) ||
             !root->setProperty("explanation", explanation) ||
-            !root->setProperty("primaryLabel",
-                               state == State::ConfirmingLock   ? QStringLiteral("Lock session")
-                               : state == State::Authenticating ? QStringLiteral("Submit response")
-                               : state == State::Recovering     ? QStringLiteral("Check recovery")
-                                                            : QStringLiteral("Request unlock")) ||
+            !root->setProperty("primaryLabel", primaryLabel) ||
             !root->setProperty("primaryAvailable", actionable) ||
             !root->setProperty("cancelAvailable", cancellable))
             faulted = true;
@@ -229,18 +293,27 @@ SecretEntry &NativePresentation::protectedEntry()
     return impl_->entry;
 }
 
-NativeAssistiveProjection NativePresentation::assistiveProjection(bool nativelyVisible) const
+NativeAssistiveProjection NativePresentation::assistiveProjection(bool nativelyVisible,
+                                                                  bool reviewInputArmed) const
 {
     if (!impl_->correctThread() || !ready() || !impl_->root)
         return {};
     const bool accepting =
         nativelyVisible && impl_->state == State::Authenticating && impl_->entry.acceptsInput();
+    auto description = impl_->root->property("explanation").toString();
+    // Display review uses line breaks between its fixed sections. The
+    // read-only bridge accepts single-line descriptions, so keep all section
+    // text and remove only the visual separator from its metadata projection.
+    if (impl_->displayPage &&
+        (impl_->state == State::ReviewingDisplay || impl_->state == State::Authenticating))
+        description.replace(QLatin1Char('\n'), QLatin1Char(' '));
     return {impl_->root->property("heading").toString(),
-            impl_->root->property("explanation").toString(),
+            std::move(description),
             impl_->entry.nativeAccessibleName(),
             nativelyVisible,
             accepting,
-            accepting && impl_->entry.nativeAccessibilityFocused()};
+            accepting && impl_->entry.nativeAccessibilityFocused(),
+            impl_->state == State::ReviewingDisplay && !reviewInputArmed};
 }
 
 bool NativePresentation::initialize()
@@ -281,8 +354,12 @@ bool NativePresentation::initialize()
     impl_->window->setColor(Qt::black);
     connect(impl_->control.get(), &QQuickRenderControl::renderRequested, this,
             [this] { impl_->schedule(); });
-    connect(impl_->control.get(), &QQuickRenderControl::sceneChanged, this,
-            [this] { impl_->schedule(); });
+    connect(impl_->control.get(), &QQuickRenderControl::sceneChanged, this, [this] {
+        // The shared software scene changes geometry for each output. Its
+        // synchronous layout changes are already drawn by this paint pass.
+        if (!impl_->sizingOutput)
+            impl_->schedule();
+    });
     QQmlComponent component(
         impl_->engine.get(),
         QUrl(QStringLiteral("qrc:/linura/security-owner/LockPresentation.qml")));
@@ -311,6 +388,8 @@ void NativePresentation::present(State state)
         return;
     }
     impl_->state = state;
+    impl_->displayPage.reset();
+    impl_->displayPrimary.clear();
     impl_->advanceInteraction();
     impl_->setText();
     impl_->schedule();
@@ -326,11 +405,35 @@ void NativePresentation::presentAuthentication(ApprovalPurpose purpose)
     present(State::Authenticating);
 }
 
+bool NativePresentation::presentDisplayReview(const NativeApprovalScope &scope,
+                                              const NativeDisplaySnapshot &snapshot,
+                                              std::size_t page, bool authenticating)
+{
+    if (!impl_->correctThread() || !ready() || impl_->rendering)
+        return false;
+    const auto pages = nativeDisplayReviewPages(scope, snapshot);
+    if (!pages || page >= pages->size() || (authenticating && page + 1 != pages->size()))
+        return false;
+    impl_->displayPage = pages->at(page);
+    impl_->displayPage->heading += QStringLiteral(" (%1/%2)").arg(page + 1).arg(pages->size());
+    impl_->displayPrimary = scope.purpose == ApprovalPurpose::KeepDisplay ? QStringLiteral("Keep")
+                            : scope.purpose == ApprovalPurpose::RevertDisplay
+                                ? QStringLiteral("Revert")
+                            : page + 1 == pages->size() ? QStringLiteral("Authenticate")
+                                                        : QStringLiteral("Next");
+    impl_->authenticationPurpose = scope.purpose;
+    impl_->state = authenticating ? State::Authenticating : State::ReviewingDisplay;
+    impl_->advanceInteraction();
+    impl_->setText();
+    impl_->schedule();
+    return ready();
+}
+
 bool NativePresentation::paint(QImage &frame)
 {
     if (!impl_->correctThread() || !ready() || impl_->rendering || frame.isNull() ||
-        frame.format() != QImage::Format_RGB32 || frame.width() > 8192 || frame.height() > 8192 ||
-        frame.sizeInBytes() > 32 * 1024 * 1024)
+        frame.format() != QImage::Format_RGB32 || frame.devicePixelRatio() != 1 ||
+        frame.width() > 8192 || frame.height() > 8192 || frame.sizeInBytes() > 32 * 1024 * 1024)
         return false;
     impl_->setText();
     impl_->rendering = true;
@@ -339,10 +442,11 @@ bool NativePresentation::paint(QImage &frame)
         Impl &impl;
         ~FrameScope()
         {
-            impl.window->setRenderTarget({});
+            impl.sizingOutput = false;
             impl.rendering = false;
         }
     } scope{*impl_};
+    impl_->sizingOutput = true;
     impl_->window->setGeometry(0, 0, frame.width(), frame.height());
     impl_->window->contentItem()->setSize(frame.size());
     impl_->root->setSize(frame.size());
@@ -360,11 +464,23 @@ bool NativePresentation::paint(QImage &frame)
     impl_->entry.setForeground(impl_->root->property("inputForeground").value<QColor>());
     impl_->entry.setSurface(impl_->root->property("inputSurface").value<QColor>());
     impl_->entry.setFocusColor(impl_->root->property("inputFocusColor").value<QColor>());
-    impl_->window->setRenderTarget(QQuickRenderTarget::fromPaintDevice(&frame));
     impl_->control->polishItems();
-    (void)impl_->control->sync();
-    impl_->control->render();
-    return ready();
+    impl_->sizingOutput = false;
+    // A fresh Wayland slot has no damage history. Qt's software renderer
+    // can otherwise paint only changed regions into a same-size target.
+    // Render the complete private offscreen scene through its render control.
+    if (impl_->window->isVisible() || impl_->window->effectiveDevicePixelRatio() != 1 ||
+        impl_->window->size() != frame.size())
+        return false;
+    const auto scene = impl_->window->grabWindow();
+    if (scene.isNull() || scene.size() != frame.size() || scene.devicePixelRatio() != 1 ||
+        scene.format() != QImage::Format_ARGB32_Premultiplied || !ready())
+        return false;
+    QPainter painter(&frame);
+    if (!painter.isActive())
+        return false;
+    painter.drawImage(0, 0, scene);
+    return painter.end() && ready();
 }
 
 bool NativePresentation::primaryRequestAvailable() const
@@ -379,7 +495,9 @@ bool NativePresentation::primaryRequestAvailable() const
     switch (impl_->state) {
     case State::Locked:
     case State::Recovering:
+    case State::DisplayRecoveryRequired:
     case State::SleepNotVerified:
+    case State::ReviewingDisplay:
         break;
     default:
         return false;

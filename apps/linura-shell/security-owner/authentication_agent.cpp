@@ -10,6 +10,7 @@
 
 #include <unistd.h>
 
+#include <cstdio>
 #include <cstring>
 #include <chrono>
 #include <condition_variable>
@@ -198,9 +199,14 @@ AuthenticationAgent::AuthenticationAgent(NativeLockIdentity identity,
             &AuthenticationAgent::finishNative);
     if (entry_) {
         connect(entry_, &SecretEntry::identitySelected, this, &AuthenticationAgent::selectIdentity);
+        connect(entry_, &SecretEntry::identityPresentationRequested, this,
+                &AuthenticationAgent::prepareIdentityPresentation);
         connect(entry_, &SecretEntry::cancellationRequested, this, [this] {
-            if (identitySelection_)
+            if (identitySelection_) {
+                if (scope_ && scope_->isDisplay())
+                    std::fputs("linura-s21-display: owner-identity-input-retired\n", stderr);
                 cancelInteraction();
+            }
         });
     }
     eventTimer_.setInterval(10);
@@ -222,8 +228,12 @@ AuthenticationAgent::AuthenticationAgent(NativeLockIdentity identity,
             deniedPresentation_ = false;
             Q_EMIT presentationChanged();
         }
-        if (identitySelection_ && (!task_ || !entry_ || !entry_->acceptsInput() ||
-                                   g_cancellable_is_cancelled(g_task_get_cancellable(task_)))) {
+        if (identitySelection_ &&
+            (!task_ || !entry_ ||
+             (identityPresentationToken_
+                  ? !entry_->preparedNativePromptMatches(*identityPresentationToken_)
+                  : !entry_->acceptsInput()) ||
+             g_cancellable_is_cancelled(g_task_get_cancellable(task_)))) {
             finishNative(false);
             return;
         }
@@ -373,6 +383,33 @@ bool AuthenticationAgent::arm(const NativeApprovalScope &scope, bool compositorS
     return true;
 }
 
+bool AuthenticationAgent::armDisplay(const NativeApprovalScope &scope,
+                                     const NativeDisplayPromptStatus &presentation,
+                                     quint64 remainingMs, const NativePeerIdentity &controlPeer)
+{
+    if (QThread::currentThread() != thread() || !registered() || scope_ || !peerGuard_ ||
+        !displayPresentation_ ||
+        !peerGuard_->stillCurrent(NativePeerPurpose::ControlApproval, controlPeer) ||
+        !approval_.beginDisplay(scope, presentation, remainingMs))
+        return false;
+    scope_ = scope;
+    controlPeer_ = controlPeer;
+    deniedPresentation_ = false;
+    Q_EMIT presentationChanged();
+    return true;
+}
+
+bool AuthenticationAgent::bindDisplayPromptPresentation(
+    PolkitConversation::PromptPresentation presentation)
+{
+    if (QThread::currentThread() != thread() || !registered() || scope_ || task_ ||
+        displayPresentation_ || !presentation ||
+        !conversation_.bindDisplayPromptPresentation(presentation))
+        return false;
+    displayPresentation_ = std::move(presentation);
+    return true;
+}
+
 std::optional<QString>
 AuthenticationAgent::observePowerPermission(const NativeTransitionIdentity &identity)
 {
@@ -476,6 +513,12 @@ void AuthenticationAgent::cancelInteraction()
     }
 }
 
+void AuthenticationAgent::cancelScopedInteraction(const NativeApprovalScope &expected)
+{
+    if (QThread::currentThread() == thread() && scope_ && *scope_ == expected)
+        cancelInteraction();
+}
+
 void AuthenticationAgent::ownerLost()
 {
     approval_.ownerLost();
@@ -511,16 +554,22 @@ void AuthenticationAgent::initiateNative(PolkitAgentListener *, const char *acti
         !cancellable || g_cancellable_is_cancelled(cancellable) || !cookie ||
         strnlen(cookie, 1025) == 0 || strnlen(cookie, 1025) > 1024 ||
         approval_.state() != NativeApproval::State::Authenticating) {
+        if (scope_ && scope_->isDisplay())
+            std::fputs("linura-s21-display: owner-polkit-origin-refused\n", stderr);
         g_task_return_new_error(task, POLKIT_ERROR, POLKIT_ERROR_CANCELLED,
                                 "Native authentication scope unavailable or mismatched");
         return;
     }
     const auto choices = nativeAuthenticationChoices(*scope_, identities);
     if (!choices) {
+        if (scope_->isDisplay())
+            std::fputs("linura-s21-display: owner-polkit-users-refused\n", stderr);
         g_task_return_new_error(task, POLKIT_ERROR, POLKIT_ERROR_CANCELLED,
                                 "Native authentication identities unavailable");
         return;
     }
+    if (scope_->isDisplay())
+        std::fputs("linura-s21-display: owner-polkit-request\n", stderr);
     task_ = G_TASK(g_object_ref(task));
     if (choices->size() == 1) {
         for (auto *item = identities; item; item = item->next) {
@@ -548,7 +597,13 @@ void AuthenticationAgent::initiateNative(PolkitAgentListener *, const char *acti
         selection->identities.append({uid, POLKIT_IDENTITY(g_object_ref(item->data))});
     }
     identitySelection_ = std::move(selection);
-    if (!entry_->beginNativeIdentitySelection(*choices))
+    if (scope_->isDisplay()) {
+        const auto token = entry_->prepareNativeIdentitySelection(*choices);
+        if (!token)
+            finishNative(false);
+        else
+            prepareIdentityPresentation(*token);
+    } else if (!entry_->beginNativeIdentitySelection(*choices))
         finishNative(false);
     Q_EMIT presentationChanged();
 }
@@ -556,7 +611,7 @@ void AuthenticationAgent::initiateNative(PolkitAgentListener *, const char *acti
 void AuthenticationAgent::selectIdentity(quint32 uid)
 {
     if (!identitySelection_ || !scope_ || !task_ || !entry_ || !peerGuard_ || !polkitPeer_ ||
-        !controlPeer_ || QThread::currentThread() != thread() ||
+        !controlPeer_ || identityPresentationToken_ || QThread::currentThread() != thread() ||
         approval_.state() != NativeApproval::State::Authenticating ||
         g_cancellable_is_cancelled(g_task_get_cancellable(task_)) ||
         !peerGuard_->stillCurrent(NativePeerPurpose::NativeAuthenticationDaemon, *polkitPeer_) ||
@@ -585,8 +640,60 @@ void AuthenticationAgent::selectIdentity(quint32 uid)
     Q_EMIT presentationChanged();
 }
 
+void AuthenticationAgent::prepareIdentityPresentation(quint64 token)
+{
+    if (QThread::currentThread() != thread() || !identitySelection_ || !scope_ ||
+        !scope_->isDisplay() || !task_ || !entry_ || !displayPresentation_ ||
+        identityPresentationToken_ || !entry_->preparedNativePromptMatches(token) ||
+        approval_.state() != NativeApproval::State::Authenticating) {
+        finishNative(false);
+        return;
+    }
+    identityPresentationToken_ = token;
+    const auto expected = *scope_;
+    QPointer<AuthenticationAgent> live(this);
+    try {
+        displayPresentation_(expected, token, [live, expected, token](bool ready) {
+            if (!live)
+                return;
+            QMetaObject::invokeMethod(
+                live,
+                [live, expected, token, ready] {
+                    if (live)
+                        live->identityPresented(expected, token, ready);
+                },
+                Qt::QueuedConnection);
+        });
+    } catch (...) {
+        if (live)
+            live->finishNative(false);
+    }
+}
+
+void AuthenticationAgent::identityPresented(const NativeApprovalScope &expected, quint64 token,
+                                            bool ready)
+{
+    if (QThread::currentThread() != thread() || !scope_ || *scope_ != expected ||
+        !identityPresentationToken_ || *identityPresentationToken_ != token)
+        return;
+    identityPresentationToken_.reset(); // Reserve before activation callbacks.
+    if (!ready || !identitySelection_ || !task_ || !entry_ || !peerGuard_ || !polkitPeer_ ||
+        !controlPeer_ || approval_.state() != NativeApproval::State::Authenticating ||
+        g_cancellable_is_cancelled(g_task_get_cancellable(task_)) ||
+        !peerGuard_->stillCurrent(NativePeerPurpose::NativeAuthenticationDaemon, *polkitPeer_) ||
+        !peerGuard_->stillCurrent(NativePeerPurpose::ControlApproval, *controlPeer_) ||
+        !entry_->activatePreparedNativePrompt(token) || !scope_ || *scope_ != expected ||
+        !identitySelection_ || !entry_ || !entry_->acceptsInput()) {
+        finishNative(false);
+        return;
+    }
+    std::fputs("linura-s21-display: owner-identity-input-ready\n", stderr);
+    Q_EMIT presentationChanged();
+}
+
 void AuthenticationAgent::finishNative(bool success)
 {
+    identityPresentationToken_.reset();
     if (identitySelection_ && entry_)
         entry_->cancelNativePrompt();
     identitySelection_.reset();

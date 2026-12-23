@@ -33,6 +33,13 @@ class NativeManagedLockBackend : public QObject
     [[nodiscard]] virtual bool applyNative(bool secure) = 0;
 
   private:
+    friend class NativeLockProtocol;
+    // Protection only. Implementations without a separate, authenticated
+    // existing-lock surface protocol must never fall back to applyNative.
+    [[nodiscard]] virtual bool recoverLockSurfaces()
+    {
+        return false;
+    }
     EffectGate gate_;
     bool requested_ = false;
     bool coverage_ = false;

@@ -56,6 +56,10 @@ Route route(NativePeerPurpose purpose)
     case NativePeerPurpose::NativeAuthenticationDaemon:
         return {"org.freedesktop.PolicyKit1", "polkit.service",
                 "/usr/lib/systemd/system/polkit.service", "/usr/lib/polkit-1/polkitd"};
+    case NativePeerPurpose::DisplayProtection:
+        return {"org.linura.DisplayProtection1", "linura-display-protection.service",
+                "/usr/lib/systemd/system/linura-display-protection.service",
+                "/usr/lib/linura/linura-executor-session"};
     }
     return {};
 }
@@ -111,16 +115,20 @@ bool exactExecStart(NativePeerPurpose purpose, quint32 expectedPid, const QVaria
     const auto selected = route(purpose);
     if (!selected.image)
         return false;
-    const auto expectedArgv =
+    auto expectedArgv =
         purpose == NativePeerPurpose::NativeAuthenticationDaemon
             ? QStringList{QLatin1String(selected.image), QStringLiteral("--no-debug"),
                           QStringLiteral("--log-level=notice")}
             : QStringList{QLatin1String(selected.image)};
+    if (purpose == NativePeerPurpose::DisplayProtection)
+        expectedArgv.append(QStringLiteral("--display-protection"));
     return exactNativeExecStart(value, QLatin1String(selected.image), expectedArgv, expectedPid);
 }
 
 std::optional<quint32> localServiceUid(NativePeerPurpose purpose)
 {
+    if (purpose == NativePeerPurpose::DisplayProtection)
+        return 0;
     // The packaged sysusers account is local. Bounded local lookup avoids an
     // NSS/network backend selecting identity or stalling a native authority call.
     struct stat metadata
@@ -224,10 +232,10 @@ std::optional<NativePeerIdentity> bindNativeService(NativePeerPurpose purpose,
     const QUuid invocation(facts.invocation);
     if (invocation.isNull() || invocation.toString(QUuid::WithoutBraces) != facts.invocation)
         return std::nullopt;
-    const quint32 expected =
-        purpose == NativePeerPurpose::PreparedSessionDispatch ? 0 : expectedServiceUid;
-    if ((purpose != NativePeerPurpose::PreparedSessionDispatch && expectedServiceUid == 0) ||
-        facts.nativeUid != expected)
+    const bool rootService = purpose == NativePeerPurpose::PreparedSessionDispatch ||
+                             purpose == NativePeerPurpose::DisplayProtection;
+    const quint32 expected = rootService ? 0 : expectedServiceUid;
+    if ((!rootService && expectedServiceUid == 0) || facts.nativeUid != expected)
         return std::nullopt;
     return NativePeerIdentity{facts.sender, facts.nativeUid, facts.nativePid, facts.invocation};
 }
@@ -307,54 +315,52 @@ std::optional<NativePeerIdentity> PeerGuard::attest(NativePeerPurpose purpose,
         return std::nullopt;
     QElapsedTimer budget;
     budget.start();
-    const auto bus = [&](const QString &method, const QList<QVariant> &arguments) {
-        return call(budget, QStringLiteral("org.freedesktop.DBus"),
-                    QStringLiteral("/org/freedesktop/DBus"), QStringLiteral("org.freedesktop.DBus"),
-                    method, arguments);
+    const auto owners = [&] {
+        return readNativeBusOwners(
+            connection_, budget,
+            {QString::fromLatin1(selected.service), QStringLiteral("org.freedesktop.systemd1")},
+            ProbeBudgetMs, CallBudgetMs, progress_);
     };
-    const auto ownerOf = [&](const QString &service) -> std::optional<QString> {
-        const QDBusReply<QString> reply(bus(QStringLiteral("GetNameOwner"), {service}));
-        if (!reply.isValid() || !uniqueOwner(reply.value()))
-            return std::nullopt;
-        return reply.value();
-    };
-    const auto serviceOwner = ownerOf(QLatin1String(selected.service));
-    const auto systemdOwner = ownerOf(QStringLiteral("org.freedesktop.systemd1"));
-    if (!serviceOwner || *serviceOwner != transportSender || !systemdOwner)
+    const auto originalOwners = owners();
+    if (!originalOwners || originalOwners->names[0] != transportSender ||
+        !uniqueOwner(originalOwners->names[1]) || originalOwners->users[1] != 0)
         return std::nullopt;
-    const QDBusReply<quint32> systemdUid(
-        bus(QStringLiteral("GetConnectionUnixUser"), {*systemdOwner}));
-    const QDBusReply<quint32> uid(bus(QStringLiteral("GetConnectionUnixUser"), {*serviceOwner}));
-    const QDBusReply<quint32> pid(
-        bus(QStringLiteral("GetConnectionUnixProcessID"), {*serviceOwner}));
-    if (!systemdUid.isValid() || systemdUid.value() != 0 || !uid.isValid() || !pid.isValid())
+    const auto &[serviceOwner, systemdOwner] = originalOwners->names;
+    auto process = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
+        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("GetConnectionUnixProcessID"));
+    process.setArguments({serviceOwner});
+    const auto initialIdentity = readNativeIdentityAndUnit<quint32>(
+        connection_, budget, process, systemdOwner, QString::fromLatin1(selected.unit),
+        ProbeBudgetMs, CallBudgetMs, progress_);
+    if (!initialIdentity)
         return std::nullopt;
-    const QDBusReply<QDBusObjectPath> unit(
-        call(budget, *systemdOwner, QStringLiteral("/org/freedesktop/systemd1"),
-             QStringLiteral("org.freedesktop.systemd1.Manager"), QStringLiteral("GetUnit"),
-             {QLatin1String(selected.unit)}));
-    if (!unit.isValid() || unit.value().path().size() > 256 ||
-        !unit.value().path().startsWith(QLatin1String("/org/freedesktop/systemd1/unit/")))
-        return std::nullopt;
+    const auto &[pid, unitPath] = *initialIdentity;
     const QString unitInterface = QStringLiteral("org.freedesktop.systemd1.Unit");
     const QString serviceInterface = QStringLiteral("org.freedesktop.systemd1.Service");
-    const auto properties = [&](const QString &interface, const QStringList &names) {
-        return readNativeDBusProperties(connection_, budget, *systemdOwner, unit.value().path(),
-                                        interface, names, ProbeBudgetMs, CallBudgetMs, progress_);
+    const NativePropertyGroup serviceProperties{
+        systemdOwner,
+        unitPath,
+        serviceInterface,
+        {QStringLiteral("MainPID"), QStringLiteral("ExecStart")}};
+    const auto unitProperties = [&](const QStringList &names) {
+        return NativePropertyGroup{systemdOwner, unitPath, unitInterface, names};
     };
-    const auto unitFields =
-        properties(unitInterface, {QStringLiteral("ActiveState"), QStringLiteral("SubState"),
-                                   QStringLiteral("FragmentPath"), QStringLiteral("InvocationID"),
-                                   QStringLiteral("DropInPaths")});
-    const auto serviceFields =
-        properties(serviceInterface, {QStringLiteral("MainPID"), QStringLiteral("ExecStart")});
-    if (!unitFields || !serviceFields)
+    const std::array initialGroups{
+        unitProperties({QStringLiteral("ActiveState"), QStringLiteral("SubState"),
+                        QStringLiteral("FragmentPath"), QStringLiteral("InvocationID"),
+                        QStringLiteral("DropInPaths")}),
+        serviceProperties};
+    const auto initial = readNativePropertyGroups(connection_, budget, initialGroups, ProbeBudgetMs,
+                                                  CallBudgetMs, progress_);
+    if (!initial)
         return std::nullopt;
+    const auto &[unitFields, serviceFields] = *initial;
     const auto property = [&](const QString &interface,
                               const QString &name) -> std::optional<QVariant> {
         if (interface != unitInterface && interface != serviceInterface)
             return std::nullopt;
-        const auto &fields = interface == unitInterface ? *unitFields : *serviceFields;
+        const auto &fields = interface == unitInterface ? unitFields : serviceFields;
         return fields.contains(name) ? std::optional<QVariant>(fields.value(name)) : std::nullopt;
     };
     const auto active = property(unitInterface, QStringLiteral("ActiveState"));
@@ -381,9 +387,9 @@ std::optional<NativePeerIdentity> PeerGuard::attest(NativePeerPurpose purpose,
     const auto dropInPaths = qdbus_cast<QStringList>(*dropIns);
     NativeServiceFacts facts{
         transportSender,
-        *serviceOwner,
-        uid.value(),
-        pid.value(),
+        serviceOwner,
+        originalOwners->users[0],
+        pid,
         mainPid->toUInt(),
         QUuid::fromRfc4122(invocation->toByteArray()).toString(QUuid::WithoutBraces),
         active->toString(),
@@ -392,22 +398,22 @@ std::optional<NativePeerIdentity> PeerGuard::attest(NativePeerPurpose purpose,
         !dropInPaths.isEmpty(),
         immutable(selected.fragment, false),
         immutable(selected.image, true),
-        exactExecStart(purpose, pid.value(), *execStart)};
+        exactExecStart(purpose, pid, *execStart)};
     const auto bound = bindNativeService(purpose, *controlUid, facts);
-    if (!bound || ownerOf(QLatin1String(selected.service)) != serviceOwner ||
-        ownerOf(QStringLiteral("org.freedesktop.systemd1")) != systemdOwner ||
-        budget.elapsed() >= ProbeBudgetMs)
+    if (!bound || owners() != originalOwners || budget.elapsed() >= ProbeBudgetMs)
         return std::nullopt;
-    // Recheck the supervised PID and invocation after the complete native probe.
-    const auto freshService =
-        properties(serviceInterface, {QStringLiteral("MainPID"), QStringLiteral("ExecStart")});
-    const auto freshUnit = properties(unitInterface, {QStringLiteral("InvocationID")});
-    if (!freshService || !freshUnit)
+    // Keep the final invocation read ordered after PID and ExecStart on
+    // the same supervisor connection.
+    const std::array finalGroups{serviceProperties,
+                                 unitProperties({QStringLiteral("InvocationID")})};
+    const auto fresh = readNativePropertyGroups(connection_, budget, finalGroups, ProbeBudgetMs,
+                                                CallBudgetMs, progress_);
+    if (!fresh)
         return std::nullopt;
-    const std::optional<QVariant> freshPid = freshService->value(QStringLiteral("MainPID"));
-    const std::optional<QVariant> freshInvocation =
-        freshUnit->value(QStringLiteral("InvocationID"));
-    const std::optional<QVariant> freshExecStart = freshService->value(QStringLiteral("ExecStart"));
+    const auto &[freshService, freshUnit] = *fresh;
+    const std::optional<QVariant> freshPid = freshService.value(QStringLiteral("MainPID"));
+    const std::optional<QVariant> freshInvocation = freshUnit.value(QStringLiteral("InvocationID"));
+    const std::optional<QVariant> freshExecStart = freshService.value(QStringLiteral("ExecStart"));
     if (!freshPid || freshPid->metaType() != QMetaType::fromType<quint32>() ||
         freshPid->toUInt() != bound->pid || !freshInvocation ||
         freshInvocation->metaType() != QMetaType::fromType<QByteArray>() ||

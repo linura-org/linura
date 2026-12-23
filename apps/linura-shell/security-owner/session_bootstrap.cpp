@@ -156,49 +156,32 @@ std::optional<NativeSessionBinding> inspectNativeSession(const QDBusConnection &
         return std::nullopt;
     QElapsedTimer budget;
     budget.start();
-    const auto call = [&](const QString &owner, const QString &path, const QString &interface,
-                          const QString &method, const QList<QVariant> &arguments) {
-        if (progress)
-            progress();
-        const qint64 remaining = ProbeBudgetMs - budget.elapsed();
-        if (remaining <= 0)
-            return QDBusMessage::createError(QStringLiteral("org.linura.Private.NativeUnavailable"),
-                                             QStringLiteral("Native session deadline expired"));
-        auto request = QDBusMessage::createMethodCall(owner, path, interface, method);
-        request.setArguments(arguments);
-        return trustedSystemBus.call(request, QDBus::Block, int(std::min(remaining, CallBudgetMs)));
+    const auto owners = [&] {
+        return readNativeBusOwners(
+            trustedSystemBus, budget,
+            {QStringLiteral("org.freedesktop.login1"), QStringLiteral("org.freedesktop.systemd1")},
+            ProbeBudgetMs, CallBudgetMs, progress);
     };
-    const auto ownerOf = [&](const QString &service) -> std::optional<QString> {
-        const QDBusReply<QString> owner(call(
-            QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
-            QStringLiteral("org.freedesktop.DBus"), QStringLiteral("GetNameOwner"), {service}));
-        if (!owner.isValid() || owner.value().size() > 128 ||
-            !owner.value().startsWith(QLatin1Char(':')))
-            return std::nullopt;
-        const QDBusReply<quint32> uid(
-            call(QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
-                 QStringLiteral("org.freedesktop.DBus"), QStringLiteral("GetConnectionUnixUser"),
-                 {owner.value()}));
-        if (!uid.isValid() || uid.value() != 0)
-            return std::nullopt;
-        return owner.value();
-    };
-    const auto logindOwner = ownerOf(QStringLiteral("org.freedesktop.login1"));
-    const auto systemdOwner = ownerOf(QStringLiteral("org.freedesktop.systemd1"));
-    if (!logindOwner || !systemdOwner)
+    const auto originalOwners = owners();
+    if (!originalOwners || originalOwners->users[0] != 0 || originalOwners->users[1] != 0)
         return std::nullopt;
-    const auto sessionForPeer = [&]() -> std::optional<QString> {
-        const QDBusReply<QDBusObjectPath> path(
-            call(*logindOwner, QStringLiteral("/org/freedesktop/login1"),
-                 QStringLiteral("org.freedesktop.login1.Manager"),
-                 QStringLiteral("GetSessionByPID"), {quint32(peer->pid)}));
-        if (!path.isValid() || path.value().path().size() > 256 ||
-            !path.value().path().startsWith(QLatin1String("/org/freedesktop/login1/session/")))
-            return std::nullopt;
-        return path.value().path();
+    const auto &[logindOwner, systemdOwner] = originalOwners->names;
+    const auto sessionRequest = [&] {
+        auto request = QDBusMessage::createMethodCall(
+            logindOwner, QStringLiteral("/org/freedesktop/login1"),
+            QStringLiteral("org.freedesktop.login1.Manager"), QStringLiteral("GetSessionByPID"));
+        request.setArguments({quint32(peer->pid)});
+        return request;
     };
-    const auto path = sessionForPeer();
-    if (!path)
+    const QString unitName = QStringLiteral("linura-security-owner@%1.service").arg(getuid());
+    const auto initialPaths = readNativeIdentityAndUnit<QDBusObjectPath>(
+        trustedSystemBus, budget, sessionRequest(), systemdOwner, unitName, ProbeBudgetMs,
+        CallBudgetMs, progress);
+    if (!initialPaths)
+        return std::nullopt;
+    const auto &[session, unitPath] = *initialPaths;
+    const auto path = session.path();
+    if (path.size() > 256 || !path.startsWith(QLatin1String("/org/freedesktop/login1/session/")))
         return std::nullopt;
     const QString sessionInterface = QStringLiteral("org.freedesktop.login1.Session");
     const QStringList sessionNames{
@@ -206,14 +189,31 @@ std::optional<NativeSessionBinding> inspectNativeSession(const QDBusConnection &
         QStringLiteral("Type"),  QStringLiteral("Class"),  QStringLiteral("State"),
         QStringLiteral("Seat"),  QStringLiteral("Active"), QStringLiteral("Remote"),
         QStringLiteral("Leader")};
-    const auto sessionFields =
-        readNativeDBusProperties(trustedSystemBus, budget, *logindOwner, *path, sessionInterface,
-                                 sessionNames, ProbeBudgetMs, CallBudgetMs, progress);
-    if (!sessionFields)
+    const QString unitInterface = QStringLiteral("org.freedesktop.systemd1.Unit");
+    const QString serviceInterface = QStringLiteral("org.freedesktop.systemd1.Service");
+    const QStringList unitNames{QStringLiteral("InvocationID"), QStringLiteral("FragmentPath"),
+                                QStringLiteral("DropInPaths"), QStringLiteral("ActiveState"),
+                                QStringLiteral("SubState")};
+    const QStringList serviceNames{QStringLiteral("MainPID"), QStringLiteral("User"),
+                                   QStringLiteral("ExecStart")};
+    // The session and both supervisor interfaces are read-only and have
+    // independently authenticated owners. Finish the entire first round
+    // before resolving the live session again for the second round.
+    const std::array groups{
+        NativePropertyGroup{logindOwner, path, sessionInterface, sessionNames},
+        NativePropertyGroup{systemdOwner, unitPath, unitInterface, unitNames},
+        NativePropertyGroup{systemdOwner, unitPath, serviceInterface, serviceNames}};
+    const auto sample = [&] {
+        return readNativePropertyGroups(trustedSystemBus, budget, groups, ProbeBudgetMs,
+                                        CallBudgetMs, progress);
+    };
+    const auto initial = sample();
+    if (!initial)
         return std::nullopt;
+    const auto &[sessionFields, unitFields, serviceFields] = *initial;
     const auto field = [&](const QString &name) -> std::optional<QVariant> {
-        return sessionFields->contains(name) ? std::optional<QVariant>(sessionFields->value(name))
-                                             : std::nullopt;
+        return sessionFields.contains(name) ? std::optional<QVariant>(sessionFields.value(name))
+                                            : std::nullopt;
     };
     const auto id = field(QStringLiteral("Id"));
     const auto uid = field(QStringLiteral("User"));
@@ -250,53 +250,30 @@ std::optional<NativeSessionBinding> inspectNativeSession(const QDBusConnection &
                              active->toBool(),
                              remote->toBool(),
                              leader->toUInt()};
-    const QString unitName = QStringLiteral("linura-security-owner@%1.service").arg(getuid());
-    const QDBusReply<QDBusObjectPath> unit(call(
-        *systemdOwner, QStringLiteral("/org/freedesktop/systemd1"),
-        QStringLiteral("org.freedesktop.systemd1.Manager"), QStringLiteral("GetUnit"), {unitName}));
-    if (!unit.isValid() || unit.value().path().size() > 256 ||
-        !unit.value().path().startsWith(QLatin1String("/org/freedesktop/systemd1/unit/")))
-        return std::nullopt;
-    const QString unitInterface = QStringLiteral("org.freedesktop.systemd1.Unit");
-    const QString serviceInterface = QStringLiteral("org.freedesktop.systemd1.Service");
-    const QStringList unitNames{QStringLiteral("InvocationID"), QStringLiteral("FragmentPath"),
-                                QStringLiteral("DropInPaths"), QStringLiteral("ActiveState"),
-                                QStringLiteral("SubState")};
-    const QStringList serviceNames{QStringLiteral("MainPID"), QStringLiteral("User"),
-                                   QStringLiteral("ExecStart")};
-    const auto systemdFields = [&](const QString &interface, const QStringList &names) {
-        return readNativeDBusProperties(trustedSystemBus, budget, *systemdOwner,
-                                        unit.value().path(), interface, names, ProbeBudgetMs,
-                                        CallBudgetMs, progress);
-    };
-    const auto unitFields = systemdFields(unitInterface, unitNames);
-    const auto serviceFields = systemdFields(serviceInterface, serviceNames);
-    if (!unitFields || !serviceFields)
-        return std::nullopt;
     const auto property = [&](const QString &owner, const QString &object, const QString &interface,
                               const QString &name) -> std::optional<QVariant> {
-        if (owner != *systemdOwner || object != unit.value().path() ||
+        if (owner != systemdOwner || object != unitPath ||
             (interface != unitInterface && interface != serviceInterface))
             return std::nullopt;
-        const auto &fields = interface == unitInterface ? *unitFields : *serviceFields;
+        const auto &fields = interface == unitInterface ? unitFields : serviceFields;
         return fields.contains(name) ? std::optional<QVariant>(fields.value(name)) : std::nullopt;
     };
     const auto mainPid =
-        property(*systemdOwner, unit.value().path(), serviceInterface, QStringLiteral("MainPID"));
+        property(systemdOwner, unitPath, serviceInterface, QStringLiteral("MainPID"));
     const auto serviceUser =
-        property(*systemdOwner, unit.value().path(), serviceInterface, QStringLiteral("User"));
+        property(systemdOwner, unitPath, serviceInterface, QStringLiteral("User"));
     const auto invocation =
-        property(*systemdOwner, unit.value().path(), unitInterface, QStringLiteral("InvocationID"));
+        property(systemdOwner, unitPath, unitInterface, QStringLiteral("InvocationID"));
     const auto fragment =
-        property(*systemdOwner, unit.value().path(), unitInterface, QStringLiteral("FragmentPath"));
+        property(systemdOwner, unitPath, unitInterface, QStringLiteral("FragmentPath"));
     const auto dropIns =
-        property(*systemdOwner, unit.value().path(), unitInterface, QStringLiteral("DropInPaths"));
+        property(systemdOwner, unitPath, unitInterface, QStringLiteral("DropInPaths"));
     const auto activeState =
-        property(*systemdOwner, unit.value().path(), unitInterface, QStringLiteral("ActiveState"));
+        property(systemdOwner, unitPath, unitInterface, QStringLiteral("ActiveState"));
     const auto subState =
-        property(*systemdOwner, unit.value().path(), unitInterface, QStringLiteral("SubState"));
+        property(systemdOwner, unitPath, unitInterface, QStringLiteral("SubState"));
     const auto execStart =
-        property(*systemdOwner, unit.value().path(), serviceInterface, QStringLiteral("ExecStart"));
+        property(systemdOwner, unitPath, serviceInterface, QStringLiteral("ExecStart"));
     const QString image = QStringLiteral("/usr/lib/linura/linura-security-owner");
     if (!mainPid || !serviceUser || !invocation || !fragment || !dropIns || !activeState ||
         !subState || !execStart || mainPid->metaType() != QMetaType::fromType<quint32>() ||
@@ -329,18 +306,28 @@ std::optional<NativeSessionBinding> inspectNativeSession(const QDBusConnection &
         return std::nullopt;
     // An attested process and a boot snapshot cannot freshen replaced session
     // identity. Re-resolve and recheck its creation before retaining the binding.
-    const auto freshPath = sessionForPeer();
-    const auto freshSession =
-        readNativeDBusProperties(trustedSystemBus, budget, *logindOwner, *path, sessionInterface,
-                                 sessionNames, ProbeBudgetMs, CallBudgetMs, progress);
-    if (!freshSession)
+    if (progress)
+        progress();
+    const auto remaining = ProbeBudgetMs - budget.elapsed();
+    if (remaining <= 0)
         return std::nullopt;
+    const auto message = trustedSystemBus.call(sessionRequest(), QDBus::Block,
+                                               int(std::min(remaining, CallBudgetMs)));
+    const QDBusReply<QDBusObjectPath> freshPath(message);
+    if (!freshPath.isValid() || freshPath.value().path() != path ||
+        (!message.service().isEmpty() && message.service() != logindOwner) ||
+        budget.elapsed() >= ProbeBudgetMs)
+        return std::nullopt;
+    const auto fresh = sample();
+    if (!fresh)
+        return std::nullopt;
+    const auto &[freshSession, freshUnit, freshService] = *fresh;
     const std::optional<QVariant> freshCreated =
-        freshSession->value(QStringLiteral("TimestampMonotonic"));
-    const std::optional<QVariant> freshLeader = freshSession->value(QStringLiteral("Leader"));
+        freshSession.value(QStringLiteral("TimestampMonotonic"));
+    const std::optional<QVariant> freshLeader = freshSession.value(QStringLiteral("Leader"));
     const auto freshPeer = displayPeer(actualWaylandDisplayFd);
-    const std::optional<QVariant> freshUser = freshSession->value(QStringLiteral("User"));
-    const std::optional<QVariant> freshSeat = freshSession->value(QStringLiteral("Seat"));
+    const std::optional<QVariant> freshUser = freshSession.value(QStringLiteral("User"));
+    const std::optional<QVariant> freshSeat = freshSession.value(QStringLiteral("Seat"));
     if (!freshUser || !freshSeat)
         return std::nullopt;
     const auto freshSessionUser = decodeNativeLogindUser(*freshUser);
@@ -348,29 +335,24 @@ std::optional<NativeSessionBinding> inspectNativeSession(const QDBusConnection &
     if (!freshSessionUser || !freshSessionSeat)
         return std::nullopt;
     const auto sameField = [&](const QString &name, const QVariant &original) {
-        const std::optional<QVariant> current = freshSession->value(name);
+        const std::optional<QVariant> current = freshSession.value(name);
         return current && current->metaType() == original.metaType() && *current == original;
     };
-    const auto freshUnit = systemdFields(unitInterface, unitNames);
-    const auto freshService = systemdFields(serviceInterface, serviceNames);
-    if (!freshUnit || !freshService)
-        return std::nullopt;
     const auto sameService = [&](const QString &interface, const QString &name,
                                  const QVariant &original) {
         const std::optional<QVariant> current =
-            (interface == unitInterface ? *freshUnit : *freshService).value(name);
+            (interface == unitInterface ? freshUnit : freshService).value(name);
         return current && current->metaType() == original.metaType() && *current == original;
     };
-    const std::optional<QVariant> freshExecStart = freshService->value(QStringLiteral("ExecStart"));
-    const std::optional<QVariant> freshDropIns = freshUnit->value(QStringLiteral("DropInPaths"));
+    const std::optional<QVariant> freshExecStart = freshService.value(QStringLiteral("ExecStart"));
+    const std::optional<QVariant> freshDropIns = freshUnit.value(QStringLiteral("DropInPaths"));
     if (!freshDropIns ||
         (freshDropIns->metaType() != QMetaType::fromType<QStringList>() &&
          (freshDropIns->metaType() != QMetaType::fromType<QDBusArgument>() ||
           freshDropIns->value<QDBusArgument>().currentSignature() != QLatin1String("as"))) ||
         !qdbus_cast<QStringList>(*freshDropIns).isEmpty())
         return std::nullopt;
-    if (freshPath != path || !freshCreated ||
-        freshCreated->metaType() != QMetaType::fromType<quint64>() ||
+    if (!freshCreated || freshCreated->metaType() != QMetaType::fromType<quint64>() ||
         freshCreated->toULongLong() != facts.createdMonotonicUs || !freshLeader ||
         freshLeader->metaType() != QMetaType::fromType<quint32>() ||
         freshLeader->toUInt() != facts.leader || !freshPeer || freshPeer->uid != peer->uid ||
@@ -388,12 +370,10 @@ std::optional<NativeSessionBinding> inspectNativeSession(const QDBusConnection &
         !sameService(unitInterface, QStringLiteral("SubState"), *subState) ||
         !sameService(unitInterface, QStringLiteral("FragmentPath"), *fragment) || !freshExecStart ||
         !exactNativeExecStart(*freshExecStart, image, {image}, quint32(getpid())) ||
-        !immutableSupervisorFragment() ||
-        ownerOf(QStringLiteral("org.freedesktop.login1")) != logindOwner ||
-        ownerOf(QStringLiteral("org.freedesktop.systemd1")) != systemdOwner ||
+        !immutableSupervisorFragment() || owners() != originalOwners ||
         budget.elapsed() >= ProbeBudgetMs)
         return std::nullopt;
-    return NativeSessionBinding{*lock, quint32(peer->pid)};
+    return NativeSessionBinding{*lock, quint32(peer->pid), facts.seat};
 }
 
 } // namespace Linura::SecurityOwner

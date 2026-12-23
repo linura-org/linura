@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed acquisition of Linura's one digest-pinned Ubuntu qualification image.
+"""Digest-verified image caching and the pinned Ubuntu qualification CLI.
 
 This is a transport/cache helper, not a qualification or authorization oracle.
 A cache hit is never evidence of passing a guest test.
@@ -19,8 +19,15 @@ import tempfile
 import time
 
 ORIGIN = "https://cloud-images.ubuntu.com/releases/noble/release-20260725/ubuntu-24.04-server-cloudimg-amd64.img"
-TRANSPORT = "https://mirror.iscas.ac.cn/ubuntu-cloud-images/releases/noble/release-20260725/ubuntu-24.04-server-cloudimg-amd64.img"
+TRANSPORT = "https://mirror.kairun.jp/ubuntu-cloud-images/server/releases/releases/noble/release-20260725/ubuntu-24.04-server-cloudimg-amd64.img"
 DIGEST = "d1940f7d69d343355e183dff1e08a59852d32e7309baa7a4bad8365b11b005ac"
+ARCH_IMAGE = "Arch-Linux-x86_64-cloudimg-20260915.594445.qcow2"
+ARCH_ORIGIN = f"https://geo.mirror.pkgbuild.com/images/v20260915.594445/{ARCH_IMAGE}"
+ARCH_DIGEST = "d7cc7c86a21b32d6678c001464714f71f4ef7e0d7bbbfca65e99123ac5afc25b"
+ARCH_TRANSPORT = (
+    "https://github.com/linura-org/linura/releases/download/"
+    f"qualification-inputs-arch-20260915.594445/{ARCH_IMAGE}"
+)
 ALLOWED_NAMES = frozenset(
     {
         "ubuntu-noble-base.qcow2",
@@ -35,6 +42,12 @@ MAX_IMAGE_BYTES = 1024 * 1024 * 1024
 
 class ImageError(RuntimeError):
     """No artifact was accepted or published."""
+
+
+def arch_transport(origin: str, expected: str) -> str:
+    if (origin, expected) != (ARCH_ORIGIN, ARCH_DIGEST):
+        raise ImageError("repository-approved Arch image origin or SHA-256 drifted")
+    return ARCH_TRANSPORT
 
 
 def checked_reader(path: Path) -> BinaryIO:
