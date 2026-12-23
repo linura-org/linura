@@ -110,6 +110,18 @@ class TrackedFormatsTests(unittest.TestCase):
         ):
             self.assertEqual(formats.classify(neighbor, b"unchecked\n"), "unclassified")
 
+    def test_root_notice_is_explicit_plain_text(self) -> None:
+        path = Path("NOTICE")
+        content = (ROOT / path).read_bytes()
+        self.assertEqual(formats.classify(path, content), "text")
+        self.assertEqual(formats.format_errors(path, content, "text"), [])
+        self.assertEqual(
+            formats.classify(Path("unreviewed/NOTICE"), content), "unclassified"
+        )
+        for invalid in (b"no final newline", b"bad\r\n", b"bad\0\n", b"\xff\n"):
+            with self.subTest(content=invalid):
+                self.assertTrue(formats.format_errors(path, invalid, "text"))
+
     def test_unknown_extension_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

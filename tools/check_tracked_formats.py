@@ -31,6 +31,7 @@ PLAIN = frozenset(
         ".gitattributes",
         ".github/CODEOWNERS",
         "LICENSE",
+        "NOTICE",
         "apps/linura-hyprland-display/LICENSE.aquamarine",
         "apps/linura-shell/security-owner/compose/LICENSE",
         "apps/linura-shell/security-owner/compose/en_US.UTF-8",
