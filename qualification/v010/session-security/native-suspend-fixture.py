@@ -284,12 +284,18 @@ def session_rows(codec, deadline: float) -> list[tuple[str, int]]:
     return result
 
 
-def session_facts(session: str, uid: int, codec, deadline: float) -> dict[str, str]:
+def session_facts(
+    identities: list[tuple[str, int]], codec, deadline: float
+) -> list[dict[str, str]]:
+    if not identities:
+        return []
+    # One loginctl process and bus connection for the bounded inventory. A
+    # failed GetSession discards all output, including any earlier rows.
     wire = inventory_command(
         [
             "/usr/bin/loginctl",
             "show-session",
-            session,
+            *(session for session, _ in identities),
             "--no-pager",
             "--property=Id",
             "--property=User",
@@ -303,6 +309,16 @@ def session_facts(session: str, uid: int, codec, deadline: float) -> dict[str, s
         codec,
         deadline,
     )
+    blocks = wire.removesuffix(b"\n").split(b"\n\n")
+    if len(blocks) != len(identities):
+        raise codec.InventoryFailure("session-inventory-fields")
+    return [
+        parse_session_facts(block, session, uid, codec)
+        for block, (session, uid) in zip(blocks, identities, strict=True)
+    ]
+
+
+def parse_session_facts(wire: bytes, session: str, uid: int, codec) -> dict[str, str]:
     try:
         facts = codec.fields(wire)
     except RuntimeError:
@@ -340,9 +356,9 @@ def only_target_session(resource: str, codec, deadline: float) -> bool:
     _, _, _, uid, session, created, _, _ = resource.split(":")
     found = False
     blocked = False
-    for current, row_uid in session_rows(codec, deadline):
-        facts = session_facts(current, row_uid, codec, deadline)
-        if current == session:
+    identities = session_rows(codec, deadline)
+    for facts in session_facts(identities, codec, deadline):
+        if facts["Id"] == session:
             expected = {
                 "Id": session,
                 "User": uid,
@@ -365,7 +381,7 @@ def only_target_session(resource: str, codec, deadline: float) -> bool:
             # Mirror the canonical observer's same-owner service-session rule.
             # Foreign UID service sessions still block. This preflight grants
             # nothing: Control independently reobserves and authorizes power.
-            blocked |= row_uid != int(uid)
+            blocked |= facts["User"] != uid
         elif facts["Class"] in {
             "user",
             "user-early",
@@ -380,7 +396,9 @@ def only_target_session(resource: str, codec, deadline: float) -> bool:
             raise codec.InventoryFailure("session-class-unsupported")
     if not found:
         raise codec.InventoryFailure("session-target-absent")
-    return not blocked
+    # A new login may appear while the original rows are still readable.
+    # Re-enumerate before accepting the preflight. Control reobserves again.
+    return not blocked and set(session_rows(codec, deadline)) == set(identities)
 
 
 def original_session_present(resource: str, codec, deadline: float) -> bool:
@@ -392,7 +410,7 @@ def original_session_present(resource: str, codec, deadline: float) -> bool:
             present = False
             for current, row_uid in session_rows(codec, deadline):
                 if current == session:
-                    facts = session_facts(current, row_uid, codec, deadline)
+                    (facts,) = session_facts([(current, row_uid)], codec, deadline)
                     present = (
                         facts["User"] == uid and facts["TimestampMonotonic"] == created
                     )

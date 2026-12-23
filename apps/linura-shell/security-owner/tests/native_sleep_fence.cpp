@@ -167,4 +167,15 @@ int main()
     assert(transition.coversSuspend(*lock, 10));
     assert(!transition.coversSuspend(*lock, 11));
     assert(!transition.coversSuspend(otherGeneration, 10));
+    // Control commit and a retained recovery can precede maintenance. Neither
+    // one proves that the sleep helper and its exact job have finished.
+    assert(fence.arm(*event, *lock, true, 10, starting));
+    assert(transition.commitSuspend(*managed, *lock, true, 11));
+    assert(!transition.active() && fence.active());
+    assert(fence.baselineCycles() == managed->successfulCyclesBefore);
+    assert(!fence.retire(*lock, true, 11, starting));
+    assert(transition.commitSuspend(*managed, *lock, true, 11));
+    assert(!fence.retire(otherGeneration, true, 11, completed));
+    assert(fence.retire(*lock, true, 11, completed));
+    assert(!transition.active() && !fence.active());
 }

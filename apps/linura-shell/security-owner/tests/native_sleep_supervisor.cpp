@@ -24,6 +24,8 @@ const QString Service = QStringLiteral("org.linura.Private.ComponentSupervisor")
 const QString Path = QStringLiteral("/org/freedesktop/systemd1");
 const QString UnitPath = QStringLiteral("/org/freedesktop/systemd1/unit/component");
 const QString Manager = QStringLiteral("org.freedesktop.systemd1.Manager");
+const QString LoginPath = QStringLiteral("/org/freedesktop/login1");
+const QString LoginManager = QStringLiteral("org.freedesktop.login1.Manager");
 
 class Child final
 {
@@ -57,9 +59,31 @@ class Supervisor final : public QDBusVirtualObject
     }
     bool handleMessage(const QDBusMessage &request, const QDBusConnection &connection) override
     {
+        if (request.interface() == LoginManager &&
+            request.member() == QLatin1String("GetSessionByPID") &&
+            request.arguments().size() == 1) {
+            // Hold the first reply until GetUnit arrives. A serial probe
+            // cannot pass, and a cached first result cannot start a new round.
+            assert(!session_);
+            session_ = request;
+            return true;
+        }
         if (request.interface() == Manager && request.member() == QLatin1String("GetUnit") &&
             request.arguments().size() == 1) {
             const auto unit = request.arguments().first().toString();
+            if (unit == QLatin1String("paired.service")) {
+                assert(session_);
+                assert(connection.send(request.createReply(
+                    QList<QVariant>{QVariant::fromValue(QDBusObjectPath(UnitPath))})));
+                const auto pid = session_->arguments().first().toUInt();
+                const auto path =
+                    QDBusObjectPath(LoginPath + QStringLiteral("/session/s%1").arg(pid));
+                const auto reply =
+                    session_->createReply(pid == 0 ? QList<QVariant>{QStringLiteral("bad")}
+                                                   : QList<QVariant>{QVariant::fromValue(path)});
+                session_.reset();
+                return connection.send(reply);
+            }
             if (unit == QLatin1String("timeout.service"))
                 return true; // No reply: neither a successful lookup nor absence.
             if (unit == QLatin1String("absent.service"))
@@ -133,6 +157,7 @@ class Supervisor final : public QDBusVirtualObject
 
   private:
     QDBusConnection attacker_;
+    std::optional<QDBusMessage> session_;
     std::vector<std::pair<QDBusMessage, QDBusConnection>> batch_;
     quint32 batchRound_ = 0;
 };
@@ -145,6 +170,7 @@ int serve(QCoreApplication &application, const QString &address)
     assert(service.isConnected() && attacker.isConnected());
     Supervisor object(attacker);
     assert(service.registerVirtualObject(Path, &object, QDBusConnection::SubPath));
+    assert(service.registerVirtualObject(LoginPath, &object));
     assert(service.registerService(Service));
     const auto ready = service.baseService().toUtf8() + '\n';
     assert(::write(STDOUT_FILENO, ready.constData(), size_t(ready.size())) == ready.size());
@@ -195,6 +221,61 @@ int main(int argc, char **argv)
     assert(original.startsWith(QLatin1Char(':')));
     const auto client = QDBusConnection::connectToBus(address, QStringLiteral("component-client"));
     assert(client.isConnected());
+    const auto owners = [&](const QString &first, int limit = 500,
+                            const NativeProbeProgress &progress = NativeProbeProgress{}) {
+        QElapsedTimer budget;
+        budget.start();
+        return readNativeBusOwners(client, budget, {first, client.baseService()}, limit, 200,
+                                   progress);
+    };
+    const auto identities = owners(Service);
+    assert(identities && identities->names[0] == original &&
+           identities->names[1] == client.baseService());
+    assert(identities->users[0] == getuid() && identities->users[1] == getuid());
+    assert(!owners(QStringLiteral("org.linura.Private.Absent")));
+    assert(!owners(Service, 10, [] { QThread::msleep(25); }));
+    const auto sessionUnit = [&](quint32 pid) {
+        auto session = QDBusMessage::createMethodCall(original, LoginPath, LoginManager,
+                                                      QStringLiteral("GetSessionByPID"));
+        session.setArguments({pid});
+        QElapsedTimer budget;
+        budget.start();
+        return readNativeIdentityAndUnit<QDBusObjectPath>(
+            client, budget, session, original, QStringLiteral("paired.service"), 500, 200);
+    };
+    assert(!sessionUnit(0));
+    for (const quint32 pid : {42U, 43U}) {
+        const auto result = sessionUnit(pid);
+        assert(result &&
+               result->first.path() == LoginPath + QStringLiteral("/session/s%1").arg(pid));
+        assert(result->second == UnitPath);
+    }
+    const auto processUnit = [&](const QString &owner, const QString &unit, int total = 500,
+                                 int perCall = 200, const NativeProbeProgress &progress = {}) {
+        const QString dbus = QStringLiteral("org.freedesktop.DBus");
+        auto request =
+            QDBusMessage::createMethodCall(dbus, QStringLiteral("/org/freedesktop/DBus"), dbus,
+                                           QStringLiteral("GetConnectionUnixProcessID"));
+        request.setArguments({client.baseService()});
+        QElapsedTimer budget;
+        budget.start();
+        return readNativeIdentityAndUnit<quint32>(client, budget, request, owner, unit, total,
+                                                  perCall, progress);
+    };
+    const QString component = QStringLiteral("component.service");
+    const auto process = processUnit(original, component);
+    assert(process && process->first == quint32(getpid()) && process->second == UnitPath);
+    assert(!processUnit(Service, component));
+    assert(!processUnit(original, QStringLiteral("malformed.service")));
+    assert(!processUnit(original, QStringLiteral("absent.service")));
+    assert(!processUnit(original, QStringLiteral("timeout.service"), 500, 20));
+    assert(!processUnit(original, component, 0));
+    assert(!processUnit(original, component, 500, 0));
+    unsigned stages = 0;
+    assert(!processUnit(original, component, 10, 200, [&] {
+        if (++stages == 3)
+            QThread::msleep(25);
+    }));
     const auto call = [&](const QString &owner, const QString &path, const QString &interface,
                           const QString &method, const QList<QVariant> &values) {
         auto request = QDBusMessage::createMethodCall(owner, path, interface, method);
@@ -272,6 +353,33 @@ int main(int argc, char **argv)
             assert(value.toUInt() == round * 100 + index); // Each sample is fresh.
         }
     }
+    // The same reply barrier spans all three interfaces. No group can
+    // finish if the reader waits before admitting the remaining groups.
+    const auto grouped = [&](const QStringList &last) {
+        QElapsedTimer budget;
+        budget.start();
+        const std::array groups{
+            NativePropertyGroup{original, UnitPath,
+                                QStringLiteral("org.freedesktop.login1.Session"), names.mid(0, 3)},
+            NativePropertyGroup{original, UnitPath, QStringLiteral("org.freedesktop.systemd1.Unit"),
+                                names.mid(3, 3)},
+            NativePropertyGroup{original, UnitPath, propertyInterface, last}};
+        return readNativePropertyGroups(client, budget, groups, 500, 200);
+    };
+    assert(!grouped({}));
+    assert(!grouped({names[6], names[6]}));
+    assert(!grouped(excessive));
+    for (quint32 round = 2; round < 4; ++round) {
+        const auto fields = grouped(names.mid(6));
+        assert(fields);
+        for (quint32 index = 0; index < 8; ++index) {
+            const auto &group = (*fields)[index / 3];
+            assert(group.size() == (index < 6 ? 3 : 2));
+            const auto value = group.value(names[index]);
+            assert(value.metaType() == QMetaType::fromType<quint32>());
+            assert(value.toUInt() == round * 100 + index);
+        }
+    }
     assert(!batch({QStringLiteral("ControlPID"), QStringLiteral("Malformed")}));
     assert(!batch({QStringLiteral("ControlPID"), QStringLiteral("Missing")}));
     assert(!batch({QStringLiteral("Late")}, 20, 200)); // Late success is not evidence.
@@ -281,6 +389,11 @@ int main(int argc, char **argv)
     const auto replaced = replacement.start(QCoreApplication::applicationFilePath(),
                                             {QStringLiteral("--component-service"), address});
     assert(replaced != original);
+    const auto replacementIdentities = owners(Service);
+    assert(replacementIdentities && replacementIdentities->names[0] == replaced &&
+           replacementIdentities != identities);
+    assert(!processUnit(original, component));
+    assert(processUnit(replaced, component));
     assert(!nativeSleepUnitLookupReply(lookup(QStringLiteral("component.service")), original));
     const QDBusReply<QString> current(
         call(QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),

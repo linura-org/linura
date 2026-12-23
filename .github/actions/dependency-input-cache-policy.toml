@@ -25,7 +25,9 @@ cargo = [
   "rust-version",
   "rust-toolchain.toml",
   "Cargo.lock",
+  ".cargo/config.toml",
   ".github/actions/cargo-input-cache/action.yml",
+  "tools/codex/cargo_inputs.py",
 ]
 ubuntu_apt = [
   "runner.os",
@@ -43,6 +45,8 @@ ubuntu_apt_root = "runner.temp"
 broad_restore_keys = false
 
 [verification]
+cargo_locked_all_target_offline_graph = true
+cargo_registry_archive_sha256 = true
 apt_signed_index_resolution = true
 apt_requested_candidate_match_after_install = true
 exact_source_builds_remain_required = true

@@ -38,6 +38,7 @@ class NativeLockProtocol final : public QObject
     [[nodiscard]] bool bound() const noexcept;
     [[nodiscard]] const NativeLockIdentity &identity() const noexcept;
     [[nodiscard]] LockMechanism::State inspect();
+    [[nodiscard]] bool recoverLockSurfaces(const NativeLockIdentity &identity);
     [[nodiscard]] bool dispatch(const NativeLockIdentity &identity, bool secure);
     // Only the native transport can deliver independent canonical verification
     // and Control's durable verified-commit acknowledgement. No local callback,

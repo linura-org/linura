@@ -27,6 +27,13 @@ STAGES = "request-intent,observe,plan,validate,authorize,prepare,execute,verify,
 ENVIRONMENT = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 FIXTURE_COMMAND = "sudo -n /usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/native-auth-fixture.py "
 ASSISTIVE_COMMAND = "sudo -n /usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/native-assistive-fixture.py "
+DISPLAY_ADMISSION_COMMAND = "sudo -n /usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/native-display-admission-fixture.py"
+DISPLAY_ADMISSION_CHECKS = {
+    "root-supervised-owner-admitted",
+    "same-uid-probe-denied",
+    "root-uid-denied",
+    "invalid-pid-denied",
+}
 # NativeApproval::FailureCooldownMs is five seconds. Respect that production
 # boundary between negative cases; never restart the owner or reset its state
 # to make the next authentication pass. This wait grants no authentication.
@@ -192,6 +199,97 @@ SLEEP_GATE_FAILURE_MARKERS = (
 
 FAILURE_MARKERS = (
     *SLEEP_GATE_FAILURE_MARKERS,
+    *(
+        ("s21-replacement-" + stage, f"S21 replacement stage {stage}\n".encode("ascii"))
+        for stage in (
+            "guard",
+            "original-identity",
+            "original-compositor",
+            "compositor-assets",
+            "compositor-build-binding",
+            "compositor-executing-image",
+            "compositor-image-digest",
+            "compositor-image-readback",
+            "original-login",
+            "login-monitor-ready",
+            "login-pid-resolved",
+            "login-id-read",
+            "login-details-read",
+            "login-pid-reconfirmed",
+            "old-exit",
+            "seat-stop",
+            "seat-stop-exit",
+            "seat-stop-readback",
+            "seat-stop-failed",
+            "seat-attach",
+            "seat-configure",
+            "seat-settle",
+            "seat-graphical",
+            "seat-leader-exited",
+            "write-arm-readback",
+            "write-marker",
+            "write-journal-bound",
+            "write-stop-absent",
+            "write-marker-absent",
+            "write-kernel-stop",
+            "write-stopped-identity",
+            "write-kill",
+            "new-start",
+            "new-identity",
+            "new-compositor",
+            "new-login",
+            "replacement-binding",
+            "replacement-protection",
+            "journal-identity",
+            "journal-directory",
+            "journal-checkpoint",
+            "journal-inject",
+            "journal-cold-start",
+            "journal-refusal",
+            "journal-readback",
+        )
+    ),
+    *(
+        ("s21-login-" + label, message)
+        for label, message in (
+            ("probe-timeout", b"subprocess.TimeoutExpired:"),
+            ("monitor-load", b"libsystemd.so.0: cannot open shared object file"),
+            ("monitor-unavailable", b"S21 logind session monitor is unavailable"),
+            (
+                "monitor-readiness",
+                b"S21 logind session monitor has unsupported readiness",
+            ),
+            ("pid-lookup-refused", b"S21 compositor PID lookup was refused by logind"),
+            (
+                "pid-lookup-shape",
+                b"S21 compositor PID lookup is not one logind session",
+            ),
+            (
+                "session-id-shape",
+                b"S21 compositor logind session identifier is malformed",
+            ),
+            ("session-fields", b"S21 compositor login evidence is incomplete"),
+            ("session-substituted", b"S21 substituted or unsupported compositor login"),
+            ("seat-devices", b"S21 device does not belong to the expected seat"),
+            ("seat-unavailable", b"S21 replacement seat is unavailable"),
+            (
+                "session-missing",
+                b"S21 replacement lacks its active local Wayland login",
+            ),
+        )
+    ),
+    (
+        "display-prompt-unobserved",
+        b"native display prompt was not independently observed",
+    ),
+    (
+        "display-review-unobserved",
+        b"native display review was not independently observed",
+    ),
+    (
+        "display-prompt-owner-changed",
+        b"native assistive owner changed across the probe",
+    ),
     *((label, label.encode("ascii")) for label in sorted(SLEEP_UNIT_DIAGNOSTIC_LABELS)),
     *(
         (
@@ -264,6 +362,13 @@ FAILURE_MARKERS = (
         "owner-discovery-churn",
         b"native owner discovery remained unstable within its bounded probe",
     ),
+    *(
+        (
+            "display-approval-" + stage,
+            ("display protected approval " + stage + ":").encode("ascii"),
+        )
+        for stage in ("binding", "arm", "ready", "authenticate", "consume")
+    ),
     (
         "owner-discovery-changed",
         b"native security owner changed during discovery",
@@ -333,9 +438,221 @@ FAILURE_MARKERS = (
     ),
     ("approval-boundary", b"trusted approval boundary failed"),
     ("authority", b"durable authority failed"),
+    (
+        "original-spend-expired",
+        b"original display native release spend inherited deadline expired",
+    ),
+    (
+        "original-spend-record",
+        b"original display native release spend is absent, ambiguous or already consumed",
+    ),
+    (
+        "original-reservation",
+        b"original display native release reservation is missing, conflicting or spent",
+    ),
+    (
+        "original-checkpoint",
+        b"native display recovery checkpoint is missing, inconsistent or unsupported",
+    ),
+    (
+        "original-lineage",
+        b"original restoration context has another principal, baseline or native lineage",
+    ),
     ("executor", b"privileged executor failed"),
     ("execution-rejected", b"effect was rejected before dispatch"),
     ("verification", b"independent verification failed"),
+    (
+        "ordinary-original-comparison",
+        b"ordinary original-witness/history comparison unavailable; no release authority",
+    ),
+    *(
+        (
+            "ordinary-handoff-" + code,
+            f"ordinary handoff unavailable at {stage}; no completion authority".encode(
+                "ascii"
+            ),
+        )
+        for code, stage in (
+            ("request", "retained request identity"),
+            ("dispatch", "signed release dispatch"),
+            ("ancestry", "original signed terminal ancestry"),
+            ("root-read", "display.ordinary-release.observe"),
+            ("layout-read", "display.outputs.observe"),
+            ("session-read", "session.epoch.observe"),
+            ("layout-session-read", "independent layout, session and coverage reads"),
+            ("deadline", "verification deadline"),
+            ("coverage-read", "session.display-coverage.observe"),
+            ("frame-read", "display.ordinary-handoff.observe"),
+            ("root-spend", "Root spend comparison"),
+            ("first-frame", "native first-frame comparison"),
+            ("lineage", "Root, native, layout and original lineage join"),
+            ("session-lock", "independent session and lock review"),
+            ("reconciliation", "post-read frame and Root reconciliation"),
+            ("history", "post-read durable history"),
+        )
+    ),
+    *(
+        (
+            "ordinary-release-" + check,
+            ("ordinary release refused at " + check).encode("ascii"),
+        )
+        for check in (
+            "approved-challenge",
+            "retain-approved-request",
+            "root-before-read",
+            "root-before-evidence",
+            "root-after-read",
+            "root-after-evidence",
+            "root-lineage",
+            "terminal-lineage",
+            "root-bracket-freshness",
+            "terminal-source-freshness",
+            "live-layout-evidence",
+            "refresh-planning-context",
+            "durable-original-lineage",
+            "read-approved-request",
+            "prepared-intent",
+            "reserved-record",
+            "dispatched-record",
+            "dispatched-intent",
+            "root-dispatch-correlation",
+            "completion-preparation-readback",
+            "completion-preparation-expired",
+            "power-current-freshness",
+            "power-input-not-drained",
+            "power-fence-unavailable",
+            "power-preparation-freshness",
+            "power-preparation-capture-freshness",
+            "power-preparation-revalidation-freshness",
+            "power-preparation-readback",
+            "power-preparation-write",
+            "power-review-freshness",
+            "power-completion-review",
+            "power-current-drift",
+            "root-power-review-missing",
+            "root-power-review-stage",
+            "root-power-existing-preparation",
+            "root-power-native-review-binding",
+            "root-power-current-freshness",
+            "root-power-native-retirement-incomplete",
+            "root-power-preparation-write",
+            "root-power-preparation-readback",
+            "root-power-current-drift",
+            "root-power-preparation-expired",
+            "native-power-before-root-read",
+            "native-power-before-root-evidence",
+            "native-power-preparation-history",
+            "native-power-before-retirement-lineage",
+            "native-power-after-root-read",
+            "native-power-after-root-evidence",
+            "native-power-after-retirement-lineage",
+            "native-power-joined-freshness",
+            "retired-original-before-read",
+            "retired-original-before-evidence",
+            "retired-original-after-read",
+            "retired-original-after-evidence",
+            "retired-original-lineage",
+            "retired-original-signed-history",
+            "retired-original-freshness",
+            "current-original-lineage",
+            "current-original-signed-history",
+            "current-original-freshness",
+        )
+    ),
+    (
+        "ordinary-current-native-preparation-expiry",
+        b"ordinary current completion unavailable at native preparation expiry after independent recheck; no release authority",
+    ),
+    *(
+        (
+            "ordinary-current-" + code,
+            f"ordinary current completion unavailable at {stage}; no completion authority".encode(
+                "ascii"
+            ),
+        )
+        for code, stage in (
+            ("ancestry", "original signed terminal ancestry"),
+            ("root-read", "display.ordinary-completion.observe"),
+            ("frame-read", "display.ordinary-current.observe"),
+            ("root-spend", "Root spend comparison"),
+            ("native-frame", "native first-frame comparison"),
+            ("layout-evidence", "current layout evidence"),
+            ("layout-inventory", "recorded layout and native inventory"),
+            ("lineage", "Root, native, layout and original lineage join"),
+            ("preparation", "retained completion preparation"),
+            ("post-frame", "post-read native frame evidence"),
+            ("post-root", "post-read Root completion evidence"),
+            ("reconciliation", "post-read frame and Root reconciliation"),
+            ("post-preparation", "retained completion preparation after native probes"),
+            ("freshness", "independent evidence freshness"),
+            ("post-freshness", "final current evidence freshness"),
+        )
+    ),
+    *(
+        (
+            f"ordinary-{phase}-freshness-{source.replace('_', '-')}",
+            f"ordinary {description} unavailable at {source} evidence freshness; no completion authority".encode(
+                "ascii"
+            ),
+        )
+        for phase, description, frames in (
+            ("handoff", "handoff", "first_frame"),
+            ("current", "current completion", "current_frame"),
+        )
+        for source in (
+            "original",
+            "display",
+            "session",
+            "coverage",
+            frames,
+            "reconciled_frame",
+            "rechecked_root",
+        )
+    ),
+    (
+        "ordinary-release-layout-unavailable",
+        b"ordinary release live layout is unavailable",
+    ),
+    (
+        "ordinary-release-layout-changed",
+        b"ordinary release live layout or overlay ownership differs",
+    ),
+    (
+        "ordinary-release-prepare-evidence-expired",
+        b"ordinary release evidence expired during durable preparation",
+    ),
+    (
+        "ordinary-release-terminal-observation",
+        b"ordinary display release has no fresh terminal native observation",
+    ),
+    (
+        "ordinary-release-independent-layout",
+        b"ordinary display release failed independent layout verification",
+    ),
+    (
+        "ordinary-release-native-bracket",
+        b"ordinary display release changed during independent verification",
+    ),
+    (
+        "ordinary-release-history-evidence-expired",
+        b"ordinary display release observation expired during durable readback",
+    ),
+    (
+        "display-restoration-readiness-expired",
+        b"native display restoration readiness expired",
+    ),
+    (
+        "native-power-inhibited",
+        b"deterministic planning failed: native power operation is inhibited",
+    ),
+    (
+        "native-power-other-session",
+        b"deterministic planning failed: machine power operation affects another user session",
+    ),
+    (
+        "native-power-unavailable",
+        b"deterministic planning failed: native power operation is unavailable",
+    ),
     (
         "native-suspend-sample-changed",
         b"native suspend state changed during observation",
@@ -589,6 +906,19 @@ POWER_PROMPT_PHASES = {
     "reboot-prompt",
     "power-off-prompt",
 }
+NATIVE_PROMPT_PHASES = POWER_PROMPT_PHASES | {"display-prompt"}
+
+
+def validate_display_page(value: object) -> tuple[int, int]:
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"index", "count"}
+        or type(value["index"]) is not int
+        or type(value["count"]) is not int
+        or not 1 <= value["index"] <= value["count"] <= 99
+    ):
+        raise RuntimeError("native protected display page metadata is unsupported")
+    return value["index"], value["count"]
 
 
 def validate_power_prompt(value: object) -> dict:
@@ -637,6 +967,8 @@ def validate_assistive_report(
             "logout-prompt",
             "reboot-prompt",
             "power-off-prompt",
+            "display-prompt",
+            "display-review",
         }
         or not isinstance(value, dict)
         or set(value)
@@ -651,7 +983,8 @@ def validate_assistive_report(
             "s17_complete",
             "release_support_promotion",
         }
-        | ({"native_prompt"} if phase in POWER_PROMPT_PHASES else set())
+        | ({"native_prompt"} if phase in NATIVE_PROMPT_PHASES else set())
+        | ({"native_display_page"} if phase == "display-review" else set())
         or type(value["schema_version"]) is not int
         or value["schema_version"] != 1
         or value["claim"] != "native-assistive-metadata-cases-only"
@@ -671,12 +1004,59 @@ def validate_assistive_report(
         raise RuntimeError(
             "native assistive report differs from the exact owner/phase and partial claim"
         )
-    if phase in POWER_PROMPT_PHASES:
+    if phase in NATIVE_PROMPT_PHASES:
         validate_power_prompt(value["native_prompt"])
+    if phase == "display-review":
+        validate_display_page(value["native_display_page"])
     return value
 
 
-def bootstrap_lock(path: Path) -> str:
+def validate_display_owner_admission(
+    wire: bytes, resource: str, owner_pid: object
+) -> dict[str, object]:
+    lock_resource(resource)
+    if len(wire) > MAXIMUM_OUTPUT:
+        raise RuntimeError("native display admission report exceeds its bound")
+    try:
+        value = json.loads(wire, object_pairs_hook=unique_object)
+    except (ValueError, RecursionError):
+        raise RuntimeError("native display admission report is malformed") from None
+    if (
+        type(owner_pid) is not int
+        or not 1 < owner_pid < 2**31
+        or not isinstance(value, dict)
+        or set(value)
+        != {
+            "schema_version",
+            "claim",
+            "native_owner_pid",
+            "native_owner_uid",
+            "native_owner_invocation",
+            "checks",
+            "s21_2_complete",
+            "release_support_promotion",
+        }
+        or type(value["schema_version"]) is not int
+        or value["schema_version"] != 1
+        or value["claim"] != "native-display-owner-admission-predicate-cases-only"
+        or type(value["native_owner_pid"]) is not int
+        or value["native_owner_pid"] != owner_pid
+        or type(value["native_owner_uid"]) is not int
+        or value["native_owner_uid"] != int(resource.split(":")[3])
+        or value["native_owner_invocation"] != resource.split(":")[6].replace("-", "")
+        or not isinstance(value["checks"], dict)
+        or set(value["checks"]) != DISPLAY_ADMISSION_CHECKS
+        or any(result is not True for result in value["checks"].values())
+        or value["s21_2_complete"] is not False
+        or value["release_support_promotion"] is not False
+    ):
+        raise RuntimeError(
+            "native display admission differs from the exact owner and case scope"
+        )
+    return value
+
+
+def read_bootstrap(path: Path) -> dict:
     metadata = path.lstat()
     if (
         not stat.S_ISREG(metadata.st_mode)
@@ -692,6 +1072,10 @@ def bootstrap_lock(path: Path) -> str:
         bootstrap = json.loads(wire, object_pairs_hook=unique_object)
     except (ValueError, RecursionError):
         raise RuntimeError("native bootstrap report is malformed") from None
+    return validate_bootstrap(bootstrap)
+
+
+def validate_bootstrap(bootstrap: object) -> dict:
     if (
         not isinstance(bootstrap, dict)
         or type(bootstrap.get("schema_version")) is not int
@@ -724,7 +1108,26 @@ def bootstrap_lock(path: Path) -> str:
         raise RuntimeError("native bootstrap lacks exact Polkit supervision evidence")
     resource = bootstrap["lock_resource"]
     lock_resource(resource)
-    return resource
+    return bootstrap
+
+
+def bootstrap_lock(path: Path) -> str:
+    return read_bootstrap(path)["lock_resource"]
+
+
+class NativeOwnerStarting(RuntimeError):
+    """The read-only lock query found no running owner endpoint yet."""
+
+    # SSH can prepend a host-key warning. Only an exact terminal Authority1
+    # response can indicate startup, never a diagnostics category or timeout.
+    replies = tuple(
+        b"linuractl: org.freedesktop.DBus.Error.Failed: " + message + b"\n"
+        for message in (
+            b"native owner has no authenticated bus connection",
+            b"native owner is not the exact immutable supervised invocation: supervision=process",
+            b"native owner is not the exact immutable supervised invocation: supervision=state",
+        )
+    )
 
 
 class Guest:
@@ -770,8 +1173,14 @@ class Guest:
         payload: bytes | None = None,
         expect_failure: bool = False,
         allow_early_denial: bool = False,
+        expected_failure_text: bytes | None = None,
+        budget: float = 85,
     ) -> bytes:
-        if allow_early_denial and not expect_failure:
+        if not 0 < budget <= 85:
+            raise RuntimeError("native qualification transport budget is unsupported")
+        if (
+            allow_early_denial or expected_failure_text is not None
+        ) and not expect_failure:
             raise RuntimeError("early native denial is restricted to negative cases")
         # Only fixed call sites below construct commands; no model, arbitrary
         # command option, response argument or production credential is accepted.
@@ -783,7 +1192,7 @@ class Guest:
                 stderr=subprocess.PIPE,
                 env=ENVIRONMENT,
             )
-            deadline = time.monotonic() + 85
+            deadline = time.monotonic() + budget
             assert process.stdout is not None
             assert process.stderr is not None
             reader.register(process.stdout, selectors.EVENT_READ)
@@ -803,12 +1212,13 @@ class Guest:
                             ended_before_interaction = True
                     else:
                         interaction()
-                while process.poll() is None or reader.get_map():
-                    if time.monotonic() >= deadline:
+                while reader.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
                         raise RuntimeError(
                             "native action exceeded its original deadline or output bound"
                         )
-                    for key, _ in reader.select(0.05):
+                    for key, _ in reader.select(remaining):
                         chunk = os.read(
                             key.fd,
                             min(
@@ -826,15 +1236,43 @@ class Guest:
                                 raise RuntimeError(
                                     "native action output exceeds its bound"
                                 )
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError("native action exceeded its original deadline")
+                try:
+                    process.wait(timeout=remaining)
+                except subprocess.TimeoutExpired:
+                    raise RuntimeError(
+                        "native action exceeded its original deadline"
+                    ) from None
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("native action exceeded its original deadline")
                 if ended_before_interaction:
                     raise RuntimeError(
                         "native action ended before the required real interaction: "
                         f"exit={process.returncode}; categories={failure_categories(diagnostics)}"
                     )
                 if process.returncode != (1 if expect_failure else 0):
-                    raise RuntimeError(
+                    failure = RuntimeError
+                    if (
+                        command == "/usr/bin/linuractl own-session-lock"
+                        and not expect_failure
+                        and process.returncode == 1
+                        and not wire
+                        and diagnostics.endswith(NativeOwnerStarting.replies)
+                    ):
+                        failure = NativeOwnerStarting
+                    raise failure(
                         "native action result differs from its required acceptance outcome: "
                         f"exit={process.returncode}; categories={failure_categories(diagnostics)}"
+                    )
+                if (
+                    expected_failure_text is not None
+                    and expected_failure_text not in diagnostics
+                ):
+                    raise RuntimeError(
+                        "native action did not return the required authoritative denial: "
+                        f"categories={failure_categories(diagnostics)}"
                     )
                 return bytes(wire)
             except (OSError, subprocess.SubprocessError):
@@ -925,6 +1363,23 @@ OWNER_TIMEOUT_STAGES = frozenset(
     }
 )
 
+OWNER_ARM_DENIALS = frozenset(
+    {
+        "peer",
+        "pending",
+        "display",
+        "transition",
+        "sleep",
+        "scope",
+        "compositor",
+        "display-state",
+        "peer-generation",
+        "coverage",
+        "authentication",
+        "confirmation",
+    }
+)
+
 OWNER_LOCK_PROGRESS = frozenset(
     {
         "requested",
@@ -947,6 +1402,7 @@ def native_owner_failure_journal(wire: bytes) -> dict[str, object]:
     exits = []
     timeouts: set[str] = set()
     progress: list[str] = []
+    denials: list[str] = []
     for row in rows:
         try:
             value = json.loads(row, object_pairs_hook=unique_object)
@@ -956,6 +1412,12 @@ def native_owner_failure_journal(wire: bytes) -> dict[str, object]:
             raise RuntimeError("native owner exit diagnostics are malformed")
         message = value.get("MESSAGE")
         if isinstance(message, str):
+            for reason in OWNER_ARM_DENIALS:
+                if (
+                    message.removesuffix("\n")
+                    == "native-owner-arm-denied reason=" + reason
+                ):
+                    denials.append(reason)
             for stage in OWNER_TIMEOUT_STAGES:
                 if message.removesuffix("\n") == "native-owner-timeout stage=" + stage:
                     timeouts.add(stage)
@@ -977,7 +1439,10 @@ def native_owner_failure_journal(wire: bytes) -> dict[str, object]:
         ):
             raise RuntimeError("native owner exit diagnostics are unsupported")
         exits.append({"code": code, "status": int(status)})
-    return {"exits": exits, "timeouts": sorted(timeouts), "lock_progress": progress}
+    report = {"exits": exits, "timeouts": sorted(timeouts), "lock_progress": progress}
+    if denials:
+        report["arm_denials"] = denials
+    return report
 
 
 def compositor_failure_monitors(wire: bytes) -> dict[str, int]:
@@ -1034,7 +1499,11 @@ def corroborate_locked_output_inventory(guest: Guest, resource: str) -> dict[str
 
 
 def exercise_locked_headless_hotplug(
-    guest: Guest, resource: str, suffix: str, baseline: dict[str, int]
+    guest: Guest,
+    resource: str,
+    suffix: str,
+    baseline: dict[str, int],
+    after_hotplug: Callable[[], None] | None = None,
 ) -> dict[str, dict[str, int]]:
     """Native VM topology exercise; not independent lock-coverage proof."""
     lock_resource(resource)
@@ -1065,6 +1534,8 @@ def exercise_locked_headless_hotplug(
             time.sleep(0.1)
         if during is None:
             raise RuntimeError("native headless output did not become usable")
+        if after_hotplug is not None:
+            after_hotplug()
         # First-party metadata must still be present. It is not secure coverage.
         validate_assistive_report(
             guest.run(ASSISTIVE_COMMAND + "locked"), resource, "locked"
@@ -1252,6 +1723,12 @@ def qualify(
             guest.run(ASSISTIVE_COMMAND + "locked"), resource, "locked"
         )
         checks["native-registry-discovers-protected-locked-presentation"] = True
+        display_admission = validate_display_owner_admission(
+            guest.run(DISPLAY_ADMISSION_COMMAND),
+            resource,
+            assistive["locked"]["native_owner_pid"],
+        )
+        checks["native-display-owner-supervision-admitted-and-same-uid-denied"] = True
         guest.run("sudo -n /usr/bin/systemctl restart linura-authorityd.service")
         receipt = guest.run(
             prefix + "recover-session-lock request:v010:session-lock:" + locked
@@ -1295,6 +1772,45 @@ def qualify(
         guest.run(
             FIXTURE_COMMAND + "set-response", payload=(response + "\n").encode("ascii")
         )
+
+        def qualify_protected_input_hotplug() -> None:
+            def hotplug_during_unlock_prompt() -> None:
+                validate_assistive_report(
+                    guest.run(ASSISTIVE_COMMAND + "unlock-prompt"),
+                    resource,
+                    "unlock-prompt",
+                )
+                # No response is entered into a cancelled/reconfigured prompt. The
+                # same real PAM request must fail, and a later fresh request must
+                # independently authenticate against the same retained lock below.
+                output_context.update(
+                    {
+                        "authentication-" + key: value
+                        for key, value in exercise_locked_headless_hotplug(
+                            guest,
+                            resource,
+                            suffix,
+                            output_context["after-recovery"],
+                            lambda: time.sleep(NATIVE_DENIAL_SETTLE_SECONDS),
+                        ).items()
+                    }
+                )
+
+            guest.run(
+                prefix
+                + f"unlock-session s17-native-hotplug-{suffix} S21-native-input-hotplug",
+                hotplug_during_unlock_prompt,
+                expect_failure=True,
+            )
+            if fields(guest.run(prefix + "own-session-lock")) != {"resource": resource}:
+                raise RuntimeError(
+                    "native hotplug changed or released the original lock generation"
+                )
+            require_locked_presentation()
+            checks[
+                "output-hotplug-cancels-protected-authentication-without-release"
+            ] = True
+
         for operation, decision, consent in (
             (enabled, "enable", True),
             (revoked, "revoke", False),
@@ -1308,6 +1824,8 @@ def qualify(
             )
             require_locked_presentation()
             checks["native-owner-pam-" + decision + "-consent"] = True
+            if consent:
+                qualify_protected_input_hotplug()
         receipt = guest.run(
             prefix
             + "protective-lock-setting-status request:v010:protective-lock-setting:"
@@ -1339,6 +1857,7 @@ def qualify(
         checks["native-cancellation-does-not-complete-unlock"] = True
         time.sleep(NATIVE_DENIAL_SETTLE_SECONDS)
         require_locked_presentation()
+
         # One deliberately incorrect response, not repeated password guessing.
         # Even if PAM refuses it by timeout, it must never complete release.
         # The correct-response completion below must retain this same generation.
@@ -1407,6 +1926,7 @@ def qualify(
         "lock_resource": resource,
         "receipts": receipts,
         "assistive_probes": assistive,
+        "native_display_admission": display_admission,
         "compositor_output_context": output_context,
         "s17_complete": False,
         "release_support_promotion": False,

@@ -26,6 +26,21 @@ class QualificationImageTests(unittest.TestCase):
         self.payload = b"real reviewed fixture bytes"
         self.digest = hashlib.sha256(self.payload).hexdigest()
 
+    def test_arch_archive_transport_is_bound_to_the_upstream_origin_and_digest(self):
+        self.assertEqual(
+            image.arch_transport(image.ARCH_ORIGIN, image.ARCH_DIGEST),
+            image.ARCH_TRANSPORT,
+        )
+        for origin, value in (
+            ("https://example.invalid/another.img", image.ARCH_DIGEST),
+            (image.ARCH_ORIGIN, "9" * 64),
+        ):
+            with (
+                self.subTest(origin=origin, digest=value),
+                self.assertRaises(image.ImageError),
+            ):
+                image.arch_transport(origin, value)
+
     def test_first_download_verifies_and_stages_without_overwriting(self) -> None:
         calls = []
 

@@ -18,6 +18,8 @@ on:
   pull_request:
     paths:
       - ".github/workflows/v010-qualification.yml"
+      - ".github/actions/cargo-input-cache/**"
+      - "tools/codex/cargo_inputs.py"
       - ".github/actions/qualification-envelope/**"
       - "contracts/qualification-execution-envelopes.toml"
       - "tools/qualification_envelope.py"
@@ -34,6 +36,27 @@ on:
       - "contracts/v010-workstation-acceptance.toml"
       - "schemas/v010-maintained-workstation-fixture.v1.schema.json"
       - "apps/linura-shell/**"
+      - "apps/linura-hyprland-display/**"
+      - "contracts/hyprland-display-integration.toml"
+      - "tools/hyprland_display_source.py"
+      - "contracts/s21-hyprland-build-environment.toml"
+      - "tools/hyprland_display_environment.py"
+      - "tools/arch_qualification_package_inputs.py"
+      - "tests/tooling/test_arch_qualification_package_inputs.py"
+      - "tools/hyprland_display_build.py"
+      - "tools/qualification_base_image.py"
+      - "tests/tooling/test_qualification_base_image.py"
+      - "tools/hyprland_display_candidate.py"
+      - "tools/s21_reuse_diagnostic.py"
+      - "tools/qualification_build_artifacts.py"
+      - "tools/codex/native-profiles.toml"
+      - "tools/codex/native.py"
+      - "tests/tooling/test_codex_readiness.py"
+      - "tests/tooling/test_codex_native.py"
+      - "tests/tooling/test_hyprland_display_environment.py"
+      - "tests/tooling/test_hyprland_display_build.py"
+      - "tests/tooling/test_hyprland_display_candidate.py"
+      - "tests/tooling/test_hyprland_display_source.py"
       # Presentation-only contributor guidance is not shell implementation.
       # GitHub evaluates exclusions in order; later functional paths still match.
       - "!apps/linura-shell/AGENTS.md"
@@ -48,6 +71,17 @@ on:
       - "tools/check_v010_shell_runtime_qualification.py"
       - "tools/verify_tray_keyboard.py"
       - "tests/tooling/test_native_keyboard.py"
+      - "qualification/v010/session-security/display_console.py"
+      - "qualification/v010/session-security/s21_drm_connectors.py"
+      - "qualification/v010/session-security/qualify-s21-drm.sh"
+      - "qualification/v010/session-security/qualify-s21-layout.py"
+      - "qualification/v010/session-security/filter-s21-progress.py"
+      - "qualification/v010/session-security/stage-s21-layout.py"
+      - "qualification/v010/session-security/verify-s21-layout-observations.py"
+      - "qualification/v010/session-security/replace-s21-protection.py"
+      - "qualification/v010/session-security/observe-s21-archive.py"
+      - "tests/tooling/test_s21_display_console.py"
+      - "tests/tooling/test_s21_drm_connectors.py"
       - "tools/workstation_acceptance.py"
       - "tools/development_workspace.py"
       - "tools/development_storage.py"
@@ -120,6 +154,11 @@ on:
       - "visual/**"
       - "packaging/arch/**"
       - "packaging/dbus-1/system.d/org.linura.SecurityOwner1.conf"
+      - "interfaces/dbus/org.linura.DisplayProtection1.xml"
+      - "interfaces/dbus/org.linura.S21Qualification1.xml"
+      - "packaging/dbus-1/system.d/org.linura.DisplayProtection1.conf"
+      - "packaging/systemd/system/linura-display-protection.service"
+      - "packaging/systemd/system/linura-executor-session.service"
       - "packaging/systemd/system/linura-security-owner@.service"
       - "packaging/systemd/system/linura-security-owner@.path"
       - "packaging/systemd/system/user@.service.d/50-linura-security-owner.conf"
@@ -292,14 +331,11 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install "$RUST_VERSION" --profile minimal
 
-      - name: Restore Cargo dependency cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Cargo dependency inputs
+        uses: ./.github/actions/cargo-input-cache
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: linura-cargo-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'tools/codex/versions.env') }}
+          namespace: canonical-ci
+          rust-version: ${{ env.RUST_VERSION }}
 
       - name: Verify roadmap, support and v0.10 qualification contracts
         run: |
@@ -315,6 +351,7 @@ jobs:
             tests.tooling.test_v010_workstation_qualification \
             tests.tooling.test_native_keyboard \
             tests.tooling.test_v010_shell_runtime_qualification \
+            tests.tooling.test_s21_drm_connectors \
             tests.tooling.test_workstation_acceptance \
             tests.tooling.test_workstation_q11_runner
 
@@ -336,6 +373,7 @@ jobs:
     name: v0.10 shell runtime qualification
     uses: ./.github/workflows/v010-shell-runtime-qualification.yml
     permissions:
+      actions: read
       contents: read
     with:
       source_sha: ${{ inputs.source_sha || github.event.pull_request.head.sha || github.sha }}

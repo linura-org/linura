@@ -10,6 +10,7 @@ import sys
 import tomllib
 from urllib.parse import urlparse
 
+from qualification_base_image import ARCH_DIGEST, ARCH_TRANSPORT
 from workstation_acceptance import validate_contract as validate_acceptance_contract
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -342,6 +343,7 @@ def validate(root: Path) -> list[str]:
         "verifier": "qualification/v010/shell-runtime/verify-substrate.py",
         "base_image_url": contract.get("base_image_url"),
         "base_image_checksum_url": contract.get("base_image_checksum_url"),
+        "base_image_sha256": ARCH_DIGEST,
         "arch_archive_snapshot": contract.get("arch_archive_snapshot"),
         "arch_archive_url": contract.get("arch_archive_url"),
         "architecture": "x86_64",
@@ -496,6 +498,7 @@ def validate(root: Path) -> list[str]:
         "timeout-minutes: 90",
         "VM_ACCELERATION: kvm",
         "- name: Verify KVM device and grant the isolated runner access",
+        '[[ "$VM_ACCELERATION" == kvm ]]\n          [[ -c /dev/kvm ]]',
         "[[ -c /dev/kvm ]]",
         "sudo chmod 0600 /dev/kvm",
         "[[ -r /dev/kvm && -w /dev/kvm ]]",
@@ -535,16 +538,22 @@ def validate(root: Path) -> list[str]:
         "quick-settings-audio-fixture.txt",
         '"disk_size_gib": contract["vm_disk_size_gib"]',
         "prepared immutable Arch runtime substrate",
-        "needs: substrate",
+        "needs: [substrate, display-build]",
+        "Retain exact-source compositor candidate for this runtime",
+        "Download this workflow attempt's compositor candidate",
+        "python3 tools/hyprland_display_candidate.py",
+        '--candidate "$LINURA_WORK_DIR/s21-candidate" --source-sha "$SOURCE_SHA"',
+        "for name in Hyprland integration-build.h prepared-substrate.json staged-source.json candidate.json; do",
+        '"$LINURA_WORK_DIR/s21-candidate/$name"',
+        "install -d -o root -g root -m 0700 /opt/linura-s21-candidate",
         "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
         "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
         "linura-v010-prepared-v1-",
-        "hashFiles('contracts/v010-shell-runtime-substrate.toml', 'qualification/v010/shell-runtime/prepare-substrate.sh')",
+        "hashFiles('contracts/v010-shell-runtime-substrate.toml', 'qualification/v010/shell-runtime/prepare-substrate.sh', 'tools/arch_qualification_package_inputs.py', 'contracts/s21-hyprland-build-environment.toml', 'tools/hyprland_display_environment.py')",
         "qualification/v010/shell-runtime/prepare-substrate.sh",
         "qualification/v010/shell-runtime/verify-substrate.py",
         "fail-on-cache-miss: true",
-        "Restore Cargo dependency cache",
-        "linura-cargo-deps-v1-",
+        "Restore Cargo dependency inputs",
         "RELEASE_TARGET: x86_64-unknown-linux-gnu",
         "Establish release-compatible Rust build envelope",
         "SOURCE_DATE_EPOCH=%s",
@@ -730,7 +739,9 @@ def validate(root: Path) -> list[str]:
 
     prepared_hash = (
         "hashFiles('contracts/v010-shell-runtime-substrate.toml', "
-        "'qualification/v010/shell-runtime/prepare-substrate.sh')"
+        "'qualification/v010/shell-runtime/prepare-substrate.sh', "
+        "'tools/arch_qualification_package_inputs.py', "
+        "'contracts/s21-hyprland-build-environment.toml', 'tools/hyprland_display_environment.py')"
     )
     restore_blocks = workflow.split("- name: Restore prepared runtime substrate")
     if len(restore_blocks) != 3:
@@ -742,6 +753,16 @@ def validate(root: Path) -> list[str]:
         if "linura-v010-prepared-v1-" not in block or prepared_hash not in block:
             failures.append(
                 "prepared runtime cache key must bind substrate contract and builder"
+            )
+    for lane in ("S21 kernel hotplug", "S21 display effects"):
+        restore = workflow_step_block(workflow, f"Restore Arch image for {lane}")
+        if (
+            "linura-v010-prepared-v1-" not in restore
+            or prepared_hash not in restore
+            or "fail-on-cache-miss: true" not in restore
+        ):
+            failures.append(
+                f"{lane} cache key must bind the verified Arch substrate and fail closed on misses"
             )
 
     save_block = workflow_step_block(workflow, "Save prepared runtime substrate")
@@ -764,6 +785,27 @@ def validate(root: Path) -> list[str]:
     builder_step = workflow_step_block(
         workflow, "Build sanitized prepared runtime substrate"
     )
+    substrate_kvm = workflow_step_block(workflow, "Verify substrate builder KVM access")
+    for required in (
+        "if: steps.prepared-substrate.outputs.cache-hit != 'true'",
+        '[[ "$VM_ACCELERATION" == kvm ]]',
+        "[[ -c /dev/kvm ]]",
+        'sudo chown "$(id -u):$(id -g)" /dev/kvm',
+        "sudo chmod 0600 /dev/kvm",
+        'test "$(stat -c \'%u:%g:%a:%F\' /dev/kvm)" = "$(id -u):$(id -g):600:character special file"',
+        "[[ -r /dev/kvm && -w /dev/kvm ]]",
+    ):
+        if required not in substrate_kvm:
+            failures.append(
+                "substrate builder requires verified private KVM access: " + required
+            )
+    if (
+        substrate_kvm
+        and builder_step
+        and workflow.index("- name: Verify substrate builder KVM access")
+        > workflow.index("- name: Build sanitized prepared runtime substrate")
+    ):
+        failures.append("substrate builder KVM readiness must precede VM preparation")
     if "prepare-substrate.sh" not in builder_step:
         failures.append(
             "prepared substrate cache miss must invoke the repository-owned builder"
@@ -784,6 +826,11 @@ def validate(root: Path) -> list[str]:
     for fragment in (
         'image="$LINURA_VM_BASE_DIR/arch-v010-shell.qcow2"',
         'destination="$LINURA_VM_DIR/arch-v010-shell.qcow2"',
+        'digest="$BASE_IMAGE_SHA256"',
+        """--proto '=https' --proto-redir '=https'""",
+        '--max-filesize 1073741824 --output "$incoming" "$BASE_IMAGE_DOWNLOAD_URL"',
+        'printf \'%s  %s\\n\' "$digest" "$incoming" | sha256sum --check --strict',
+        'ln -- "$incoming" "$image"',
         '[[ -f "$image" && ! -L "$image" ]]',
         'test "$(stat -c %h "$image")" = 1',
         '[[ ! -e "$destination" && ! -L "$destination" ]]',
@@ -810,6 +857,12 @@ def validate(root: Path) -> list[str]:
         failures.append(
             "prepared substrate builder must digest-verify the official base image before construction"
         )
+    for key, expected in (
+        ("BASE_IMAGE_SHA256", ARCH_DIGEST),
+        ("BASE_IMAGE_DOWNLOAD_URL", ARCH_TRANSPORT),
+    ):
+        if re.findall(rf"^  {key}: (\S+)$", workflow, re.M) != [expected]:
+            failures.append(f"official base image must use the reviewed {key}")
 
     runtime_job_index = workflow.find("  runtime:")
     if runtime_job_index < 0:
@@ -921,16 +974,26 @@ def validate(root: Path) -> list[str]:
             "- name: Verify roadmap, support and v0.10 qualification contracts",
         ),
     ):
-        if "- name: Restore Cargo dependency cache" in cache_workflow:
-            cache_block = cache_workflow.split(
-                "- name: Restore Cargo dependency cache", 1
-            )[1].split(build_marker, 1)[0]
-            if re.search(r"(?m)^\s+target/?\s*$", cache_block):
-                failures.append(
-                    f"shell runtime {label} Cargo cache must not contain Linura build outputs"
-                )
+        cache_step = (
+            "      - name: Restore Cargo dependency inputs\n"
+            "        uses: ./.github/actions/cargo-input-cache\n"
+            "        with:\n"
+            "          namespace: canonical-ci\n"
+            "          rust-version: ${{ env.RUST_VERSION }}\n\n"
+        )
+        before_build = cache_workflow.split(build_marker, 1)[0]
+        if (
+            cache_workflow.count("uses: ./.github/actions/cargo-input-cache") != 1
+            or cache_step not in before_build
+        ):
+            failures.append(
+                f"shell runtime {label} must use the reviewed Cargo input cache "
+                "before building, without Linura build outputs"
+            )
 
     parent_fragments = (
+        '".github/actions/cargo-input-cache/**"',
+        '"tools/codex/cargo_inputs.py"',
         '".github/workflows/v010-shell-runtime-qualification.yml"',
         '"contracts/v010-shell-runtime-qualification.toml"',
         '"contracts/v010-shell-runtime-substrate.toml"',
@@ -1614,7 +1677,23 @@ def validate(root: Path) -> list[str]:
             'vm_root="$(dirname "$output_image")"',
             'guest_image="$vm_root/substrate-guest.qcow2"',
             'seed_image="$vm_root/substrate-seed.img"',
-            "pacman -Syu",
+            "pacman_sync=-Syu",
+            "pacman_sync=-Su",
+            "pacman $pacman_sync --noconfirm --needed",
+            '--ssh-key "$ssh_key" --phase repositories',
+            '--ssh-key "$ssh_key" --phase dependencies',
+            'python3 "$ARCHIVE_INPUT_VERIFIER" --contract "$ARCHIVE_INPUT_CONTRACT"',
+            '--ssh-key "$ssh_key" --work-root "$work_root/archive-package-inputs" --phase acquire',
+            '--ssh-key "$ssh_key" --work-root "$work_root/archive-package-inputs" --phase stage',
+            '--ssh-key "$ssh_key" --work-root "$work_root/archive-package-inputs" --phase serve',
+            "CacheServer = http://127.0.0.1:2290",
+            '--acceleration "${VM_ACCELERATION:-tcg}"',
+            "-o ExitOnForwardFailure=yes",
+            '-N -R "127.0.0.1:2290:127.0.0.1:$package_cache_port"',
+            'kill -- "-$package_cache_pid"',
+            "No cache transport configuration enters the sanitized prepared image",
+            'for name in ("archive_input_verifier", "archive_input_contract"):',
+            'evidence["archive_input_environment_sha256"] = hashlib.sha256(',
             "timeout --signal=TERM --kill-after=10s 720",
             "--disable-download-timeout -- $RUNTIME_PACKAGES",
             "for attempt in 1 2 3",
@@ -1668,6 +1747,18 @@ def validate(root: Path) -> list[str]:
             "interactive:vnc)",
             "automated:none)",
             "display_args=(-display none)",
+            "s21-display:dbus)",
+            '[[ "$acceleration" == kvm && -n "$qmp_socket" && "$persistent" -eq 0 &&',
+            '"$memory" == 6144 && "$cpus" == 4 ]]',
+            "qemu=/usr/bin/qemu-system-x86_64",
+            'timeout --kill-after=1s 2s "$qemu" -display help',
+            'if [[ "$mode" != s21-display && -n "$display_bus_socket" ]]; then',
+            '"$source_root/qualification/v010/session-security/display_console.py"',
+            'check-socket "$display_bus_socket"',
+            'display_args=(-display "dbus,addr=unix:path=$display_bus_socket,gl=off")',
+            "x-pcie-pm-no-soft-reset=on,max_outputs=2)",
+            '"${gpu_args[@]}"',
+            "gpu_args=(-device virtio-gpu-pci,id=linura-qualification-gpu,bus=linura-qualification-gpu-port,addr=0x0,x-pcie-pm-no-soft-reset=on)",
             "display_args=(-display gtk,gl=off,show-cursor=on)",
             '-vnc "127.0.0.1:$vnc_display"',
             '"${display_args[@]}"',

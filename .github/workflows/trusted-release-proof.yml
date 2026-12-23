@@ -187,6 +187,7 @@ jobs:
     if: ${{ needs.validate.outputs.tag == 'v0.10.0' }}
     uses: ./.github/workflows/v010-shell-runtime-qualification.yml
     permissions:
+      actions: read
       contents: read
     with:
       source_sha: ${{ needs.validate.outputs.qualification_source_sha }}
@@ -197,6 +198,7 @@ jobs:
     if: ${{ needs.validate.outputs.tag == 'v0.10.0' }}
     uses: ./.github/workflows/v010-shell-runtime-qualification.yml
     permissions:
+      actions: read
       contents: read
     with:
       source_sha: ${{ github.sha }}

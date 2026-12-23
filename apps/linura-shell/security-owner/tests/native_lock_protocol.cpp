@@ -40,6 +40,19 @@ class GuardedComponentLock : public NativeManagedLockBackend
         publishNativeState(true, false);
         ++writes;
     }
+    bool recoverLockSurfaces() override
+    {
+        if (beforeRecovery)
+            beforeRecovery();
+        if (denyRecovery)
+            return false;
+        publishNativeState(true, false);
+        ++recoveries;
+        return true;
+    }
+    unsigned recoveries = 0;
+    bool denyRecovery = false;
+    std::function<void()> beforeRecovery;
     bool applyNative(bool value) override
     {
         if (beforeEffect)
@@ -283,6 +296,26 @@ void terminalFailures()
     expectTerminal([] {
         GuardedComponentLock native;
         NativeLockProtocol binding(native, identity());
+        native.denyRecovery = true;
+        (void)binding.recoverLockSurfaces(identity());
+    });
+    expectTerminal([] {
+        GuardedComponentLock native;
+        NativeLockProtocol binding(native, identity());
+        native.beforeRecovery = [&] { native.setLocked(true); };
+        (void)binding.recoverLockSurfaces(identity()); // No ordinary acquisition permit.
+    });
+    expectTerminal([] {
+        quint64 now = 100;
+        GuardedComponentLock native;
+        NativeLockProtocol binding(native, identity(), [&] { return now; });
+        check(binding.recoverLockSurfaces(identity()));
+        now += NativeLockProtocol::AcquisitionMs;
+        native.coverage(true); // Late coverage must not rescue the owner.
+    });
+    expectTerminal([] {
+        GuardedComponentLock native;
+        NativeLockProtocol binding(native, identity());
         native.setLocked(true); // No prepared native dispatch.
     });
     expectTerminal([] {
@@ -390,6 +423,28 @@ void terminalFailures()
 }
 } // namespace
 
+void replacementCoverage()
+{
+    GuardedComponentLock native;
+    NativeLockProtocol binding(native, identity());
+    auto other = identity();
+    ++other.generation;
+    check(!binding.recoverLockSurfaces(other));
+    check(binding.recoverLockSurfaces(identity()));
+    check(binding.inspect() == LockMechanism::State::Acquiring);
+    check(!native.secure() && !binding.dispatch(identity(), false));
+    check(!binding.recoverLockSurfaces(identity()));
+    native.coverage(true);
+    check(binding.inspect() == LockMechanism::State::Secure);
+    check(native.writes == 0 && native.recoveries == 1);
+    check(!binding.recoverLockSurfaces(identity()));
+    check(!binding.dispatch(other, false));
+    check(binding.dispatch(identity(), false));
+    check(binding.independentlyVerifiedReleased(identity()));
+    check(binding.commitVerifiedRelease(identity()));
+    check(native.writes == 1);
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication application(argc, argv);
@@ -397,6 +452,7 @@ int main(int argc, char **argv)
         transitionAndCommitFence();
         delayedNativeRelease();
         incompatibleBindings();
+        replacementCoverage();
         terminalFailures();
         std::cout << "native lock component checks passed: " << checks << '\n';
         return 0;

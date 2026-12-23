@@ -499,6 +499,7 @@ class NativeSuspendTests(unittest.TestCase):
             side_effect=[
                 json.dumps([{"session": "c1", "uid": 1000}]).encode(),
                 wire(target),
+                json.dumps([{"session": "c1", "uid": 1000}]).encode(),
             ],
         ):
             self.assertTrue(
@@ -531,8 +532,7 @@ class NativeSuspendTests(unittest.TestCase):
                 json.dumps(
                     [{"session": "c1", "uid": 1000}, {"session": "c2", "uid": 1000}]
                 ).encode(),
-                wire(target),
-                wire({**target, "Id": "c2"}),
+                wire(target) + b"\n" + wire({**target, "Id": "c2"}),
             ],
         ):
             self.assertFalse(

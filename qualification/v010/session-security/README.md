@@ -20,6 +20,23 @@ Architecture and security requirements are defined by [ADR 0042](../../../docs/a
 
 ## Recorded Level A native evidence
 
+The authentication runner now also requires a read-only S21 display admission
+predicate case. The guest explicitly builds the probe against the same
+`native_owner_admission.cpp` and `owner_identity.cpp` used by the pinned compositor,
+using the guest's native libsystemd. The disposable guest installs the probe
+without file capabilities and executes it as the ordinary session account in a
+separate process/session. It must admit the actual immutable root-supervised
+owner, reject its own same-UID process and unsupported root/PID identities, then
+match independently re-read owner PID, invocation and process-start evidence.
+Unknown/missing checks, substituted identities and completion/support promotion
+claims reject the report. The workflow retains source and probe-binary digests.
+
+This case is implemented but requires a fresh executed native run for evidence.
+It qualifies only the admission predicate on that source/image; actual private
+Wayland binding, authorized display effects, first-frame protection and recovery
+remain separate required S21-2 cases. Component fixtures and the SDK's missing-bus
+denial check do not establish the positive supervised-owner result.
+
 On 2026-10-24 UTC, the [v0.10 exact-source native run](https://github.com/linura-org/linura/actions/runs/40141305916) completed successfully against
 implementation commit `a99511d5bd22afa5dcf7878a3fb9e0feca74c87f`. The
 workflow executed real native session bootstrap, same-UID denial, PAM/Polkit
@@ -68,6 +85,26 @@ the observed post-logout watcher failure.
 
 `check-native-session.py` checks automatic first-login owner activation, native
 identity, installed capability and post-drop process state. It independently
+checks the compositor's kernel secure-exec vector, complete UID/GID restoration,
+empty capabilities and unchanged no-new-privileges behavior. The same-UID report
+uses schema 2 and requires both owner and compositor memory/environment/auxiliary
+vector/ptrace denial with guest Yama restrictions removed and restored afterward.
+A guest-only loader canary must first load into `/usr/bin/true`, then fail to
+load into the exact installed compositor using the same absolute `LD_PRELOAD`
+value. A missing/broken positive control or a failed compositor invocation is
+never accepted as secure-loader evidence. The canary is not a product asset.
+A separate ordinary unprivileged executable invokes real libEGL vendor discovery
+with a fixed JSON override and must load the same canary. The actual compositor
+fixture receives that override before exec. Bootstrap requires its exact installed
+fixture, current service MainPID/invocation, an available invocation journal and
+absence of the constructor marker, rechecking service identity afterward. This
+is an EGL environment-path check, not proof for every graphics/plugin loader.
+The bounded preinit environment allowlist and permanent legacy `env`/`envd`
+refusal prevent reintroducing those selectors after temporary group removal.
+The fixed product package helper establishes secure entry after candidate-byte
+verification; qualification does not invent another privilege configuration.
+These added cases remain unqualified until a new exact-head native execution.
+The checker independently
 revalidates the pinned Polkit 127 systemd service fragment, absence of drop-ins,
 current invocation/PID, exact running argv and local daemon UID after automatic
 owner startup and before accepting the bootstrap report. The production owner's
@@ -378,7 +415,10 @@ state diagnostic when an initial lock fails before any worker can be queued.
 Its failure preserves the original error and mandatory account cleanup; a
 running owner or native success result cannot qualify the failed operation.
 Session inventory uses bounded `loginctl --json=short` identities, then binds
-fresh properties to each enumerated ID and UID. Each `loginctl` property has its
+fresh properties to each enumerated ID and UID in one ordered `show-session`
+reply. The fixture re-enumerates identities before admitting the preflight so
+a login that arrives during the property reads invalidates that attempt.
+Each `loginctl` property has its
 own `--property` option: unlike `systemctl`, this client treats a comma-separated list as one
 literal name and can return an empty result with exit status zero. Property
 selection is checked independently of subprocess acknowledgement. The
@@ -486,3 +526,118 @@ so a call timeout can be distinguished from an unsupported-interface denial and
 localized without publishing addresses, native prompt text or authentication
 responses. The original per-call, aggregate and fixture deadlines and all
 acceptance assertions remain unchanged.
+## Disposable S21 display authority
+
+Build the separate `linura-authorityd` artifact with
+`--features s21-display-qualification` and embed the clean checkout's full SHA
+using `LINURA_S21_QUALIFICATION_SOURCE_SHA`. Use the pinned release build
+envelope and keep the feature's build target separate from product binaries.
+In the dedicated S21 guest, stage that executable as
+`/opt/linura-s21-authority/linura-authorityd`. Stage the following record as
+`/opt/linura-s21-authority/binding.txt` with both values replaced by the
+runner's verified source and artifact digests. Both files and their ancestry
+must be root owned and immutable to other users.
+
+```text
+LNS21QA:1
+source_sha=<exact 40-character SHA>
+authority_sha256=<exact executable SHA-256>
+```
+
+Use `provision-native-session.py --s21-display` after staging the source,
+compositor candidate and standard S17 binaries. Provisioning replaces the
+stopped service's binary with the verified S21 artifact, checks the installed
+bytes, and publishes an eligibility marker bound to the guest's current boot.
+The actual supervised process must then expose the private closed D-Bus
+interface. This is deployment readiness. Level A display results still
+require the real mutation and recovery cases and their independent postconditions.
+
+The shell-runtime workflow accepts `s21_kernel_hotplug=true` on manual dispatch.
+A separate diagnostic job boots a snapshot-only KVM guest using the verified
+Arch substrate. Its cloud-init seed pins a fresh SSH host identity and installs
+the fixed read-only observer and its exact-source guard. Its unqualified
+`linura-s21-kernel-hotplug` artifact binds the guest boot, source SHA, prepared
+image digest and three independent DRM observations. Compositor mutation,
+ownership and lock coverage require the rest of the Level A matrix.
+
+For focused recovery debugging, supply an exact `source_sha` and only
+`s21_diagnostic_ordinary_release=true`. Each of three fresh boots must complete
+unlocked Apply, Keep, ordinary release, power retirement, current-state
+commit and final retirement. Every boot runs, and any failed case fails the
+series. The progress log records each completion acknowledged for the right
+request and corroborated by the independent KMS observer.
+The independent verifier requires the three separate records, distinct guest
+boots, matching source and binary identities, and fresh DRM observations
+after every step. The diagnostic claim cannot satisfy Level A. A new run
+starts with an empty evidence directory.
+
+The original two-second producer window starts before Root reserves the
+ordinary release. It includes grant spend, the post-spend scanout, completion
+verification around each durable write and live transfer. Each
+`control-ordinary-reconciled` marks a full comparison. A compositor grant
+or frame failure can then invalidate the owner's protected interaction.
+The subsequent owner denial alone does not identify the first failure.
+
+The focused diagnostic retains the guest journal's monotonic timestamps for
+the fixed ordinary-release stages and measures the host's interstage KMS
+probe separately. Guest timestamps measure time between guest milestones.
+Host durations include the authenticated SSH and observer work. Never
+subtract a host timestamp from a guest timestamp. These measurements do
+not participate in evidence admission.
+
+The failure trace distinguishes owner admission and review, the compositor's
+physical comparison and grant transfer, and the owner's acknowledgement and
+current-lifetime readback. The owner polls the exact consumed interaction at
+the wire submission boundary. After a lost acknowledgement it still observes
+the same current lifetime once. A failed transfer remains indeterminate.
+
+The ordinary-release sequence authenticates its SSH connection before the
+producer window opens. The fixture runs each native continuation and
+independent KMS observation as a separate command over that connection.
+It preserves the pinned host key and the observer's QEMU, boot, source
+and KMS checks. A private control socket belongs to that one sequence.
+Losing the connection fails the case and cannot trigger a new SSH handshake
+or replay the last command inside the native window.
+
+Use `s21_diagnostic_case` and an exact `source_sha` to execute one canonical
+case or a comma-separated selection against a single exact-source build.
+Each case boots a fresh guest and gets a separate artifact directory. The
+workflow independently verifies each selected case and fails if any execution
+or verification fails. Successful sibling cases retain their verification.
+For a completed case from a focused run, the same verifier supports
+`--diagnostic-case <canonical-case>` with the case JSON and optional stderr
+in a private directory. Supply the source and artifact digests recorded for
+that run. The verifier applies the full case assertions and emits a
+`s21-single-case-diagnostic-only` claim. Level A still requires the complete
+inventory in a single qualification run.
+
+The `native-write-interrupt-apply`, `native-write-interrupt-restore` and
+`native-write-interrupt-original-restore` cases use a separate compositor
+binary built from the same commit and pinned SDK. A fixed Root-owned marker
+binds each suspension to the boot, compositor PID and native write phase.
+The fixture stops after a successful blocking KMS commit and before the
+protected write can finish. It verifies the retained Root record and reads
+KMS while that process is stopped, then proves SIGKILL and a new supervised
+login. Apply and in-place Restore require a separately approved restoration.
+When original restoration is interrupted, the verifier requires that its
+spent authorization cannot be replayed or retired and that Root retains the
+power fence. The inherited runtime builds and uses the compositor without
+the fault fixture.
+
+For iterative qualification, reproduce one failing case on the candidate
+source, then repeat the ordinary-release chain across three fresh boots once
+the first case succeeds. Prepared Arch substrate and pinned SDK input caches
+may serve subsequent runs after their normal digest and runtime checks.
+Native binaries, guests and observations still bind each run's exact source.
+After the focused cases pass, dispatch `s21_require_level_a=true` on the
+consolidated source to exercise the kernel, native runtime and complete case
+routes together. Preserve failed diagnostic artifacts with their original
+run identities for comparison.
+
+The locked display power-and-focus case keeps its disposable SSH probes out of
+logind's session inventory through a case-specific PAM service. The disposable
+guest admits only the fixture account over SSH, with its ephemeral public key.
+Its PAM service includes the image's SSH PAM stack. The graphical
+session still uses its own PAM service. Control must independently find the
+live display inhibitor and return the specific suspend denial. The concurrent
+KMS samples and physical focus input retain their original bounds.

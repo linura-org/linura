@@ -6,6 +6,7 @@
 #include <QThread>
 
 #include <chrono>
+#include <cstdio>
 #include <limits>
 #include <utility>
 #include <unistd.h>
@@ -172,8 +173,10 @@ void NativeLockProtocol::checkClock()
         terminateInvocation();
     }
     if (now < lastNow_ || now > std::numeric_limits<quint64>::max() - AcquisitionMs ||
-        (deadline_ != 0 && now >= deadline_))
+        (deadline_ != 0 && now >= deadline_)) {
+        std::fputs("linura-s21-display: owner-lock-deadline\n", stderr);
         terminateInvocation();
+    }
     lastNow_ = now;
 }
 
@@ -181,6 +184,23 @@ LockMechanism::State NativeLockProtocol::inspect()
 {
     refresh();
     return mechanism_.state();
+}
+
+bool NativeLockProtocol::recoverLockSurfaces(const NativeLockIdentity &identity)
+{
+    if (!bound_ || dispatching_ || inspect() != LockMechanism::State::Ready ||
+        !mechanism_.dispatch(identity, true))
+        return false;
+    // Same acquiring state and deadline. Never enable the effect gate here.
+    beginDeadline(AcquisitionMs);
+    try {
+        if (!protocol_->recoverLockSurfaces())
+            terminateInvocation();
+    } catch (...) {
+        terminateInvocation();
+    }
+    refresh();
+    return true;
 }
 
 bool NativeLockProtocol::dispatch(const NativeLockIdentity &identity, bool secure)

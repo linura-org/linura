@@ -282,8 +282,8 @@ if ! reports_exact_version "$RUFF_VERSION" "$ruff_bin" --version; then
     exit 1
 fi
 
-# Warm the exact Cargo dependency graph without modifying Cargo.lock.
-cargo fetch --locked
+# Warm and verify every locked target in the selected Cargo home.
+python3 -I -S tools/codex/cargo_inputs.py provision
 
 if [[ "$BUILD_BINDINGS" == true ]]; then
     python_root="$TOOL_ROOT/python"

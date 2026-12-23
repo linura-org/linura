@@ -136,16 +136,24 @@ impl NativeSessionChannel {
         )
     }
 
-    fn logind_owner(&self, started: Instant) -> Result<String, String> {
+    pub(super) fn logind_owner(&self, started: Instant) -> Result<String, String> {
+        self.logind_identity(started).map(|(owner, _)| owner)
+    }
+
+    pub(crate) fn logind_identity(&self, started: Instant) -> Result<(String, u32), String> {
         let owner: String = self
             .bus_call("GetNameOwner", &(LOGIND,), started)?
             .body()
             .deserialize()
             .map_err(|_| "native logind owner is unavailable".to_owned())?;
-        if !unique_name(&owner) || self.connection_credentials(&owner, started)?.0 != 0 {
+        if !unique_name(&owner) {
+            return Err("native logind owner is unavailable".into());
+        }
+        let (uid, pid) = self.connection_credentials(&owner, started)?;
+        if uid != 0 {
             return Err("native logind owner is not root".into());
         }
-        Ok(owner)
+        Ok((owner, pid))
     }
 
     fn exact_transition_session(

@@ -3,15 +3,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import select
 import signal
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, call, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -19,6 +19,93 @@ from tools.codex import doctor  # noqa: E402
 
 
 class CodexReadinessTests(unittest.TestCase):
+    def test_standalone_compositor_sdk_needs_no_rust_or_qml_editor(self) -> None:
+        from tools.hyprland_display_environment import CONTRACT, REQUIRED, load_contract
+
+        contract = load_contract(CONTRACT)
+        required = [
+            record
+            for record in contract["package"]
+            if record["name"] in REQUIRED | {"python"}
+        ]
+        installed = "\n".join(
+            record["name"] + " " + record["version"]
+            for record in [*required, contract["archived_package"]]
+        )
+        calls = []
+
+        def sdk_probe(argv, _env):
+            calls.append(argv)
+            if argv == ["pacman", "-Q"]:
+                return installed
+            if argv == ["c++", "-dumpfullversion"]:
+                return "16.2.1"
+            if argv == ["cmake", "--version"]:
+                return "cmake version 4.4.3"
+            if argv[:2] == ["pkg-config", "--exists"]:
+                return ""
+            raise AssertionError("unexpected standalone SDK probe")
+
+        with (
+            patch.object(
+                doctor.platform, "freedesktop_os_release", return_value={"ID": "arch"}
+            ),
+            patch.object(doctor, "probe", side_effect=sdk_probe),
+            patch.object(doctor.shutil, "which", return_value="/usr/bin/tool"),
+            patch.object(Path, "is_file", return_value=True),
+        ):
+            checks = doctor.inventory({"hyprland-build"})
+        self.assertTrue(checks)
+        self.assertTrue(all(check.ready for check in checks))
+        self.assertEqual({check.profile for check in checks}, {"hyprland-build"})
+        self.assertFalse(
+            any("Qt6" in str(argv) or argv[0] in {"cargo", "rustup"} for argv in calls)
+        )
+
+    def test_compositor_sdk_rejects_partial_versions_and_unsupported_hosts(
+        self,
+    ) -> None:
+        with (
+            patch.object(
+                doctor.platform, "freedesktop_os_release", return_value={"ID": "arch"}
+            ),
+            patch.object(doctor, "probe", return_value="glaze 8.4.0-1"),
+            patch.object(doctor.shutil, "which", return_value=None),
+        ):
+            checks = doctor.inventory({"hyprland-build"})
+        results = {check.name: check for check in checks}
+        self.assertFalse(results["sdk-package-glaze"].ready)
+        self.assertFalse(results["sdk-package-libglvnd"].ready)
+        self.assertFalse(results["pinned-cxx-compiler"].ready)
+        with (
+            patch.object(
+                doctor.platform, "freedesktop_os_release", return_value={"ID": "ubuntu"}
+            ),
+            patch.object(doctor, "probe", return_value=None) as probe,
+        ):
+            checks = doctor.inventory({"hyprland-build"})
+        self.assertFalse(
+            next(check for check in checks if check.name == "pinned-arch-host").ready
+        )
+        self.assertNotIn(
+            call(["pacman", "-Q"], ANY),
+            probe.call_args_list,
+        )
+
+    def test_core_readiness_never_probes_a_compositor(self) -> None:
+        with (
+            patch.object(
+                doctor,
+                "hyprland_build_checks",
+                side_effect=AssertionError("core cannot require a compositor SDK"),
+            ),
+            patch.object(doctor, "probe", return_value=None),
+            patch.object(doctor, "probe_status", return_value=False),
+            patch.object(doctor, "pinned_python_ready", return_value=False),
+        ):
+            checks = doctor.inventory({"core"})
+        self.assertEqual({check.profile for check in checks}, {"core"})
+
     def test_missing_tools_are_aggregated_and_do_not_install(self) -> None:
         calls = []
 
@@ -419,26 +506,23 @@ class CodexReadinessTests(unittest.TestCase):
         self.assertIsNotNone(output)
         assert output is not None
         child_pid = int(output)
+        # A reaped process can disappear between opening /proc and reading
+        # stat. Wait on this lifetime, including exit before registration.
         try:
-            proc = Path(f"/proc/{child_pid}/stat")
-            for _ in range(40):
-                if not proc.exists():
-                    break
+            pidfd = os.pidfd_open(child_pid)
+        except ProcessLookupError:
+            return
+        try:
+            exited = select.poll()
+            exited.register(pidfd, select.POLLIN)
+            if not any(events & select.POLLIN for _, events in exited.poll(2_000)):
                 try:
-                    state = proc.read_text().rsplit(")", 1)[1].strip().split()[0]
-                except FileNotFoundError:
-                    break
-                if state in {"Z", "X", "x"}:
-                    break
-                time.sleep(0.05)
-            else:
+                    signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 self.fail("successful probe left a runnable grandchild")
         finally:
-            # Clean up even when the assertion fails.
-            try:
-                os.kill(child_pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            os.close(pidfd)
 
     def test_probe_rejects_excess_stdout_without_buffering_it(self) -> None:
         env = os.environ.copy()
@@ -598,6 +682,7 @@ class CodexPreflightExecutionTests(unittest.TestCase):
         full=False,
         validator_fails=False,
         invalid_ruff_lock=False,
+        missing_cargo_inputs=False,
     ):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "repo with spaces"
@@ -606,6 +691,7 @@ class CodexPreflightExecutionTests(unittest.TestCase):
                 "scripts/preflight_codex_environment.sh",
                 "scripts/lib/codex_source_state.sh",
                 "tools/codex/versions.env",
+                "tools/codex/cargo_inputs.py",
                 "tools/check_toolchain_env.py",
                 "tools/python/ruff-requirements.lock",
                 "rust-toolchain.toml",
@@ -655,6 +741,15 @@ class CodexPreflightExecutionTests(unittest.TestCase):
                 f"""case "${{1:-}}" in
   -c) echo '{pins["PYTHON_MAJOR_MINOR"]}' ;;
   --version) echo 'Python {pins["PYTHON_MAJOR_MINOR"]}.0' ;;
+  -I)
+    if [[ "${{3:-}}" == tools/codex/cargo_inputs.py ]]; then
+      test "$4" = verify
+      test "$5" = --cargo
+      test "$6" = "$CARGO_HOME/bin/cargo"
+      exit "${{MISSING_CARGO_INPUTS:-0}}"
+    fi
+    echo '{pins["RUST_VERSION"]}'
+    ;;
   *) echo '{pins["RUST_VERSION"]}' ;;
 esac
 """,
@@ -718,6 +813,7 @@ if [[ "$*" == '-color' && "${{VALIDATOR_FAIL:-0}}" == 1 ]]; then exit 67; fi
                 MUTATE="1" if mutate else "0",
                 MUTATE_INDEX="1" if mutate_index else "0",
                 MISSING_COMPONENT="1" if missing_component else "0",
+                MISSING_CARGO_INPUTS="1" if missing_cargo_inputs else "0",
                 VALIDATOR_FAIL="1" if validator_fails else "0",
                 PATH="/usr/bin:/bin",
             )
@@ -757,6 +853,10 @@ if [[ "$*" == '-color' && "${{VALIDATOR_FAIL:-0}}" == 1 ]]; then exit 67; fi
 
     def test_preflight_rejects_missing_quality_component(self):
         result = self._run(missing_component=True)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_preflight_rejects_missing_verified_cargo_inputs(self):
+        result = self._run(missing_cargo_inputs=True)
         self.assertNotEqual(result.returncode, 0)
 
     def test_preflight_rejects_validator_index_mutation(self):

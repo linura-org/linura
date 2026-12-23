@@ -66,6 +66,30 @@ class ApplicableQualificationTests(unittest.TestCase):
         )
         self.assertIn("v010-workstation", mixed)
 
+    def test_pinned_native_display_integration_requires_workstation_qualification(self):
+        contract = aq.load_contract(ROOT)
+        for path in (
+            "apps/linura-hyprland-display/pinned_backend.cpp",
+            "contracts/hyprland-display-integration.toml",
+            "tools/hyprland_display_source.py",
+            "contracts/s21-hyprland-build-environment.toml",
+            "tools/hyprland_display_environment.py",
+            "tools/arch_qualification_package_inputs.py",
+            "tests/tooling/test_arch_qualification_package_inputs.py",
+            "tools/hyprland_display_build.py",
+            "tools/codex/native-profiles.toml",
+            "tools/codex/native.py",
+            "tests/tooling/test_codex_readiness.py",
+            "tests/tooling/test_codex_native.py",
+            "tests/tooling/test_hyprland_display_environment.py",
+            "tests/tooling/test_hyprland_display_build.py",
+            "tests/tooling/test_hyprland_display_source.py",
+        ):
+            with self.subTest(path=path):
+                gates = aq.required_gate_ids(contract, [path])
+                self.assertIn("v010-workstation", gates)
+                self.assertTrue(set(contract["mandatory_gate_ids"]).issubset(gates))
+
     def test_update_recovery_and_migration_paths_require_full_v09(self):
         contract = aq.load_contract(ROOT)
         for path in (
@@ -218,6 +242,24 @@ class ApplicableQualificationTests(unittest.TestCase):
             with self.subTest(path=path):
                 required = set(aq.required_gate_ids(contract, [path]))
                 self.assertEqual(required, mandatory)
+
+    def test_private_s21_qualification_transport_retains_all_authority_and_native_routes(
+        self,
+    ):
+        contract = aq.load_contract(ROOT)
+        gates = set(
+            aq.required_gate_ids(
+                contract, ["interfaces/dbus/org.linura.S21Qualification1.xml"]
+            )
+        )
+        self.assertTrue(
+            {
+                "control1-plan-preview",
+                "v06-managed-lifecycle",
+                "v09-qualification",
+                "v010-workstation",
+            }.issubset(gates)
+        )
 
     def test_routing_matrix_is_native_only_but_still_routing_authority(self):
         contract = aq.load_contract(ROOT)

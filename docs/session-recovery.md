@@ -49,6 +49,12 @@ closed. Starting another owner, restarting the ordinary shell, changing
 does not safely release the abandoned native lock. Do not automate these as a
 fallback. Native restart cannot reconstruct the old process's one-shot permit.
 
+The exact-source display integration can restore protected surfaces on a
+continuously locked compositor after independently proving owner loss and
+authenticating a new owner. This leaves the session locked. Any subsequent
+unlock requires fresh authorization for that new generation. An old display
+confirmation remains ineligible.
+
 When live recovery cannot establish the original scope, use the distribution's
 separate, authenticated local-console/recovery-boot procedure. An administrator
 may need to end the exact original graphical login, losing its unsaved work,

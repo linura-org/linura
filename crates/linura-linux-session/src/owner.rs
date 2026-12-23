@@ -1,5 +1,14 @@
 //! Root-supervised native owner discovery and bounded private transport only.
 //! Neither these identities nor successful calls mint policy/dispatch authority.
+mod decision_peer;
+mod display;
+pub use display::{
+    KeptAdoptionPresentation, NativeDisplayApprovalBinding, NativeDisplayApprovalPurpose,
+    NativeDisplayApprovalRequest, NativeDisplayContinuation, NativeDisplayDecisionBinding,
+    NativeDisplayDecisionRequest, NativeDisplayPowerFence, NativeDisplayRecoveryCheckpoint,
+    NativeDisplayRetiredPowerFence, NativeDisplaySafetyRequest, NativeDisplayStartupPeer,
+    NativeDisplayStartupRequest, NativeKeptAdoptionCheckpoint,
+};
 mod polkit;
 mod sleep_fence;
 
@@ -32,6 +41,52 @@ const INTERFACE: &str = "org.linura.SecurityOwner1";
 const VALID_FOR_MS: u64 = 1_999;
 const MAX_DISCOVERY_NAMES: usize = 256;
 const MAX_DISCOVERY_SNAPSHOTS: usize = 2;
+const DISCOVERY_CREDENTIAL_BATCH: usize = 8;
+type BusCredentials = Result<(u32, u32), NativeCallError>;
+
+// The system bus allocates increasing numeric connection IDs. Sample the
+// newest (often short-lived) peers first, even across a decimal rollover.
+// Never use order for trust or selection. The complete original ListNames
+// reply, including aliases, still consumes the original enumeration budget.
+fn credential_schedule(names: &[String]) -> Vec<&str> {
+    let mut unique: Vec<_> = names
+        .iter()
+        .filter(|name| unique_name(name))
+        .map(String::as_str)
+        .collect();
+    unique.sort_unstable_by_key(|name| {
+        let suffix = name.rsplit('.').next().unwrap_or_default();
+        std::cmp::Reverse((suffix.len(), suffix))
+    });
+    unique
+}
+
+pub(crate) fn decode_credentials(reply: zbus::Message) -> BusCredentials {
+    crate::bus::require_sender(&reply, "org.freedesktop.DBus", "GetConnectionCredentials")?;
+    let properties: Properties = reply
+        .body()
+        .deserialize()
+        .map_err(|_| NativeCallError::Failure("native bus credentials are malformed".into()))?;
+    Ok((
+        property(&properties, "UnixUserID").map_err(NativeCallError::Failure)?,
+        property(&properties, "ProcessID").map_err(NativeCallError::Failure)?,
+    ))
+}
+
+// Only the bus's typed disappearance can invalidate a snapshot for another
+// attempt. A concurrent denial or malformed credential must fail the probe,
+// even if an earlier peer in ListNames is already gone.
+fn snapshot_credentials(
+    reply: Result<zbus::Message, NativeCallError>,
+) -> Result<BusCredentials, String> {
+    match reply.and_then(decode_credentials) {
+        Ok(peer) => Ok(Ok(peer)),
+        Err(NativeCallError::CredentialPeerVanished) => {
+            Ok(Err(NativeCallError::CredentialPeerVanished))
+        }
+        Err(error) => Err(error.label()),
+    }
+}
 
 fn owner_endpoint_reply(reply: &zbus::Message) -> Result<bool, NativeCallError> {
     if reply.body().len() > crate::bus::MAX_REPLY_BYTES {
@@ -133,6 +188,69 @@ type Properties = HashMap<String, OwnedValue>;
 type ExecStart = (String, Vec<String>, bool, u64, u64, u64, u64, u32, i32, i32);
 type ApprovalWire = (String, String, String, String, String, String, String, u32);
 
+// These unit names come only from the fixed adapter roles or the canonical
+// decimal account of an authenticated graphical session. The computed path
+// is a routing hint. A fresh GetUnit on the same root-owned connection has
+// to return that exact object before either property set can be used.
+fn unit_path(name: &str) -> Result<String, String> {
+    let mut path = String::from("/org/freedesktop/systemd1/unit/");
+    for byte in name.bytes() {
+        match byte {
+            b'-' => path.push_str("_2d"),
+            b'.' => path.push_str("_2e"),
+            b'@' => path.push_str("_40"),
+            value if value.is_ascii_alphanumeric() => path.push(char::from(value)),
+            _ => return Err("unsupported supervised unit name".into()),
+        }
+    }
+    if !name.starts_with("linura-") || !name.ends_with(".service") || path.len() > 256 {
+        return Err("unsupported supervised unit name".into());
+    }
+    Ok(path)
+}
+
+fn supervised_properties<F>(
+    expected: &str,
+    lookup: impl Future<Output = Result<OwnedObjectPath, String>>,
+    read: impl Fn(&'static str, &'static [&'static str]) -> F,
+) -> Result<(Properties, Properties), String>
+where
+    F: Future<Output = Result<Properties, String>>,
+{
+    // Both interfaces belong to the same pinned systemd unit. Keep separate
+    // bounded batches and require both before attesting the supervised owner.
+    let unit = read(
+        UNIT,
+        &[
+            "InvocationID",
+            "DropInPaths",
+            "FragmentPath",
+            "ActiveState",
+            "SubState",
+        ],
+    );
+    let service = read(SERVICE, &["MainPID", "User", "ExecStart"]);
+    let (path, facts) = async_io::block_on(futures_lite::future::try_zip(
+        lookup,
+        futures_lite::future::try_zip(unit, service),
+    ))?;
+    if path.as_str() != expected {
+        return Err("native service unit handle differs from the supervised unit".into());
+    }
+    Ok(facts)
+}
+
+fn approval_operation_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 64
+        && !slug.starts_with('-')
+        && !slug.ends_with('-')
+        && !slug.contains("--")
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeOwnerIdentity {
     unique_name: String,
@@ -221,14 +339,7 @@ impl NativeApprovalRequest {
             .as_str()
             .strip_prefix(prefix)
             .ok_or("native approval requires a registered S17 request")?;
-        if slug.is_empty()
-            || slug.len() > 64
-            || slug.starts_with('-')
-            || slug.ends_with('-')
-            || slug.contains("--")
-            || !slug
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        if !approval_operation_slug(slug)
             || self.plan.as_str() != self.request.as_str()
             || self.principal.as_str() != format!("unix:uid:{}", self.lock.epoch().uid())
             || self.lock.epoch().uid() == 0
@@ -271,6 +382,39 @@ impl NativeSessionChannel {
         .map_err(|_| "native service properties are malformed".into())
     }
 
+    pub(crate) fn supervised_unit(
+        &self,
+        owner: &str,
+        name: &str,
+        started: Instant,
+    ) -> Result<(String, Properties, Properties), String> {
+        let path = unit_path(name)?;
+        let lookup = async {
+            let reply = self
+                .supervision_read(
+                    owner,
+                    MANAGER,
+                    "org.freedesktop.systemd1.Manager",
+                    "GetUnit",
+                    name,
+                    started,
+                )
+                .await?;
+            if !crate::bus::has_output_signature(&reply, "o") {
+                return Err("native service unit lookup is malformed".to_owned());
+            }
+            reply
+                .body()
+                .deserialize()
+                .map_err(|_| "native service unit is unavailable".to_owned())
+        };
+        let (unit, service) = supervised_properties(&path, lookup, |interface, names| {
+            self.fixed_properties_async(owner, &path, interface, names, started)
+        })?;
+        crate::bus::batch_budget(started.elapsed())?;
+        Ok((path, unit, service))
+    }
+
     fn supervised_owner(
         &self,
         uid: u32,
@@ -288,46 +432,7 @@ impl NativeSessionChannel {
             return Err("native systemd owner is not root".into());
         }
         let name = format!("linura-security-owner@{uid}.service");
-        let path: OwnedObjectPath = self
-            .call(
-                &owner,
-                MANAGER,
-                "org.freedesktop.systemd1.Manager",
-                "GetUnit",
-                &(name,),
-                started,
-            )?
-            .body()
-            .deserialize()
-            .map_err(|_| "native security owner unit is unavailable".to_owned())?;
-        if path.as_str().len() > 256
-            || !path.as_str().starts_with("/org/freedesktop/systemd1/unit/")
-        {
-            return Err("native security owner unit handle is unsupported".into());
-        }
-        // Avoid unrelated, potentially expensive systemd accounting getters.
-        // Every field consumed by bind_supervised remains fresh and required;
-        // each interface batch shares the original primitive/probe deadline.
-        let unit = self.fixed_properties(
-            &owner,
-            path.as_str(),
-            UNIT,
-            &[
-                "InvocationID",
-                "DropInPaths",
-                "FragmentPath",
-                "ActiveState",
-                "SubState",
-            ],
-            started,
-        )?;
-        let service = self.fixed_properties(
-            &owner,
-            path.as_str(),
-            SERVICE,
-            &["MainPID", "User", "ExecStart"],
-            started,
-        )?;
+        let (_, unit, service) = self.supervised_unit(&owner, &name, started)?;
         let result = bind_supervised(
             uid,
             &unit,
@@ -347,41 +452,29 @@ impl NativeSessionChannel {
     }
 
     fn connection_credentials(&self, name: &str, started: Instant) -> Result<(u32, u32), String> {
-        self.connection_credentials_classified(name, started)
-            .map_err(NativeCallError::label)
-    }
-
-    fn connection_credentials_classified(
-        &self,
-        name: &str,
-        started: Instant,
-    ) -> Result<(u32, u32), NativeCallError> {
-        let properties: Properties = self
-            .call_classified(
-                "org.freedesktop.DBus",
-                "/org/freedesktop/DBus",
-                "org.freedesktop.DBus",
-                "GetConnectionCredentials",
-                &(name,),
-                started,
-            )?
-            .body()
-            .deserialize()
-            .map_err(|_| NativeCallError::Failure("native bus credentials are malformed".into()))?;
-        Ok((
-            property(&properties, "UnixUserID").map_err(NativeCallError::Failure)?,
-            property(&properties, "ProcessID").map_err(NativeCallError::Failure)?,
-        ))
+        let reply = self.bus_call("GetConnectionCredentials", &(name,), started)?;
+        decode_credentials(reply).map_err(NativeCallError::label)
     }
 
     fn discover(&self, uid: u32, started: Instant) -> Result<NativeOwnerIdentity, String> {
+        self.discover_for_display_decision(uid, started, || self.discover_unbound(uid, started))
+    }
+
+    fn discover_unbound(&self, uid: u32, started: Instant) -> Result<NativeOwnerIdentity, String> {
         let expected = self.supervised_owner(uid, started)?;
+        // The freshly supervised identity above opens the first snapshot.
+        // Re-attest before any replacement ListNames after churn. Every
+        // selected endpoint still needs a separate closing revalidation.
+        let mut initial = Some(expected.clone());
         complete_owner_discovery(
             uid,
             &expected,
             || started.elapsed(),
             |remaining_names| {
-                let (pid, invocation) = self.supervised_owner(uid, started)?;
+                let (pid, invocation) = match initial.take() {
+                    Some(first) => first,
+                    None => self.supervised_owner(uid, started)?,
+                };
                 if (pid, &invocation) != (expected.0, &expected.1) {
                     return Err("native security owner changed during discovery".into());
                 }
@@ -390,6 +483,10 @@ impl NativeSessionChannel {
                     .body()
                     .deserialize()
                     .map_err(|_| "native bus names are malformed".to_owned())?;
+                if names.len() > *remaining_names {
+                    return Err("native bus enumeration exceeds its aggregate bound".into());
+                }
+                let mut credentials = self.owner_credentials_snapshot(&names, started)?;
                 // A disappearing connection invalidates the WHOLE snapshot, never one
                 // row. One fresh snapshot may complete within the same two-second and
                 // aggregate 256-name budgets, pinned to the original supervisor epoch.
@@ -397,7 +494,13 @@ impl NativeSessionChannel {
                     &names,
                     (uid, pid),
                     remaining_names,
-                    |name| self.connection_credentials_classified(name, started),
+                    |name| {
+                        credentials.remove(name).ok_or_else(|| {
+                            NativeCallError::Failure(
+                                "native bus credential snapshot is incomplete".into(),
+                            )
+                        })?
+                    },
                     |name| {
                         // Official GLib authentication uses its own connection. Select
                         // the private runtime endpoint, not an arbitrary connection
@@ -426,6 +529,51 @@ impl NativeSessionChannel {
                 Ok(Some(identity))
             },
         )
+    }
+
+    fn owner_credentials_snapshot<'a>(
+        &self,
+        names: &'a [String],
+        started: Instant,
+    ) -> Result<HashMap<&'a str, BusCredentials>, String> {
+        let unique = credential_schedule(names);
+        let mut credentials = HashMap::with_capacity(unique.len());
+        for batch in unique.chunks(DISCOVERY_CREDENTIAL_BATCH) {
+            let deadline = crate::bus::batch_deadline(started)?;
+            let requests = batch
+                .iter()
+                .map(|name| async move {
+                    self.connection
+                        .inner()
+                        .call_method(
+                            Some("org.freedesktop.DBus"),
+                            "/org/freedesktop/DBus",
+                            Some("org.freedesktop.DBus"),
+                            "GetConnectionCredentials",
+                            &(*name,),
+                        )
+                        .await
+                        .map_err(|error| {
+                            NativeCallError::remote(&error, "GetConnectionCredentials")
+                        })
+                })
+                .collect();
+            let replies = async_io::block_on(crate::bus::collect_batch(
+                requests,
+                deadline,
+                "GetConnectionCredentials",
+                snapshot_credentials,
+            ))?;
+            if started.elapsed() >= crate::bus::PROBE_BUDGET {
+                return Err("native owner discovery exceeded its original deadline".into());
+            }
+            for (&name, response) in batch.iter().zip(replies) {
+                if credentials.insert(name, response).is_some() {
+                    return Err("native bus credential snapshot repeats a unique name".into());
+                }
+            }
+        }
+        Ok(credentials)
     }
 
     fn revalidate(&self, identity: &NativeOwnerIdentity, started: Instant) -> Result<(), String> {
@@ -561,7 +709,17 @@ impl NativeSessionChannel {
         self.require_role(NativeSessionRole::Control)?;
         let started = Instant::now();
         let identity = self.discover(lock.epoch().uid(), started)?;
-        if identity.invocation != *lock.security_owner_invocation()
+        self.authentication_subject_for(lock, &identity, started)
+    }
+
+    fn authentication_subject_for(
+        &self,
+        lock: &SessionLockId,
+        identity: &NativeOwnerIdentity,
+        started: Instant,
+    ) -> Result<NativeAuthenticationSubject, String> {
+        if identity.uid != lock.epoch().uid()
+            || identity.invocation != *lock.security_owner_invocation()
             || current_boot()? != *lock.epoch().boot()
         {
             return Err("authentication subject refers to a replaced native owner/boot".into());
@@ -616,7 +774,7 @@ impl NativeSessionChannel {
         {
             return Err("native authentication process/session changed during attestation".into());
         }
-        self.revalidate(&identity, started)?;
+        self.revalidate(identity, started)?;
         let fresh_owner: String = self
             .bus_call("GetNameOwner", &("org.freedesktop.login1",), started)?
             .body()
@@ -644,13 +802,39 @@ impl NativeSessionChannel {
         self.require_role(NativeSessionRole::Control)?;
         request.wire()?;
         let action = authentication_action(request.purpose)?;
+        self.authenticate_native_scope(
+            &request.lock,
+            &request.request,
+            action,
+            "linura-s17",
+            budget,
+            None,
+        )
+    }
+
+    // Only the closed purpose adapters in this module may select an action.
+    // Public callers cannot use this helper to authenticate arbitrary work.
+    fn authenticate_native_scope(
+        &self,
+        lock: &SessionLockId,
+        request: &RequestId,
+        action: &'static str,
+        domain: &'static str,
+        budget: Duration,
+        pinned: Option<&NativeOwnerIdentity>,
+    ) -> Result<(), String> {
+        self.require_role(NativeSessionRole::Control)?;
         if budget.is_zero() || budget > crate::bus::INTERACTION_BUDGET {
             return Err("owner authentication purpose or budget is unsupported".into());
         }
         let started = Instant::now();
-        let subject = self.authentication_subject(&request.lock)?;
+        let subject_for = || match pinned {
+            Some(owner) => self.authentication_subject_for(lock, owner, Instant::now()),
+            None => self.authentication_subject(lock),
+        };
+        let subject = subject_for()?;
         let daemon = self.authentication_daemon()?;
-        let cancellation = format!("linura-s17:{}", request.request.as_str());
+        let cancellation = format!("{domain}:{}", request.as_str());
         let details = HashMap::<String, String>::new();
         let facts = HashMap::from([
             ("pid", zbus::zvariant::Value::U32(subject.pid)),
@@ -692,6 +876,14 @@ impl NativeSessionChannel {
             );
         }
         let reply = reply?;
+        if reply
+            .header()
+            .sender()
+            .is_none_or(|sender| sender.as_str() != daemon.unique_name)
+            || reply.body().signature().to_string() != "(bba{ss})"
+        {
+            return Err("native authentication reply identity/shape mismatch".into());
+        }
         let ((authorized, challenge, _details),): ((bool, bool, HashMap<String, String>),) = reply
             .body()
             .deserialize()
@@ -705,8 +897,11 @@ impl NativeSessionChannel {
         if self.authentication_daemon()? != daemon {
             return Err("native authentication daemon changed after owner authentication".into());
         }
-        if self.authentication_subject(&request.lock)? != subject {
+        if subject_for()? != subject {
             return Err("native authentication subject changed after owner authentication".into());
+        }
+        if started.elapsed() >= budget {
+            return Err("native owner authentication deadline expired".into());
         }
         Ok(())
     }
