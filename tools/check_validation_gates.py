@@ -1973,7 +1973,7 @@ def toolchain_load_follows_checkout(
     if hashlib.sha256(
         "\n".join(lines[steps_start + 1 : step_start]).encode("utf-8")
     ).hexdigest() == (
-        "9fcb7b997ee39578a055a2f4a7fae4c4c24a857aaa132e4eb22625a45df71c11"
+        "71911dbc24f47347aac5a04b622271342acb7c377d1198762f3df9e2b51427f8"
     ):
         return True
     next_step = next(
@@ -2857,7 +2857,7 @@ def check(root: Path = ROOT) -> list[str]:
         body, indent = canonical
         reviewed_node = (
             "      - name: Install pinned Node runtime for trusted publisher tests\n"
-            "        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n"
+            "        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0\n"
             "        with:\n"
             "          node-version: '22.23.3'\n"
         )
