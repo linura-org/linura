@@ -13,7 +13,7 @@ bool digest(const QString &value)
 
 bool resourceShape(const QString &value, bool transition, bool epoch = false)
 {
-    if (value.size() > 256)
+    if (value.size() > 256 || value.contains(QLatin1Char('\n')))
         return false;
     // Presentation-side contract validation only. The authority independently
     // parses exact IDs and authenticates owner identity; regex is no authority.
@@ -62,6 +62,19 @@ bool resourceShape(const QString &value, bool transition, bool epoch = false)
 }
 } // namespace
 
+bool validNativeIdleStatus(const QString &epoch, const QString &seat, bool idle,
+                           quint64 changedMonotonicUs)
+{
+    static const QRegularExpression seatPattern(QStringLiteral("^[A-Za-z0-9_-]{1,64}$"));
+    if (!resourceShape(epoch, false, true) ||
+        epoch.split(QLatin1Char(':')).at(3) == QStringLiteral("0") ||
+        seat.contains(QLatin1Char('\n')) || !seatPattern.match(seat).hasMatch())
+        return false;
+    bool valid = false;
+    const quint64 created = epoch.split(QLatin1Char(':')).at(5).toULongLong(&valid);
+    return valid && ((!idle && changedMonotonicUs == 0) || changedMonotonicUs >= created);
+}
+
 bool validNativeSleepGateStatus(const QString &epoch, const QString &state)
 {
     return resourceShape(epoch, false, true) &&
@@ -89,7 +102,7 @@ bool validSessionReceipt(const SessionReceipt &r, const QString &request, const 
            (r.dispatch.isEmpty() == r.disposition.isEmpty()) &&
            (r.disposition.isEmpty() || r.disposition == QStringLiteral("dispatched") ||
             r.disposition == QStringLiteral("indeterminate")) &&
-           (r.recovered || !r.disposition.isEmpty()) &&
+           r.recovered == resource.isEmpty() && (r.recovered || !r.disposition.isEmpty()) &&
            r.verification == QStringLiteral("satisfied") &&
            r.state == QStringLiteral("committed") && r.stages == stages;
 }
@@ -103,6 +116,12 @@ bool validSessionTransitionResource(const QString &resource, const QString &acti
 {
     return resourceShape(resource, true) &&
            resource.startsWith(QStringLiteral("session:transition:") + action + QLatin1Char(':'));
+}
+
+bool transitionMatchesLock(const QString &resource, const QString &action, const QString &lock)
+{
+    return validSessionLockResource(lock) && validSessionTransitionResource(resource, action) &&
+           resource.section(QLatin1Char(':'), 4) == lock.section(QLatin1Char(':'), 2);
 }
 
 bool validProtectiveLockSettingReceipt(const ProtectiveLockSettingReceipt &r,

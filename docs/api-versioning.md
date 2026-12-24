@@ -93,6 +93,17 @@ The v0.6 method `ConvergeSystemdActiveState` is deliberately narrower than the i
 
 Any later widening to new mutation domains requires an explicit architecture/contract decision and must not be smuggled into generation 1 merely because an internal executor gains a new method.
 
+S21-5 adds three Experimental methods to Authority1. The input-free
+`GetOwnNativeIdleStatus` returns the login epoch, seat, logind hint and
+monotonic change time in microseconds. The input-free
+`GetOwnIdleAdvisoryPreference` returns seconds and revision.
+`SetOwnIdleAdvisoryPreference` accepts only seconds and expected revision.
+Both preference methods return a `(ut)` pair. Revision zero denotes the
+unsaved five-minute default. A lost response requires a fresh read.
+The authenticated UID scopes these local settings. The current native
+graphical login is checked independently. This is neither a grant to
+act for that session nor an attestation of the calling process's seat.
+
 The in-progress S17 decision is recorded in ADR 0042. Its distinct
 `ConfigureProtectiveLock` method changes only owner-authenticated Linura-local
 consent, not external session/power state. Its epoch and request-status queries

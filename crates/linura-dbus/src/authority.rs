@@ -176,6 +176,20 @@ pub trait Authority1Handler: Send + 'static {
         &mut self,
         context: Authority1SessionContext,
     ) -> Result<linura_protocol::NativeSleepGateStatus, String>;
+    fn own_native_idle_status(
+        &mut self,
+        context: Authority1SessionContext,
+    ) -> Result<(String, String, bool, u64), String>;
+    fn own_idle_advisory_preference(
+        &mut self,
+        context: Authority1SessionContext,
+    ) -> Result<(u32, u64), String>;
+    fn set_own_idle_advisory_preference(
+        &mut self,
+        context: Authority1SessionContext,
+        seconds: u32,
+        expected_revision: u64,
+    ) -> Result<(u32, u64), String>;
     fn configure_protective_lock(
         &mut self,
         context: Authority1SessionContext,
@@ -291,6 +305,27 @@ impl Authority1Service {
         Self {
             handler: Arc::new(Mutex::new(Box::new(handler))),
         }
+    }
+
+    // An advisory request may not wait behind authentication and then
+    // change a preference after the initiating shell timed out.
+    async fn with_idle_handler<R, F>(&self, operation: F) -> zbus::fdo::Result<R>
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut dyn Authority1Handler) -> Result<R, String> + Send + 'static,
+    {
+        let handler = Arc::clone(&self.handler);
+        let start = Instant::now();
+        blocking::unblock(move || {
+            let mut guard = handler
+                .try_lock()
+                .map_err(|_| fdo_failed("idle service busy"))?;
+            if start.elapsed() >= Duration::from_secs(2) {
+                return Err(fdo_failed("idle request expired"));
+            }
+            operation(guard.as_mut()).map_err(fdo_failed)
+        })
+        .await
     }
 
     async fn with_handler<R, F>(&self, operation: F) -> zbus::fdo::Result<R>
@@ -448,6 +483,46 @@ impl Authority1Service {
             ),))
         })
         .await
+    }
+
+    #[zbus(out_args("preference"))]
+    async fn get_own_idle_advisory_preference(
+        &self,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<((u32, u64),)> {
+        let context = session_context(connection, &header).await?;
+        self.with_idle_handler(move |handler| handler.own_idle_advisory_preference(context))
+            .await
+            .map(|record| (record,))
+    }
+
+    #[zbus(out_args("preference"))]
+    async fn set_own_idle_advisory_preference(
+        &self,
+        seconds: u32,
+        expected_revision: u64,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<((u32, u64),)> {
+        let context = session_context(connection, &header).await?;
+        self.with_idle_handler(move |handler| {
+            handler.set_own_idle_advisory_preference(context, seconds, expected_revision)
+        })
+        .await
+        .map(|record| (record,))
+    }
+
+    #[zbus(out_args("status"))]
+    async fn get_own_native_idle_status(
+        &self,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<((String, String, bool, u64),)> {
+        let context = session_context(connection, &header).await?;
+        self.with_idle_handler(move |handler| handler.own_native_idle_status(context))
+            .await
+            .map(|status| (status,))
     }
 
     #[zbus(out_args("receipt"))]
@@ -1091,6 +1166,26 @@ mod tests {
         ) -> Result<linura_protocol::NativeSleepGateStatus, String> {
             Err("introspection must not query sleep diagnostics".into())
         }
+        fn own_native_idle_status(
+            &mut self,
+            _: Authority1SessionContext,
+        ) -> Result<(String, String, bool, u64), String> {
+            Err("introspection must not query native idle".into())
+        }
+        fn own_idle_advisory_preference(
+            &mut self,
+            _: Authority1SessionContext,
+        ) -> Result<(u32, u64), String> {
+            Err("introspection must not query idle preferences".into())
+        }
+        fn set_own_idle_advisory_preference(
+            &mut self,
+            _: Authority1SessionContext,
+            _: u32,
+            _: u64,
+        ) -> Result<(u32, u64), String> {
+            Err("introspection must not change idle preferences".into())
+        }
         fn configure_protective_lock(
             &mut self,
             _: Authority1SessionContext,
@@ -1187,6 +1282,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn idle_requests_do_not_wait_for_or_outlive_managed_actions() {
+        let service = Authority1Service::new(NeverCalled);
+        let guard = service.handler.lock().unwrap_or_else(|_| unreachable!());
+        let attempted = futures_lite::future::block_on(service.with_idle_handler(|_| Ok(())));
+        drop(guard);
+        assert!(attempted.is_err());
+        assert!(futures_lite::future::block_on(service.with_idle_handler(|_| Ok(()))).is_ok());
+    }
+
     fn required_source_offset(haystack: &str, needle: &str) -> usize {
         let offset = haystack.find(needle);
         assert!(
@@ -1281,6 +1386,9 @@ mod tests {
             "GetDisplayLayoutStatus",
             "ConfirmDisplayLayout",
             "RevertDisplayLayout",
+            "GetOwnIdleAdvisoryPreference",
+            "SetOwnIdleAdvisoryPreference",
+            "GetOwnNativeIdleStatus",
             "GetOwnNativeSleepGateStatus",
             "ConfigureProtectiveLock",
             "GetProtectiveLockSetting",
@@ -1305,6 +1413,9 @@ mod tests {
             ("GetDisplayLayoutStatus", "(sssst)"),
             ("ConfirmDisplayLayout", "(sssst)"),
             ("RevertDisplayLayout", "(sssst)"),
+            ("GetOwnIdleAdvisoryPreference", "(ut)"),
+            ("SetOwnIdleAdvisoryPreference", "(ut)"),
+            ("GetOwnNativeIdleStatus", "(ssbt)"),
             ("GetOwnNativeSleepGateStatus", "(ss)"),
             ("ConfigureProtectiveLock", "(ssbsstb)"),
             ("GetProtectiveLockSetting", "a(ssbsstb)"),
@@ -1327,6 +1438,15 @@ mod tests {
                     assert!(
                         !method_xml.contains("direction=\"in\""),
                         "{label} diagnostic identity is transport-derived"
+                    );
+                }
+                if matches!(
+                    method,
+                    "GetOwnNativeIdleStatus" | "GetOwnIdleAdvisoryPreference"
+                ) {
+                    assert!(
+                        !method_xml.contains("direction=\"in\""),
+                        "{label} advisory identity must be transport-derived"
                     );
                 }
             }

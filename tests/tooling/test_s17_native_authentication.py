@@ -206,6 +206,53 @@ class NativeAuthenticationRunnerTests(unittest.TestCase):
         diagnostic_sink.start()
         self.addCleanup(diagnostic_sink.stop)
 
+    def test_native_idle_qualification_checks_identity_and_exact_revision(self):
+        epoch = "session:epoch:" + ":".join(LOCK.split(":")[2:6])
+        guest = Mock()
+
+        def message(shape, values):
+            return json.dumps({"type": shape, "data": [values]}).encode()
+
+        hint = [epoch, "seat0", False, 0]
+        guest.run.side_effect = [
+            message("(ssbt)", hint),
+            message("(ut)", [300, 0]),
+            b"",
+            message("(ut)", [600, 1]),
+            b"",
+            message("(ut)", [600, 1]),
+        ]
+        runner.exercise_idle_preference(guest, LOCK)
+        commands = guest.run.call_args_list
+        self.assertEqual(len(commands), 6)
+        for index in (2, 4):
+            self.assertTrue(commands[index].kwargs["expect_failure"])
+            self.assertTrue(commands[index].kwargs["expected_failure_text"])
+        guest.run.side_effect = None
+        for index, value in (
+            (0, epoch + "0"),
+            (1, "seat1"),
+            (2, 1),
+            (2, True),
+            (3, 8),
+            (3, True),
+        ):
+            bad = hint.copy()
+            bad[index] = value
+            guest.run.return_value = message("(ssbt)", bad)
+            with self.assertRaises(RuntimeError):
+                runner.check_idle_scope(guest, LOCK)
+        for bad_wire in (
+            b"",
+            b"x" * 1025,
+            b'{"type":"(ut)","type":"(ut)","data":[[600,1]]}',
+            message("(ut)", [600, True]),
+            message("(ut)", [600, 0]),
+            message("(uu)", [600, 1]),
+        ):
+            with self.assertRaises(RuntimeError):
+                runner.check_idle_preference(bad_wire, 600, 1)
+
     def test_failure_state_is_bounded_categorical_and_cannot_accept_raw_service_text(
         self,
     ):

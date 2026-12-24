@@ -3,6 +3,7 @@
 
 #include <QDBusArgument>
 #include <QDBusPendingCallWatcher>
+#include <QDBusServiceWatcher>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -13,6 +14,7 @@
 #include <QTimer>
 #include <QUuid>
 #include <algorithm>
+#include <limits>
 #include <unistd.h>
 
 namespace {
@@ -76,8 +78,18 @@ SessionController::SessionController(QObject *parent)
 {
     loadTracking();
     nativeSleepStatus_ = tr("Sleep protection is not verified. Checking read-only diagnostics…");
+    nativeIdleStatus_ = tr("Native logind idle hint unavailable. No activity is inferred.");
+    idlePreferenceStatus_ = tr("Idle advisory preference is unavailable.");
+    auto *owner = new QDBusServiceWatcher(QString::fromLatin1(service), bus_,
+                                          QDBusServiceWatcher::WatchForOwnerChange, this);
+    connect(owner, &QDBusServiceWatcher::serviceOwnerChanged, this, [this] {
+        ++authorityGeneration_;
+        invalidateIdle();
+    });
     auto *timer = new QTimer(this);
     timer->setInterval(5000);
+    // The native diagnostics and the own-user preference share Authority1's
+    // fail-fast handler. Sequence our own reads; never add a server-side queue.
     connect(timer, &QTimer::timeout, this, &SessionController::refreshNativeSleepStatus);
     timer->start();
     QTimer::singleShot(0, this, &SessionController::refreshNativeSleepStatus);
@@ -85,13 +97,17 @@ SessionController::SessionController(QObject *parent)
 
 void SessionController::refreshNativeSleepStatus()
 {
-    if (nativeSleepQueryPending_)
+    if (nativeSleepQueryPending_ || nativeIdleQueryPending_ || idlePreferenceQueryPending_ ||
+        idlePreferenceBusy_)
+        return;
+    if (busy_)
         return;
     nativeSleepQueryPending_ = true;
     call(
         QStringLiteral("GetOwnNativeSleepGateStatus"), {},
         [this](const QDBusMessage &reply) {
             nativeSleepQueryPending_ = false;
+            bool observed = false;
             QString text = tr("Sleep diagnostics are unavailable. Do not assume this computer is "
                               "asleep or protected. Keep a closed laptop ventilated.");
             if (reply.type() == QDBusMessage::ReplyMessage &&
@@ -104,7 +120,9 @@ void SessionController::refreshNativeSleepStatus()
                 const bool end = wire.atEnd();
                 wire.endStructure();
                 if (end && Linura::ShellClient::validNativeSleepGateStatus(epoch, state)) {
-                    if (state == QStringLiteral("denied"))
+                    observed = true;
+                    lastSleepDenied_ = state == QStringLiteral("denied");
+                    if (lastSleepDenied_)
                         text = tr("Sleep protection failed at the last observed native entry. This "
                                   "computer may still be running. Keep a closed laptop ventilated; "
                                   "resolve the problem before relying on lid-close sleep.");
@@ -119,12 +137,190 @@ void SessionController::refreshNativeSleepStatus()
                                   "process. Sleep protection is not verified.");
                 }
             }
+            if (!observed && lastSleepDenied_)
+                text = tr("Sleep diagnostics unavailable. Sleep protection previously failed. "
+                          "Keep a closed laptop ventilated.");
             if (nativeSleepStatus_ != text) {
                 nativeSleepStatus_ = text;
                 emit nativeSleepStatusChanged();
             }
+            // The native handler uses try_lock(): begin the next advisory
+            // read only after the sleep reply completed. Never auto-dispatch.
+            refreshNativeIdleStatus();
         },
         2000);
+}
+
+void SessionController::refreshIdleAdvisoryPreference()
+{
+    if (busy_ || idlePreferenceBusy_ || idlePreferenceQueryPending_)
+        return;
+    if (nativeSleepQueryPending_ || nativeIdleQueryPending_ || idleEpoch_.isEmpty()) {
+        // Coalesce explicit refreshes behind the already-running read-only
+        // diagnostic chain. No managed action or preference write is queued.
+        idlePreferenceRefreshRequested_ = true;
+        return;
+    }
+    idlePreferenceRefreshRequested_ = false;
+    idlePreferenceQueryPending_ = true;
+    call(
+        QStringLiteral("GetOwnIdleAdvisoryPreference"), {},
+        [this](const QDBusMessage &reply) {
+            idlePreferenceQueryPending_ = false;
+            bool valid = false;
+            quint32 seconds = 0;
+            quint64 revision = 0;
+            if (reply.type() == QDBusMessage::ReplyMessage &&
+                reply.signature() == QStringLiteral("(ut)") && reply.arguments().size() == 1 &&
+                reply.arguments().front().canConvert<QDBusArgument>()) {
+                const auto wire = reply.arguments().front().value<QDBusArgument>();
+                wire.beginStructure();
+                wire >> seconds >> revision;
+                valid = wire.atEnd();
+                wire.endStructure();
+                valid = valid && seconds >= 60 && seconds <= 3600 && seconds % 60 == 0 &&
+                        revision <= quint64(std::numeric_limits<qint64>::max()) &&
+                        (revision != 0 || seconds == 300);
+            }
+            valid = valid && !busy_ && !idleEpoch_.isEmpty();
+            idlePreferenceReady_ = valid;
+            idleAdvisorySeconds_ = valid ? int(seconds) : 0;
+            idlePreferenceRevision_ = valid ? revision : 0;
+            if (valid) {
+                const auto label = tr("Idle notification threshold: %1 minutes. Advisory only.");
+                idlePreferenceStatus_ = label.arg(seconds / 60);
+            } else {
+                idlePreferenceStatus_ = tr("Idle advisory preference unavailable. No inactivity "
+                                           "state is assumed.");
+            }
+            emit idlePreferenceChanged();
+        },
+        2000);
+}
+
+void SessionController::setIdleAdvisorySeconds(int seconds)
+{
+    if (busy_ || hasPending() || idlePreferenceBusy_ || idlePreferenceQueryPending_ ||
+        !idlePreferenceReady_ ||
+        idlePreferenceRevision_ >= quint64(std::numeric_limits<qint64>::max()) || seconds < 60 ||
+        seconds > 3600 || seconds % 60 != 0)
+        return;
+    if (seconds == idleAdvisorySeconds_)
+        return;
+    if (nativeSleepQueryPending_ || nativeIdleQueryPending_) {
+        idlePreferenceStatus_ = tr("Diagnostics in progress; no advisory setting saved. Retry.");
+        emit idlePreferenceChanged();
+        return;
+    }
+    idlePreferenceBusy_ = true;
+    idlePreferenceStatus_ = tr("Saving advisory preference; no lock or power request.");
+    emit idlePreferenceChanged();
+    const quint64 expectedRevision = idlePreferenceRevision_;
+    call(
+        QStringLiteral("SetOwnIdleAdvisoryPreference"), {quint32(seconds), expectedRevision},
+        [this, seconds, expectedRevision](const QDBusMessage &reply) {
+            idlePreferenceBusy_ = false;
+            // Never claim a new setting was committed solely from a response.
+            // A revision conflict or lost reply requires an explicit fresh read;
+            // no configuration write is retried automatically.
+            bool valid = false;
+            quint32 observedSeconds = 0;
+            quint64 observedRevision = 0;
+            if (reply.type() == QDBusMessage::ReplyMessage &&
+                reply.signature() == QStringLiteral("(ut)") && reply.arguments().size() == 1 &&
+                reply.arguments().front().canConvert<QDBusArgument>()) {
+                const auto wire = reply.arguments().front().value<QDBusArgument>();
+                wire.beginStructure();
+                wire >> observedSeconds >> observedRevision;
+                valid = wire.atEnd();
+                wire.endStructure();
+                valid = valid && observedSeconds == quint32(seconds) &&
+                        observedRevision == expectedRevision + 1;
+            }
+            idlePreferenceReady_ = false;
+            idleAdvisorySeconds_ = 0;
+            idlePreferenceStatus_ = valid
+                                        ? tr("Advisory preference acknowledged; refresh to verify.")
+                                        : tr("Preference result uncertain or rejected. Refresh "
+                                             "before attempting another change.");
+            emit idlePreferenceChanged();
+            // An authoritative post-write read only. Never replay the write.
+            if (valid)
+                refreshIdleAdvisoryPreference();
+        },
+        5000);
+}
+
+void SessionController::refreshNativeIdleStatus()
+{
+    if (nativeIdleQueryPending_ || nativeSleepQueryPending_ || idlePreferenceQueryPending_ ||
+        idlePreferenceBusy_)
+        return;
+    if (busy_)
+        return;
+    nativeIdleQueryPending_ = true;
+    call(
+        QStringLiteral("GetOwnNativeIdleStatus"), {},
+        [this](const QDBusMessage &reply) {
+            nativeIdleQueryPending_ = false;
+            bool observed = false;
+            QString text = tr("Native logind idle hint unavailable. No activity is inferred.");
+            if (reply.type() == QDBusMessage::ReplyMessage &&
+                reply.signature() == QStringLiteral("(ssbt)") && reply.arguments().size() == 1 &&
+                reply.arguments().front().canConvert<QDBusArgument>()) {
+                const auto wire = reply.arguments().front().value<QDBusArgument>();
+                QString epoch, seat;
+                bool idle = false;
+                quint64 since = 0;
+                wire.beginStructure();
+                wire >> epoch >> seat >> idle >> since;
+                const bool end = wire.atEnd();
+                wire.endStructure();
+                if (end && Linura::ShellClient::validNativeIdleStatus(epoch, seat, idle, since)) {
+                    observed = true;
+                    if (epoch != idleEpoch_ || seat != idleSeat_) {
+                        invalidateIdle();
+                        idleEpoch_ = epoch;
+                        idleSeat_ = seat;
+                    }
+                    if (idle) {
+                        text = tr("Logind reported an idle hint for this login at the last check. "
+                                  "This is not proof of secure lock or permission to suspend.");
+                    } else {
+                        text = tr("Logind did not report an idle hint at the last check. "
+                                  "This does not prove user activity or power protection.");
+                    }
+                }
+            }
+            if (!observed) {
+                invalidateIdle();
+                return;
+            }
+            if (nativeIdleStatus_ != text) {
+                nativeIdleStatus_ = text;
+                emit nativeIdleStatusChanged();
+            }
+            // Deliver at most one pending own-user preference read, including
+            // the initial startup read. Never replay a write or queue behind
+            // any managed operation.
+            if (idlePreferenceRefreshRequested_)
+                refreshIdleAdvisoryPreference();
+        },
+        2000);
+}
+
+void SessionController::invalidateIdle()
+{
+    idleEpoch_.clear();
+    idleSeat_.clear();
+    idlePreferenceReady_ = false;
+    idleAdvisorySeconds_ = 0;
+    idlePreferenceRevision_ = 0;
+    idlePreferenceRefreshRequested_ = true;
+    idlePreferenceStatus_ = tr("Idle advisory preference is unavailable.");
+    nativeIdleStatus_ = tr("Native logind idle hint unavailable. No activity is inferred.");
+    emit idlePreferenceChanged();
+    emit nativeIdleStatusChanged();
 }
 
 QString SessionController::requestId() const
@@ -242,10 +438,11 @@ void SessionController::call(const QString &method, const QVariantList &argument
     message.setArguments(arguments);
     auto *watcher = new QDBusPendingCallWatcher(bus_.asyncCall(message, timeoutMs), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this,
-            [watcher, finished = std::move(finished)] {
+            [this, watcher, generation = authorityGeneration_, finished = std::move(finished)] {
                 const auto reply = watcher->reply();
                 watcher->deleteLater();
-                finished(reply);
+                // A reply from a displaced service cannot advance an action.
+                finished(generation == authorityGeneration_ ? reply : QDBusMessage{});
             });
 }
 
@@ -306,6 +503,7 @@ void SessionController::request(Action action)
          actionName(action).isEmpty()))
         return;
     busy_ = true;
+    invalidateIdle();
     status_ = tr("Preparing a secure lock. Confirm the exact request in the native locker; no "
                  "credentials belong in this panel.");
     emit changed();
@@ -338,14 +536,14 @@ void SessionController::convergeLock(Action action)
                      } else if (action == EnableProtectiveLock || action == RevokeProtectiveLock) {
                          configureProtectiveLock(action == EnableProtectiveLock, resource);
                      } else {
-                         convergeTransition(action);
+                         convergeTransition(action, resource);
                      }
                  });
              });
     });
 }
 
-void SessionController::convergeTransition(Action action)
+void SessionController::convergeTransition(Action action, const QString &lock)
 {
     const auto name = actionName(action);
     if (name.isEmpty()) {
@@ -356,10 +554,10 @@ void SessionController::convergeTransition(Action action)
                  "and administrator authentication.");
     emit changed();
     call(QStringLiteral("GetOwnSessionTransition"), {name},
-         [this, name](const QDBusMessage &reply) {
+         [this, name, lock](const QDBusMessage &reply) {
              const auto resource = replyString(reply);
-             if (!Linura::ShellClient::validSessionTransitionResource(resource, name)) {
-                 finish(tr("The power target is unavailable. The session remains secured; no power "
+             if (!Linura::ShellClient::transitionMatchesLock(resource, name, lock)) {
+                 finish(tr("Power target changed or unavailable. Check lock status. No power "
                            "effect was dispatched."),
                         false);
                  return;
