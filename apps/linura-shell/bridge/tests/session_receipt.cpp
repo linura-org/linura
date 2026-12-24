@@ -1,11 +1,12 @@
 #include "session_receipt.h"
 
 #include <QCoreApplication>
-#include <iostream>
 #include <functional>
+#include <iostream>
 #include <limits>
 
 using Linura::ShellClient::SessionReceipt;
+using Linura::ShellClient::validNativeIdleStatus;
 using Linura::ShellClient::validNativeSleepGateStatus;
 using Linura::ShellClient::validSessionLockResource;
 using Linura::ShellClient::validSessionReceipt;
@@ -16,6 +17,18 @@ int main(int argc, char **argv)
     QCoreApplication app(argc, argv);
     const QString epoch =
         QStringLiteral("session:epoch:12345678-1234-1234-1234-123456789abc:1000:c1:9");
+    if (!validNativeIdleStatus(epoch, QStringLiteral("seat0"), true, 42) ||
+        !validNativeIdleStatus(epoch, QStringLiteral("seat0"), false, 0))
+        return 31;
+    for (const auto &seat : {"", "seat 0", "seat0\\n", "seat0\n", "../seat0"}) {
+        if (validNativeIdleStatus(epoch, QString::fromLatin1(seat), true, 42))
+            return 32;
+    }
+    const QString invalidRootIdleEpoch = QString(epoch).replace(":1000:", ":0:");
+    if (validNativeIdleStatus(epoch, QStringLiteral("seat0"), true, 0) ||
+        validNativeIdleStatus(epoch, QStringLiteral("seat0"), false, 8) ||
+        validNativeIdleStatus(invalidRootIdleEpoch, QStringLiteral("seat0"), false, 0))
+        return 33;
     for (const auto &state : {"unobserved", "checking", "coverage-fenced", "denied"}) {
         if (!Linura::ShellClient::validNativeSleepGateStatus(epoch, QString::fromLatin1(state)))
             return 6;
@@ -181,6 +194,15 @@ int main(int argc, char **argv)
                                                                 lock, true))
         return 11;
     const QString power = QStringLiteral("session:transition:suspend:10:") + suffix;
+    if (!Linura::ShellClient::transitionMatchesLock(power, suspendAction, lock))
+        return 34;
+    for (const auto &changed :
+         {QString(lock).replace(":c1:", ":c2:"), QString(lock).replace(":1000:", ":1001:"),
+          QString(lock).replace(":9:", ":10:"), QString(lock).replace("abc:1", "abc:2"),
+          QString(lock).replace("abc:1", "abd:1")}) {
+        if (Linura::ShellClient::transitionMatchesLock(power, suspendAction, changed))
+            return 35;
+    }
     for (const bool transition : {false, true}) {
         const QString request = (transition ? QStringLiteral("request:v010:session-transition:")
                                             : QStringLiteral("request:v010:session-lock:")) +
@@ -223,6 +245,9 @@ int main(int argc, char **argv)
         }
         auto recovered = sample;
         recovered.recovered = true;
+        if (validSessionReceipt(recovered, request, resource, transition) ||
+            validSessionReceipt(sample, request, {}, transition))
+            return 36;
         recovered.dispatch.clear();
         recovered.disposition.clear();
         if (!validSessionReceipt(recovered, request, {}, transition))

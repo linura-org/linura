@@ -5,10 +5,43 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <iostream>
 
 struct SessionTrackingTestAccess
 {
+    static bool advisoryRaces(SessionController &controller)
+    {
+        auto *timer = controller.findChild<QTimer *>();
+        if (!timer || timer->interval() != 5000 || !timer->isActive())
+            return false;
+        controller.idlePreferenceReady_ = true;
+        controller.idlePreferenceRevision_ = 7;
+        controller.idleAdvisorySeconds_ = 600;
+        controller.idlePreferenceRefreshRequested_ = false;
+        controller.nativeIdleQueryPending_ = true;
+        controller.refreshIdleAdvisoryPreference();
+        controller.refreshIdleAdvisoryPreference();
+        controller.setIdleAdvisorySeconds(900);
+        if (!QMetaObject::invokeMethod(timer, "timeout") ||
+            !controller.idlePreferenceRefreshRequested_ || controller.idlePreferenceQueryPending_ ||
+            controller.idlePreferenceBusy_ || controller.nativeSleepQueryPending_ ||
+            controller.idleAdvisorySeconds_ != 600 || controller.hasPending())
+            return false;
+        controller.nativeIdleQueryPending_ = false;
+        controller.busy_ = true;
+        controller.setIdleAdvisorySeconds(900);
+        if (!QMetaObject::invokeMethod(timer, "timeout") || controller.nativeSleepQueryPending_ ||
+            controller.idlePreferenceBusy_ || controller.hasPending())
+            return false;
+        controller.busy_ = false;
+        controller.invalidateIdle();
+        controller.setIdleAdvisorySeconds(900);
+        return !controller.idlePreferenceReady_ && !controller.idlePreferenceBusy_ &&
+               !controller.idleAdvisorySeconds_ && !controller.idlePreferenceRevision_ &&
+               !controller.hasPending();
+    }
+
     static bool retainLock(SessionController &controller, const QString &operation)
     {
         return controller.retain(operation, SessionController::LockRequest, QString(), false);
@@ -165,6 +198,8 @@ int main(int argc, char **argv)
     QFile::remove(path);
     qputenv("STATE_DIRECTORY", directory.toUtf8());
     SessionController empty;
+    if (!SessionTrackingTestAccess::advisoryRaces(empty))
+        return 28;
     empty.recover();
     if (empty.busy() || empty.hasPending())
         return 7;

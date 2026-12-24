@@ -29,6 +29,20 @@
     <method name="GetOwnNativeSleepGateStatus">
       <arg name="status" type="(ss)" direction="out"/>
     </method>
+    <!-- Durable, authenticated own-user advisory-only setting with CAS.
+         The preference cannot authorize power or security effects. -->
+    <method name="GetOwnIdleAdvisoryPreference">
+      <arg name="preference" type="(ut)" direction="out"/>
+    </method>
+    <method name="SetOwnIdleAdvisoryPreference">
+      <arg name="seconds" type="u" direction="in"/>
+      <arg name="expected_revision" type="t" direction="in"/>
+      <arg name="preference" type="(ut)" direction="out"/>
+    </method>
+    <!-- Native own-session IdleHint, advisory only; no lock or power authority. -->
+    <method name="GetOwnNativeIdleStatus">
+      <arg name="status" type="(ssbt)" direction="out"/>
+    </method>
     <!-- Local owner-authenticated consent, not a lock/sleep operation or proof
          that protection is available. Exact retry returns history, never reenables. -->
     <method name="ConfigureProtectiveLock">

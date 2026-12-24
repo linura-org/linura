@@ -23,8 +23,8 @@ use linura_linux_session::{
 };
 use linura_observation_control::ObservationCoordinator;
 use linura_persistence_sqlite::{
-    SqliteApprovedRequestJournal, SqliteIntegrityKey, SqliteProtectiveLockSettingStore,
-    SqliteTransactionStore, is_physical_storage_exhaustion,
+    SqliteApprovedRequestJournal, SqliteIdleAdvisoryPreferenceStore, SqliteIntegrityKey,
+    SqliteProtectiveLockSettingStore, SqliteTransactionStore, is_physical_storage_exhaustion,
 };
 use linura_protocol::PlanDesiredStateRequest;
 use linura_provider_sdk::Observer;
@@ -47,6 +47,8 @@ const REQUEST_JOURNAL_FILE: &str = "approved-requests.sqlite3";
 const PROTECTIVE_SETTING_AUTHORITY_KEY_FILE: &str = "protective-lock-authority.key";
 const PROTECTIVE_SETTING_INTEGRITY_KEY_FILE: &str = "protective-lock-integrity.key";
 const PROTECTIVE_SETTING_FILE: &str = "protective-lock-settings.sqlite3";
+const IDLE_ADVISORY_INTEGRITY_KEY_FILE: &str = "idle-advisory-integrity.key";
+const IDLE_ADVISORY_FILE: &str = "idle-advisory-settings.sqlite3";
 const SECRET_BYTES: usize = 32;
 const MAX_REASON_BYTES: usize = 1024;
 const SECRET_INSTALL_ATTEMPTS: u32 = 32;
@@ -60,6 +62,9 @@ pub(crate) struct ManagedRuntime {
     session_executor: SessionExecutorClient,
     session_verifier: FreshSessionVerifier,
     sleep_monitor: linura_control::NativeSleepGateMonitor,
+    // Advisory configuration is deliberately nonessential to the security-
+    // critical S17 authority. Its corruption disables only this feature.
+    idle_preferences: Option<SqliteIdleAdvisoryPreferenceStore>,
 }
 
 impl ManagedRuntime {
@@ -95,6 +100,47 @@ impl ManagedRuntime {
             })
     }
 
+    fn require_own_idle_preference_session(
+        &mut self,
+        context: &Authority1SessionContext,
+    ) -> Result<u32, String> {
+        let uid = own_uid(&context.principal)?;
+        let sample = self.session_channel.observe_current_lock(uid, 1)?;
+        let lock = linura_core::SessionLockId::from_resource(&sample.resource)
+            .map_err(|error| error.to_string())?;
+        let native = self
+            .session_verifier
+            .transitions
+            .observe_authoritative(
+                &lock
+                    .epoch()
+                    .resource_id()
+                    .map_err(|error| error.to_string())?,
+                &CapabilityId::new(linura_linux_observation::LOGIND_SESSION_CAPABILITY)
+                    .map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?;
+        let now = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| "idle preference clock unavailable")?
+                .as_millis(),
+        )
+        .map_err(|_| "idle preference clock overflow")?;
+        sample
+            .require_current(now)
+            .map_err(|error| error.to_string())?;
+        linura_control::SessionSafetyReview::review(
+            &context.principal,
+            lock.epoch(),
+            linura_control::SessionAction::Lock,
+            &native,
+            now,
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(uid)
+    }
+
     pub(crate) fn open(
         state_dir: &Path,
         connect_control: impl FnOnce() -> Result<NativeSessionChannel, String>,
@@ -124,7 +170,6 @@ impl ManagedRuntime {
         let authority_bytes = load_or_create_secret(&state_dir.join(AUTHORITY_KEY_FILE))?;
         let integrity_bytes = load_or_create_secret(&state_dir.join(INTEGRITY_KEY_FILE))?;
         let protective_settings = open_protective_settings(state_dir)?;
-
         let authority_key = TransactionAuthorityKey::new(authority_bytes.clone())
             .map_err(|error| format!("invalid transaction authority key: {error}"))?;
         let (authority_signer, _unused_verifier) = authority_key.split();
@@ -133,6 +178,10 @@ impl ManagedRuntime {
             &authority_bytes,
             &integrity_bytes,
         )?;
+
+        // Establish required recovery storage first. Corrupt optional state
+        // cannot prevent protected session and power recovery on startup.
+        let idle_preferences = open_idle_preferences(state_dir).ok();
 
         let control_observer = SystemdObserver::connect()
             .map_err(|error| format!("cannot connect authoritative systemd observer: {error}"))?;
@@ -199,6 +248,7 @@ impl ManagedRuntime {
                 },
                 session_channel: channel,
                 sleep_monitor,
+                idle_preferences,
             },
             gate,
             connection,
@@ -336,6 +386,130 @@ impl Authority1Handler for ManagedRuntime {
         .map_err(|e| e.to_string())?;
         self.sleep_monitor
             .snapshot(&context.principal, lock.epoch())
+    }
+
+    fn own_idle_advisory_preference(
+        &mut self,
+        context: Authority1SessionContext,
+    ) -> Result<(u32, u64), String> {
+        let uid = self.require_own_idle_preference_session(&context)?;
+        let record = self
+            .idle_preferences
+            .as_ref()
+            .ok_or("idle advisory preferences unavailable")?
+            .get(uid)?;
+        Ok((record.seconds, record.revision))
+    }
+
+    fn set_own_idle_advisory_preference(
+        &mut self,
+        context: Authority1SessionContext,
+        seconds: u32,
+        expected_revision: u64,
+    ) -> Result<(u32, u64), String> {
+        let uid = self.require_own_idle_preference_session(&context)?;
+        let record = self
+            .idle_preferences
+            .as_mut()
+            .ok_or("idle advisory preferences unavailable")?
+            .compare_and_set(uid, seconds, expected_revision)?;
+        Ok((record.seconds, record.revision))
+    }
+
+    fn own_native_idle_status(
+        &mut self,
+        context: Authority1SessionContext,
+    ) -> Result<(String, String, bool, u64), String> {
+        use linura_observation::ObservedValue;
+
+        let uid = own_uid(&context.principal)?;
+        let current = self.session_channel.observe_current_lock(uid, 1)?;
+        let lock = linura_core::SessionLockId::from_resource(&current.resource)
+            .map_err(|error| error.to_string())?;
+        let resource = lock
+            .epoch()
+            .resource_id()
+            .map_err(|error| error.to_string())?;
+        let session_cap = CapabilityId::new(linura_linux_observation::LOGIND_SESSION_CAPABILITY)
+            .map_err(|error| error.to_string())?;
+        let idle_cap = CapabilityId::new(linura_linux_observation::LOGIND_IDLE_CAPABILITY)
+            .map_err(|error| error.to_string())?;
+        let native_session = self
+            .session_verifier
+            .transitions
+            .observe_authoritative(&resource, &session_cap)
+            .map_err(|error| error.to_string())?;
+        let idle = self
+            .session_verifier
+            .transitions
+            .observe_authoritative(&resource, &idle_cap)
+            .map_err(|error| error.to_string())?;
+        let now = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| "native idle clock unavailable")?
+                .as_millis(),
+        )
+        .map_err(|_| "native idle clock overflow")?;
+        current
+            .require_current(now)
+            .map_err(|error| error.to_string())?;
+        if idle.authority != linura_observation::ObservationAuthority::NativeApi
+            || idle.sequence <= native_session.sequence
+            || idle.observed_at_unix_ms < native_session.observed_at_unix_ms
+            || idle.valid_for_ms > 2_000
+        {
+            return Err("untrusted or out-of-order native idle observation".into());
+        }
+        linura_control::SessionSafetyReview::review(
+            &context.principal,
+            lock.epoch(),
+            linura_control::SessionAction::Lock,
+            &native_session,
+            now,
+        )
+        .map_err(|error| error.to_string())?;
+        idle.validate(
+            &ProviderId::new("logind").map_err(|error| error.to_string())?,
+            &resource,
+            &idle_cap,
+        )
+        .map_err(|error| error.to_string())?;
+        idle.require_current(now)
+            .map_err(|error| error.to_string())?;
+        // Bind the native hint to independently reviewed active, local and
+        // exact-session identity. A changed seat or owner never gets relabeled.
+        for key in [
+            "boot_id",
+            "session_id",
+            "uid",
+            "created_monotonic_us",
+            "seat",
+            "session_type",
+            "session_class",
+            "state",
+            "active",
+            "remote",
+            "leader_present",
+            "locked_hint",
+        ] {
+            if idle.attributes.get(key) != native_session.attributes.get(key) {
+                return Err("native idle session identity or activity changed".into());
+            }
+        }
+        let seat = match idle.attributes.get("seat") {
+            Some(ObservedValue::Text(seat)) => seat.clone(),
+            _ => return Err("native idle seat unavailable".into()),
+        };
+        let hint = match idle.attributes.get("idle_hint") {
+            Some(ObservedValue::Bool(value)) => *value,
+            _ => return Err("native idle hint unavailable".into()),
+        };
+        let since = match idle.attributes.get("idle_changed_monotonic_us") {
+            Some(ObservedValue::U64(value)) => *value,
+            _ => return Err("native idle timestamp unavailable".into()),
+        };
+        Ok((resource.as_str().into(), seat, hint, since))
     }
 
     fn configure_protective_lock(
@@ -719,6 +893,24 @@ impl Authority1Handler for ManagedRuntime {
             )
             .map_err(|error| error.to_string())
     }
+}
+
+fn open_idle_preferences(state_dir: &Path) -> Result<SqliteIdleAdvisoryPreferenceStore, String> {
+    let key_path = state_dir.join(IDLE_ADVISORY_INTEGRITY_KEY_FILE);
+    let database = state_dir.join(IDLE_ADVISORY_FILE);
+    // Loss of either half of a provisioned pair must never reset the CAS
+    // history or silently generate a substitute key for retained records.
+    let present = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        _ => Err("invalid idle preference storage"),
+    };
+    if present(&key_path)? != present(&database)? {
+        return Err("incomplete idle preference storage".into());
+    }
+    let key = SqliteIntegrityKey::new(load_or_create_secret(&key_path)?)
+        .map_err(|error| error.to_string())?;
+    SqliteIdleAdvisoryPreferenceStore::open(database, key)
 }
 
 fn open_protective_settings(state_dir: &Path) -> Result<ProtectiveLockSettingsControl, String> {
@@ -1212,6 +1404,22 @@ mod tests {
             &TransactionStoreError::CapacityExceeded
         ));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn idle_store_loss_never_resets_revisions_or_disables_protective_policy() {
+        for lost in [IDLE_ADVISORY_FILE, IDLE_ADVISORY_INTEGRITY_KEY_FILE] {
+            let root = scratch("idle-store");
+            prepare_state_dir(&root).unwrap_or_else(|e| unreachable!("{e}"));
+            let mut store = open_idle_preferences(&root).unwrap_or_else(|e| unreachable!("{e}"));
+            assert!(store.compare_and_set(1000, 600, 0).is_ok());
+            drop(store);
+            fs::remove_file(root.join(lost)).unwrap_or_else(|e| unreachable!("{e}"));
+            assert!(open_idle_preferences(&root).is_err());
+            assert!(!root.join(lost).exists());
+            assert!(open_protective_settings(&root).is_ok());
+            fs::remove_dir_all(root).unwrap_or_else(|e| unreachable!("{e}"));
+        }
     }
 
     #[test]

@@ -1934,6 +1934,85 @@ def qualify(
     }
 
 
+# Only in the disposable guest. The standard S17 restart below is also the
+# persistence boundary for this independent, non-authorizing preference.
+IDLE_CALL = (
+    "/usr/bin/busctl --system --timeout=5s --json=short call "
+    "org.linura.Authority1 /org/linura/Authority1 org.linura.Authority1 "
+)
+IDLE_OWNER = "sudo -n runuser -u linura -- " + IDLE_CALL
+
+
+def idle_reply(wire: bytes, shape: str) -> list:
+    if len(wire) > 1024:
+        raise RuntimeError("idle report exceeds its bound")
+    try:
+        reply = json.loads(wire, object_pairs_hook=unique_object)
+    except (ValueError, RecursionError):
+        raise RuntimeError("idle report is malformed") from None
+    if (
+        not isinstance(reply, dict)
+        or set(reply) != {"type", "data"}
+        or reply["type"] != shape
+        or not isinstance(reply["data"], list)
+        or len(reply["data"]) != 1
+        or not isinstance(reply["data"][0], list)
+        or len(reply["data"][0]) != len(shape) - 2
+    ):
+        raise RuntimeError("idle report wire contract changed")
+    return reply["data"][0]
+
+
+def check_idle_scope(guest: Guest, resource: str) -> None:
+    lock_resource(resource)
+    epoch, seat, hint, changed = idle_reply(
+        guest.run(IDLE_OWNER + "GetOwnNativeIdleStatus", budget=10), "(ssbt)"
+    )
+    fields = resource.split(":")
+    if (
+        epoch != "session:epoch:" + ":".join(fields[2:6])
+        or seat != "seat0"
+        or type(hint) is not bool
+        or type(changed) is not int
+        or not 0 <= changed < 2**64
+        or ((hint or changed) and changed < int(fields[5]))
+    ):
+        raise RuntimeError("native idle fact differs from the admitted login")
+
+
+def check_idle_preference(wire: bytes, seconds: int, revision: int) -> None:
+    record = idle_reply(wire, "(ut)")
+    if any(type(value) is not int for value in record) or record != [seconds, revision]:
+        raise RuntimeError("native advisory preference or revision differs")
+
+
+def exercise_idle_preference(guest: Guest, resource: str) -> None:
+    check_idle_scope(guest, resource)
+    check_idle_preference(
+        guest.run(IDLE_OWNER + "GetOwnIdleAdvisoryPreference", budget=10), 300, 0
+    )
+    guest.run(
+        "sudo -n " + IDLE_CALL + "SetOwnIdleAdvisoryPreference ut 600 0",
+        expect_failure=True,
+        expected_failure_text=b"root graphical sessions are unsupported",
+        budget=10,
+    )
+    check_idle_preference(
+        guest.run(IDLE_OWNER + "SetOwnIdleAdvisoryPreference ut 600 0", budget=10),
+        600,
+        1,
+    )
+    guest.run(
+        IDLE_OWNER + "SetOwnIdleAdvisoryPreference ut 900 0",
+        expect_failure=True,
+        expected_failure_text=b"idle advisory preference revision changed",
+        budget=10,
+    )
+    check_idle_preference(
+        guest.run(IDLE_OWNER + "GetOwnIdleAdvisoryPreference", budget=10), 600, 1
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qmp-socket", type=Path, required=True)
@@ -1951,13 +2030,24 @@ def main() -> None:
         raise RuntimeError("native hardware input mechanism is unavailable")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    guest = Guest(args.ssh_identity)
+    exercise_idle_preference(guest, resource)
     with module.NativeInput(args.qmp_socket) as native_input:
         report = qualify(
-            Guest(args.ssh_identity),
+            guest,
             native_input,
             resource,
             args.source_sha,
         )
+    check_idle_scope(guest, resource)
+    check_idle_preference(
+        guest.run(IDLE_OWNER + "GetOwnIdleAdvisoryPreference", budget=10), 600, 1
+    )
+    report["s21_idle"] = {
+        "native_login_and_seat_before_and_after_restart": True,
+        "root_and_stale_revision_denied": True,
+        "advisory_preference_retained": True,
+    }
     print(json.dumps(report, indent=2, sort_keys=True))
 
 
