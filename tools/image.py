@@ -156,6 +156,8 @@ RUNTIME_ASSETS = {
     ROOT
     / "apps/linura-shell/plugins/power/manifest.json": "usr/share/linura/shell/plugins/power/manifest.json",
     ROOT
+    / "apps/linura-shell/plugins/network/NetworkStatusCard.qml": "usr/share/linura/shell/plugins/network/NetworkStatusCard.qml",
+    ROOT
     / "apps/linura-shell/plugins/control-center/ControlCenterPanel.qml": "usr/share/linura/shell/plugins/control-center/ControlCenterPanel.qml",
     ROOT
     / "apps/linura-shell/plugins/control-center/manifest.json": "usr/share/linura/shell/plugins/control-center/manifest.json",

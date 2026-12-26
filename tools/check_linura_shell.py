@@ -31,6 +31,7 @@ REQUIRED = (
     "apps/linura-shell/ui/LinuraButton.qml",
     "apps/linura-shell/ui/LinuraSlider.qml",
     "apps/linura-shell/plugins/control-center/manifest.json",
+    "apps/linura-shell/plugins/network/NetworkStatusCard.qml",
     "apps/linura-shell/plugins/control-center/ControlCenterPanel.qml",
     "apps/linura-shell/plugins/quick-settings/manifest.json",
     "apps/linura-shell/plugins/quick-settings/QuickSettingsPanel.qml",
@@ -208,6 +209,7 @@ REQUIRED_CI_PACKAGES = (
 )
 
 REQUIRED_IMAGE_ASSETS = {
+    "apps/linura-shell/plugins/network/NetworkStatusCard.qml": "usr/share/linura/shell/plugins/network/NetworkStatusCard.qml",
     "packaging/systemd/user/linura-shell.service": "usr/lib/systemd/user/linura-shell.service",
     "apps/linura-shell/shell.qml": "usr/share/linura/shell/shell.qml",
     "apps/linura-shell/plugins/control-center/ControlCenterPanel.qml": "usr/share/linura/shell/plugins/control-center/ControlCenterPanel.qml",
@@ -379,8 +381,29 @@ def validate(root: Path) -> list[str]:
             "apps/linura-shell/ui/LinuraDialog.qml",
         )
     )
+    network_card = (
+        root / "apps/linura-shell/plugins/network/NetworkStatusCard.qml"
+    ).read_text(encoding="utf-8")
+    for surface, source in (
+        ("Quick Settings", quick_settings_qml),
+        ("Control Center", panel_qml),
+    ):
+        for marker in (
+            'import "../network" as Network',
+            "Network.NetworkStatusCard {",
+            "NetworkOverviewController {",
+            "controller: networkOverview",
+            "active: root.opened",
+            "onRevealRequested: item => root.ensureVisible(item)",
+        ):
+            if marker not in source:
+                failures.append(
+                    f"{surface} missing read-only network binding: {marker}"
+                )
     combined_qml = (
-        shell_qml
+        network_card
+        + "\n"
+        + shell_qml
         + "\n"
         + panel_qml
         + "\n"
