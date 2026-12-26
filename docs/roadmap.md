@@ -360,6 +360,18 @@ Workstation, server and edge are support targets over the same local authority a
 
 A generalized query/retrieval plane must not turn cache or RAG output into authoritative state, and it must not introduce a parallel mutation/authorization path.
 
+### Adaptive compute and resource orchestration
+
+This additive strategic track follows [ADR 0056](adr/0056-adaptive-compute-and-execution-boundary.md); it does not alter v0.10, v1.0 or any already published scope. Workstation/server/edge remain machine classes; a compute pool is an optional topology. Sequence within the track:
+
+- establish the versioned workload/host admission boundary, adversarial fixtures and licensing/compatibility review; refine bounded context queries and dependency-aware derived-plan invalidation using current authoritative observations;
+- qualify explicit local CPU workloads, resource isolation and host enforcement with independent verification, cancellation, recovery and protected system/interactive capacity;
+- introduce optional user-owned pools, authenticated offers, resource/attempt/lease/fencing contracts and integrity-checked transfer; qualify partition, duplicate delivery, expiry and crash recovery before any automatic remote placement;
+- expand to independently qualified constrained edge, GPU/device, multi-node and external capacity adapters, locality and energy/cost-aware placement; checkpoint/resume, migration and preemption require separate provider semantics;
+- integrate generic scheduling, incremental computation and measured strategy adaptation via an optional qualified Evolunor adapter instead of developing competing engines; require correctness parity and bounded total cost versus explicit local/baseline operation.
+
+No host is made dependent on a remote coordinator or adaptive engine. Compute-specific resource and transfer protocols belong in the future `linura-compute` subsystem; local admission and effects remain Linura Control's responsibility. Hosted infrastructure and fleet integrations remain optional. Exact provider/profile scope and maturity must be independently qualified before support promotion.
+
 ### Optional fleet and enterprise
 
 - enrollment and mTLS identity;
