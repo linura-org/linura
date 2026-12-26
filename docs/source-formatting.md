@@ -45,7 +45,7 @@ Sixteen existing qualification and authority-sensitive source files intentionall
 - `apps/linura-shell/panel/WorkstationPanel.qml` — keyboard focus and keyboard-release UI authority contract.
 - `apps/linura-shell/tray/SystemTrayView.qml` — tray popup interaction, seat/keyboard ownership, and dismissal contract.
 - `apps/linura-shell/plugins/notifications-osd/LifecycleFeedback.qml` — initiating-screen binding and lifecycle state-machine invariants.
-- `apps/linura-shell/plugins/quick-settings/QuickSettingsPanel.qml` — trusted control-center routing signal contract.
+- `apps/linura-shell/plugins/quick-settings/QuickSettingsPanel.qml` — trusted control-center routing signal contract. S18-9 updates the exact digest for the read-only network card. The trusted route and source binding remain required.
 - `apps/linura-shell/plugins/command-palette/CommandPalette.qml` — typed navigation/launch target identities and keyboard handoff.
 - `apps/linura-shell/integrations/hyprland/WorkspaceNavigationController.qml` — compositor-backed workspace-focus field contract.
 - `apps/linura-shell/shell.qml` — exclusive transient surfaces, masks, anchors, margins and lifecycle output authority.
