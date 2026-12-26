@@ -16,7 +16,7 @@ const RECEIPT: &str = "linura.backlight.reviewed.v2 ";
 // Keep both packets inside the existing 320-byte credential-checked limit.
 // The challenge-bound review includes the dispatch digest. Reconstruct that
 // exact digest locally from the second packet and the independent effect.
-fn binding_packet(binding: &ExecutionBinding) -> Result<String, String> {
+pub(super) fn binding_packet(binding: &ExecutionBinding) -> Result<String, String> {
     let transaction = binding
         .transaction_id
         .strip_prefix("transaction:v1:")
@@ -39,7 +39,7 @@ fn binding_packet(binding: &ExecutionBinding) -> Result<String, String> {
     ))
 }
 
-fn check_binding(
+pub(super) fn check_binding(
     packet: &str,
     dispatch: ComponentDigest,
     effect: &EffectDescriptor,
@@ -151,11 +151,19 @@ pub(super) struct Exchange<'a> {
 }
 
 impl Exchange<'_> {
+    pub(super) fn storage_review(self) -> Result<ComponentDigest, String> {
+        self.receipt(super::STORAGE, self.panel)
+    }
+
     pub(super) fn absence(self) -> Result<ComponentDigest, String> {
         self.receipt(super::ABSENCE, self.panel)
     }
 
-    fn receipt(&self, packet: &str, effect: ComponentDigest) -> Result<ComponentDigest, String> {
+    pub(super) fn receipt(
+        &self,
+        packet: &str,
+        effect: ComponentDigest,
+    ) -> Result<ComponentDigest, String> {
         let epoch = self.epoch.resource_id().map_err(|_| unavailable())?;
         let mut hash = Sha256::new();
         for field in [

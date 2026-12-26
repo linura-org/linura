@@ -294,6 +294,29 @@ int main(int argc, char **argv)
            QStringLiteral("def4fe6e86aeaa55ae49b7c8e420d0c493b3cd24f3f6e6561927b9137a636c52"));
     auto stale = displaySnapshot;
     ++stale.generation;
+    auto removableScope = displayReview;
+    removableScope.purpose = ApprovalPurpose::ReviewStorage;
+    removableScope.request = removableScope.plan = QStringLiteral("request:v010:storage:review");
+    removableScope.display->reason = QStringLiteral("Read files");
+    removableScope.display->material = QStringLiteral("LNST-REVIEW:1\n") +
+                                       QString(64, QLatin1Char('a')) + QLatin1Char('\n') +
+                                       displayTopology + QStringLiteral("\n7\nmount\nusb_A\nsda1");
+    assert(removableScope.protectedDisplayDigest() ==
+           QStringLiteral("5e577d12c0f51d3eecb1b1dabb2f8358de13fad9129385ca835e13026d022f1b"));
+    assert(!nativeDisplayReviewPages(removableScope, stale));
+    const auto removable = nativeDisplayReviewPages(removableScope, displaySnapshot);
+    assert(removable && removable->size() == 6);
+    QString storageText;
+    for (std::size_t page = 0; page < removable->size(); ++page) {
+        assert(presentation.presentDisplayReview(removableScope, displaySnapshot, page));
+        assert(presentation.paint(frame) && presentation.primaryRequestAvailable());
+        const auto metadata = presentation.assistiveProjection(true, true);
+        assert(metadata.valid() && metadata.visible && !metadata.accepting);
+        storageText += metadata.description;
+    }
+    for (const auto *expected : {"1000", "c2", "seat0", "Read files", "usb_A", "sda1", "mount"})
+        assert(storageText.contains(QLatin1String(expected)));
+    assert(storageText.contains(QString(64, QLatin1Char('a'))));
     assert(!nativeDisplayReviewPages(backlight, stale));
     const auto pages = nativeDisplayReviewPages(backlight, displaySnapshot);
     assert(pages && pages->size() == 4);

@@ -761,8 +761,7 @@ bool NativeRuntime::armDisplayApproval(const QDBusMessage &received,
 {
     const auto peer = impl_->caller(received, NativePeerPurpose::ControlApproval);
     if (!peer ||
-        (scope.purpose != ApprovalPurpose::ApplyDisplay &&
-         scope.purpose != ApprovalPurpose::SetBacklight &&
+        (scope.purpose != ApprovalPurpose::ApplyDisplay && !scope.isDeviceReview() &&
          scope.purpose != ApprovalPurpose::RestoreOriginalDisplay &&
          scope.purpose != ApprovalPurpose::FinalizeOriginalDisplay &&
          scope.purpose != ApprovalPurpose::ReleaseOrdinaryDisplay &&
@@ -787,8 +786,8 @@ bool NativeRuntime::armDisplayApproval(const QDBusMessage &received,
     if (!settled || (*settled != NativeObservedLockState::Secure &&
                      *settled != NativeObservedLockState::Unlocked))
         return false;
-    if (scope.purpose == ApprovalPurpose::SetBacklight) {
-        const auto review = NativeBacklightReview::parse(scope.display->material, scope.lock);
+    if (scope.isDeviceReview()) {
+        const auto review = scope.deviceReview();
         if (!review || !impl_->binding || review->seat != impl_->binding->seat ||
             *settled != NativeObservedLockState::Unlocked || impl_->unlockRequestPending ||
             impl_->displayRecoveryNotice)

@@ -790,7 +790,160 @@ def inspect_backlight_absence(
     }
 
 
-def inspect(*, backlight_absence: bool = False) -> dict[str, object]:
+def storage_daemon_invocation(sender: str, broker: tuple[str, ...]) -> str:
+    fields = properties(
+        "systemctl",
+        "show",
+        "udisks2.service",
+        "--no-pager",
+        "--property=MainPID,InvocationID,ActiveState,SubState,FragmentPath,DropInPaths,BusName,Type",
+    )
+    pid = fields.get("MainPID", "")
+    invocation = fields.get("InvocationID", "")
+    image = Path("/usr/lib/udisks2/udisksd")
+    if (
+        not re.fullmatch(r"[1-9][0-9]{0,9}", pid)
+        or not 1 < int(pid) < 2**31
+        or not re.fullmatch("[0-9a-f]{32}", invocation)
+        or invocation == "0" * 32
+        or fields.get("ActiveState") != "active"
+        or fields.get("SubState") != "running"
+        or fields.get("FragmentPath") != "/usr/lib/systemd/system/udisks2.service"
+        or fields.get("DropInPaths") != ""
+        or fields.get("Type") != "dbus"
+        or fields.get("BusName") != "org.freedesktop.UDisks2"
+        or command(*broker, "GetConnectionUnixProcessID", "s", sender) != f"u {pid}"
+        or Path(f"/proc/{pid}/exe").resolve(strict=True) != image
+    ):
+        raise RuntimeError("unverified supervised UDisks2 invocation")
+    expected = os.fsencode(image) + b"\0"
+    with Path(f"/proc/{pid}/cmdline").open("rb") as stream:
+        if stream.read(len(expected) + 1) != expected:
+            raise RuntimeError("unexpected UDisks2 launch")
+    return invocation
+
+
+def storage_inventory_sample() -> dict[str, object]:
+    """Read only the dedicated QEMU disk. Never choose a device by enumeration order."""
+    disks = list(Path("/sys/class/block").iterdir())
+    if not 1 <= len(disks) <= 128:
+        raise RuntimeError("unsupported block inventory")
+    matches: list[Path] = []
+    for disk in disks:
+        if not re.fullmatch(r"sd[a-z]{1,3}", disk.name):
+            continue
+        physical = disk.resolve(strict=True)
+        for parent in physical.parents:
+            if not (parent / "idVendor").is_file() or not (parent / "serial").is_file():
+                continue
+            if (parent / "serial").read_text(
+                encoding="ascii"
+            ).strip() == "LINURA-S21-4":
+                matches.append(disk)
+            break
+    if len(matches) != 1:
+        raise RuntimeError("expected exactly one dedicated USB inventory disk")
+    disk = matches[0]
+    dev = (disk / "dev").read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[1-9][0-9]{0,6}:[0-9]{1,7}", dev):
+        raise RuntimeError("invalid guest disk identity")
+    major, minor = (int(n) for n in dev.split(":"))
+    number = os.makedev(major, minor)
+    node = (Path("/dev") / disk.name).lstat()
+    sequence = int((disk / "diskseq").read_text(encoding="ascii"))
+    if (
+        not stat.S_ISBLK(node.st_mode)
+        or node.st_rdev != number
+        or sequence <= 0
+        or (disk / "removable").read_text(encoding="ascii").strip() != "1"
+        or int((disk / "size").read_text(encoding="ascii")) != 131072
+    ):
+        raise RuntimeError("unexpected disposable kernel media")
+    service = "org.freedesktop.UDisks2"
+    root = "/org/freedesktop/UDisks2"
+    bus = ("/usr/bin/busctl", "--system", "--timeout=3s")
+    broker = (
+        *bus,
+        "call",
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+    )
+    version = command(
+        *bus,
+        "get-property",
+        service,
+        root + "/Manager",
+        service + ".Manager",
+        "Version",
+    )
+    owner = command(*broker, "GetNameOwner", "s", service)
+    if not re.fullmatch(r's ":[0-9]+\.[0-9]+"', owner) or not re.fullmatch(
+        r's "[0-9]+(?:\.[0-9]+){1,3}"', version
+    ):
+        raise RuntimeError("unidentified native UDisks2 daemon")
+    sender = owner[3:-1]
+    if command(*broker, "GetConnectionUnixUser", "s", sender) != "u 0":
+        raise RuntimeError("unexpected UDisks2 service user")
+    invocation = storage_daemon_invocation(sender, broker)
+    get = (*bus, "get-property", sender)
+    block = (*get, root + "/block_devices/" + disk.name, service + ".Block")
+    target = command(*block, "Drive")
+    if not re.fullmatch(r'o "/org/freedesktop/UDisks2/drives/[a-zA-Z0-9_]+"', target):
+        raise RuntimeError("unresolved removable drive")
+    drive = (*get, target[3:-1], service + ".Drive")
+    if (
+        command(*block, "DeviceNumber") != f"t {number}"
+        or command(*block, "Size") != "t 67108864"
+        or command(*block, "Configuration") != "a(sa{sv}) 0"
+        or command(*drive, "ConnectionBus") != 's "usb"'
+        or command(*drive, "MediaAvailable") != "b true"
+        or command(*drive, "Removable") != "b true"
+        or command(*broker, "GetNameOwner", "s", service) != owner
+        or storage_daemon_invocation(sender, broker) != invocation
+        or int((disk / "diskseq").read_text(encoding="ascii")) != sequence
+    ):
+        raise RuntimeError("UDisks2 and kernel USB inventory differ")
+    return {
+        "claim": "udisks2-disposable-inventory-only",
+        "version": version[3:-1],
+        "device_number": number,
+        "disk_sequence": sequence,
+        "size_bytes": 67108864,
+        "provider_owner": sender,
+        "provider_invocation": invocation,
+        "kernel_usb": True,
+        "provider_agrees": True,
+        "transactions_qualified": False,
+    }
+
+
+def storage_replacement(
+    first: dict[str, object], fresh: dict[str, object], old_owner_state: str
+) -> dict[str, object]:
+    # Only the service generation may change. The same removable medium,
+    # insertion, version and device number must survive both observations.
+    expected = first | {
+        "provider_owner": fresh["provider_owner"],
+        "provider_invocation": fresh["provider_invocation"],
+    }
+    if (
+        old_owner_state != "b false"
+        or first["provider_owner"] == fresh["provider_owner"]
+        or first["provider_invocation"] == fresh["provider_invocation"]
+        or expected != fresh
+    ):
+        raise RuntimeError("UDisks2 replacement or media continuity is unproven")
+    return first | {
+        "replacement_owner": fresh["provider_owner"],
+        "replacement_invocation": fresh["provider_invocation"],
+        "old_owner_gone": True,
+    }
+
+
+def inspect(
+    *, backlight_absence: bool = False, storage_inventory: bool = False
+) -> dict[str, object]:
     spec = importlib.util.spec_from_file_location(
         "s17_guest_provision", ROOT / "provision-native-session.py"
     )
@@ -985,6 +1138,37 @@ def inspect(*, backlight_absence: bool = False) -> dict[str, object]:
         report["s21_runtime_binding"] = inspect_s21_runtime(provision, boot, uid)
     if backlight is not None:
         report["backlight_absence"] = backlight
+    if storage_inventory:
+        provision.require_disposable_guest()
+        first = storage_inventory_sample()
+        if (
+            first != storage_inventory_sample()
+            or inspect_native_polkit() != native_polkit
+        ):
+            raise RuntimeError("native inventory or authorization service changed")
+        # Fault injection is restricted to this guarded disposable guest.
+        # No storage method, filesystem write or physical device is involved.
+        provision.require_disposable_guest()
+        command("systemctl", "restart", "udisks2.service")
+        fresh = storage_inventory_sample()
+        gone = command(
+            "/usr/bin/busctl",
+            "--system",
+            "--timeout=3s",
+            "call",
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameHasOwner",
+            "s",
+            str(first["provider_owner"]),
+        )
+        if (
+            fresh != storage_inventory_sample()
+            or inspect_native_polkit() != native_polkit
+        ):
+            raise RuntimeError("unstable replacement or authorization service")
+        report["storage_inventory"] = storage_replacement(first, fresh, gone)
     return report
 
 
@@ -1069,4 +1253,5 @@ def properties_from_proc(path: Path) -> dict[str, str]:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--backlight-absence", action="store_true")
+    parser.add_argument("--storage-inventory", action="store_true")
     print(json.dumps(inspect(**vars(parser.parse_args())), indent=2, sort_keys=True))

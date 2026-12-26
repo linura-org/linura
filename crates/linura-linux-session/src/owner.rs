@@ -11,7 +11,7 @@ pub use display::{
     NativeDisplayRetiredPowerFence, NativeDisplaySafetyRequest, NativeDisplayStartupPeer,
     NativeDisplayStartupRequest, NativeKeptAdoptionCheckpoint,
 };
-mod polkit;
+pub(crate) mod polkit;
 mod sleep_fence;
 
 use std::collections::HashMap;

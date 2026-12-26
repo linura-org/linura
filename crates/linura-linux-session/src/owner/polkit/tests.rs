@@ -150,5 +150,9 @@ fn backlight_requires_the_pinned_noninteractive_challenge() -> zbus::Result<()> 
         .sender(":1.57")?
         .build(&(false, true))?;
     assert!(require_challenge_reply(&wrong, ":1.57").is_err());
+    let flat = zbus::Message::method_return(&call.header())?
+        .sender(":1.57")?
+        .build(&(false, true, HashMap::<String, String>::new()))?;
+    assert!(require_challenge_reply(&flat, ":1.57").is_err());
     Ok(())
 }

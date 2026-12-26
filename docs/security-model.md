@@ -1702,3 +1702,39 @@ replacement or changed recovery evidence invalidates approval. Control reconstru
 level from a journal companion whose digest must match the signed
 precondition. The restart verifier receives no execution port. No generation has an accepted calibration or independent
 recovery probe in the production catalog.
+
+## S21-4 removable-media review
+
+The original-session worker binds the selection and media generation to
+its own authenticated bus subject. It rechecks login, mount namespace and
+supervised service identity. A challenge or owner change vetoes dispatch.
+The protected prompt binds the method and target to the reviewed plan.
+Neither its digest nor a policy preflight authorizes a native call.
+
+Control and the worker independently correlate the bus credentials with
+the UDisks2 systemd invocation, fixed unit and executable. Review, release
+and recovery bind that generation. The worker pins one instance and
+rechecks it before and after the native call. A change after dispatch
+leaves the result uncertain even when the device still looks identical.
+
+The worker separately pins the original parent and its mount namespace.
+A changed namespace or mount tree invalidates the request. Only the
+supervised user worker inspects the two processes' open-file identities,
+working directories, executables and memory mappings. It rejects busy
+siblings, changed descriptor sets, unreadable evidence and timeouts.
+The worker never reads file contents or passes filenames to Control.
+
+Control consumes a durable attempt before releasing the fixed request. After a lost reply,
+recovery may observe but cannot retry. Control checks the verifier's login
+and lineage against the transaction anchor before accepting its result.
+For Mount and Unmount the anchor also binds every other kernel mount and
+the decoded inventory outside the selected mount points. Two fresh,
+non-overlapping postcondition samples must agree in the same namespace.
+The original effect still binds the entire pre-dispatch tree. A recovery
+selector can neither replace this signed record nor prove ownership.
+A configured sibling, an unrecognized block configuration or a composite
+USB removal target vetoes the corresponding proposal. PowerOff also rejects
+an occupied, missing or ambiguous companion port. The worker and adapter
+deny release without a qualified isolation profile.
+A local mount view, a quiet queue and an empty lock list cannot establish
+mount ownership or exclude other namespaces and shared power domains.

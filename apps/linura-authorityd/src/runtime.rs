@@ -1385,6 +1385,32 @@ mod tests {
     }
 
     #[test]
+    fn storage_sqlite_reopens_each_method_without_replay() {
+        let root = scratch("storage-managed-restart");
+        prepare_state_dir(&root).unwrap_or_else(|error| unreachable!("{error}"));
+        let key = |name| {
+            let bytes = load_or_create_secret(&root.join(name))
+                .unwrap_or_else(|error| unreachable!("{error}"));
+            SqliteIntegrityKey::new(bytes).unwrap_or_else(|error| unreachable!("{error}"))
+        };
+        linura_control::qualify_storage_restart(|verifier| {
+            let store = SqliteTransactionStore::open(
+                root.join(DATABASE_FILE),
+                verifier,
+                key(INTEGRITY_KEY_FILE),
+            )
+            .unwrap_or_else(|error| unreachable!("{error}"));
+            let journal = SqliteApprovedRequestJournal::open(
+                root.join(REQUEST_JOURNAL_FILE),
+                key(REQUEST_JOURNAL_KEY_FILE),
+            )
+            .unwrap_or_else(|error| unreachable!("{error}"));
+            (store, journal)
+        });
+        fs::remove_dir_all(root).unwrap_or_else(|error| unreachable!("{error}"));
+    }
+
+    #[test]
     fn a_damaged_request_journal_refuses_before_control_claims_its_bus_name() {
         let root = scratch("cold-journal-readiness");
         prepare_state_dir(&root).unwrap_or_else(|error| unreachable!("{error}"));

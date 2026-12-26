@@ -194,6 +194,21 @@ class QualificationEvidenceTests(unittest.TestCase):
             "session": session,
             "lock_resource": f"session:lock:{boot}:1000:c2:100:{owner}:1",
             "backlight_absence": result,
+            "storage_inventory": {
+                "claim": "udisks2-disposable-inventory-only",
+                "version": "2.10.1",
+                "device_number": 2048,
+                "disk_sequence": 4,
+                "size_bytes": 67108864,
+                "provider_owner": ":1.52",
+                "provider_invocation": "a" * 32,
+                "replacement_owner": ":1.53",
+                "replacement_invocation": "b" * 32,
+                "old_owner_gone": True,
+                "kernel_usb": True,
+                "provider_agrees": True,
+                "transactions_qualified": False,
+            },
         }
         events = [
             {
@@ -244,9 +259,41 @@ class QualificationEvidenceTests(unittest.TestCase):
                             "size": len(data),
                             "sha256": hashlib.sha256(data).hexdigest(),
                         }
-                semantic_verifier._verify_backlight_absence(bundle, artifacts)
+                semantic_verifier._verify_native_device_probes(bundle, artifacts)
 
             verify(inputs)
+            for key, value in [
+                ("size_bytes", 0),
+                ("disk_sequence", True),
+                ("device_number", -1),
+                ("transactions_qualified", True),
+                ("provider_agrees", False),
+                ("old_owner_gone", 1),
+                ("replacement_owner", ":1.52"),
+                ("replacement_owner", "org.freedesktop.UDisks2"),
+                ("provider_invocation", "0" * 32),
+                ("replacement_invocation", "a" * 32),
+                ("replacement_invocation", "bad"),
+                ("provider_owner", "org.freedesktop.UDisks2"),
+                ("kernel_usb", False),
+                ("unknown", True),
+            ]:
+                with (
+                    self.subTest(key=key),
+                    self.assertRaises(semantic_verifier.VerificationError),
+                ):
+                    verify(
+                        inputs
+                        | {
+                            bootstrap: json.dumps(
+                                report
+                                | {
+                                    "storage_inventory": report["storage_inventory"]
+                                    | {key: value}
+                                }
+                            )
+                        }
+                    )
             for name in inputs:
                 with self.assertRaises(semantic_verifier.VerificationError):
                     verify(inputs, omit=name)

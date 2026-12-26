@@ -642,7 +642,7 @@ jobs:
           printf 'NATIVE_INPUT_SOCKET=%s\n' "$native_input_socket" >> "$GITHUB_ENV"
           # Persistence applies ONLY to the fresh private copy made above, never
           # the cacheable prepared substrate. Power-off recovery reboots this copy.
-          bash qualification/v010/shell-runtime/start-vm.sh --persistent             --mode automated             --display none             --acceleration "$VM_ACCELERATION"             --image "$VM_IMAGE"             --seed "$SEED_IMAGE"             --memory 6144             --cpus 4             --nic-mac "$QUALIFICATION_NIC_MAC"             --ssh-port 2223 --qmp-socket "$native_input_socket"             >"$VM_LOG" 2>&1 &
+          bash qualification/v010/shell-runtime/start-vm.sh --persistent             --mode automated             --display none             --acceleration "$VM_ACCELERATION"             --image "$VM_IMAGE"             --seed "$SEED_IMAGE"             --memory 6144             --cpus 4             --nic-mac "$QUALIFICATION_NIC_MAC"             --ssh-port 2223 --storage-inventory --qmp-socket "$native_input_socket"             >"$VM_LOG" 2>&1 &
           printf 'VM_PID=%s\n' "$!" >> "$GITHUB_ENV"
 
       - name: Wait for Arch guest and verify prepared runtime substrate
@@ -998,7 +998,7 @@ jobs:
             2>&1 | tee "$ARTIFACT_DIR/s17-native-provision.log"
           set +e
           ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 \
-            'sudo -n timeout 100 python3 /opt/linura-source/qualification/v010/session-security/check-native-session.py --backlight-absence' \
+            'sudo -n timeout 100 python3 /opt/linura-source/qualification/v010/session-security/check-native-session.py --backlight-absence --storage-inventory' \
             > "$ARTIFACT_DIR/s17-native-bootstrap.json" 2> "$ARTIFACT_DIR/s17-native-bootstrap.stderr"
           native_status=$?
           ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 \
@@ -1024,6 +1024,16 @@ jobs:
               with (release / name).open("rb") as stream:
                   expected[name] = hashlib.file_digest(stream, "sha256").hexdigest()
           observed = json.loads(report.read_bytes())["backlight_absence"]
+          storage = json.loads(report.read_bytes())["storage_inventory"]
+          if (storage["claim"] != "udisks2-disposable-inventory-only"
+              or storage["size_bytes"] != 67108864
+              or storage["kernel_usb"] is not True
+              or storage["provider_agrees"] is not True
+              or storage["old_owner_gone"] is not True
+              or storage["provider_owner"] == storage["replacement_owner"]
+              or storage["provider_invocation"] == storage["replacement_invocation"]
+              or storage["transactions_qualified"] is not False):
+              raise SystemExit("unverified removable storage inventory")
           if (set(observed) != {"claim", "images", "outside_login_refused", "foreign_peer_refused", "unsafe_entry_refused", "brightness_qualified",
                                "authority_pid", "authority_invocation", "worker_exit_refused",
                                "replacement_pid", "replacement_invocation",
@@ -1396,6 +1406,7 @@ jobs:
               "wayland",
               "wayland-protocols",
               "polkit",
+              "udisks2",
               "at-spi2-core",
               "libcap",
               "libxkbcommon",
@@ -1515,7 +1526,7 @@ jobs:
               bash qualification/v010/shell-runtime/start-vm.sh --persistent \
                 --mode automated --display none --acceleration "$VM_ACCELERATION" --image "$VM_IMAGE" --seed "$SEED_IMAGE" \
                 --memory 6144 --cpus 4 --nic-mac "$QUALIFICATION_NIC_MAC" \
-                --ssh-port 2223 --qmp-socket "$NATIVE_INPUT_SOCKET" \
+                --ssh-port 2223 --storage-inventory --qmp-socket "$NATIVE_INPUT_SOCKET" \
                 > "$ARTIFACT_DIR/s17-power-off-recovery-qemu.log" 2>&1 &
               VM_PID=$!
               printf 'VM_PID=%s\n' "$VM_PID" >> "$GITHUB_ENV"

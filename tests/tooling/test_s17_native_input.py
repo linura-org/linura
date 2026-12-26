@@ -401,6 +401,19 @@ class NativeInputTests(unittest.TestCase):
             self.assertEqual(active.returncode, 0, active.stderr)
             self.assertIn(f"unix:{private},server=on,wait=off", active.stdout)
             self.assertIn("usb-tablet,bus=linura-s17-input-usb.0", active.stdout)
+            self.assertNotIn("usb-storage", active.stdout)
+            self.assertNotEqual(launch("--storage-inventory").returncode, 0)
+            probe = launch("--storage-inventory", "--qmp-socket", str(private))
+            self.assertEqual(probe.returncode, 0, probe.stderr)
+            self.assertIn(
+                "driver=null-co,node-name=linura-s21-blank,size=67108864,read-zeroes=on",
+                probe.stdout,
+            )
+            self.assertIn(
+                "usb-storage,bus=linura-s17-input-usb.0,drive=linura-s21-blank,serial=LINURA-S21-4,removable=on",
+                probe.stdout,
+            )
+
             for value in (
                 "tcp:127.0.0.1:9000",
                 "relative.sock",

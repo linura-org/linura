@@ -178,6 +178,55 @@ std::optional<NativeBacklightReview> NativeBacklightReview::parse(const QString 
                                  original, desired,     minimum,     maximum};
 }
 
+std::optional<NativeDeviceReview> NativeApprovalScope::deviceReview() const
+{
+    if (!display || !isDeviceReview() || display->material.size() > NativeDeviceReview::MaxBytes ||
+        lock.uid == 0 || lock.uid > std::numeric_limits<qint32>::max())
+        return std::nullopt;
+    if (purpose == ApprovalPurpose::SetBacklight) {
+        const auto panel = NativeBacklightReview::parse(display->material, lock);
+        if (!panel)
+            return std::nullopt;
+        return NativeDeviceReview{
+            purpose, panel->seat, panel->compositor, panel->topology, panel->securityEpoch, {}, {},
+            {},      {}};
+    }
+    const auto fields = display->material.split(QLatin1Char('\n'));
+    if (fields.size() != 7 || fields[0] != QLatin1String("LNST-REVIEW:1") ||
+        !digest(QStringLiteral("sha256:") + fields[1]) ||
+        fields[1] == QString(64, QLatin1Char('0')))
+        return std::nullopt;
+    const auto epoch = lock.resource.section(QLatin1Char(':'), 2, 5);
+    const auto topology = fields[2].split(QLatin1Char(':'));
+    if (topology.size() != 9 ||
+        fields[2].section(QLatin1Char(':'), 0, 5) != QStringLiteral("display:topology:") + epoch ||
+        topology[6].isEmpty() || topology[6].size() > 32 || !canonicalSessionId(topology[6]) ||
+        topology[6] == QLatin1String("self") || topology[6] == QLatin1String("current") ||
+        topology[6] == QLatin1String("auto") || !uuid(topology[7]))
+        return std::nullopt;
+    quint64 generation = 0, security = 0;
+    if (!decimal(topology[8], &generation) || !decimal(fields[3], &security) || generation == 0 ||
+        security == 0 || generation == std::numeric_limits<quint64>::max() ||
+        security == std::numeric_limits<quint64>::max())
+        return std::nullopt;
+
+    const auto selector = [](const QString &value) {
+        return !value.isEmpty() && value.size() <= 64 &&
+               std::all_of(value.cbegin(), value.cend(), [](QChar c) {
+                   return c.unicode() < 128 && (c.isLetterOrNumber() || c == QLatin1Char('_'));
+               });
+    };
+    const bool filesystem =
+        fields[4] == QLatin1String("mount") || fields[4] == QLatin1String("unmount");
+    if ((!filesystem && fields[4] != QLatin1String("eject") &&
+         fields[4] != QLatin1String("power-off")) ||
+        !selector(fields[5]) ||
+        (filesystem ? !selector(fields[6]) : fields[6] != QLatin1String("-")))
+        return std::nullopt;
+    return NativeDeviceReview{purpose,   topology[6], topology[7], generation, security,
+                              fields[4], fields[5],   fields[6],   fields[1]};
+}
+
 bool NativeApprovalScope::valid() const
 {
     if (principal.size() > 64 || request.size() > 128 || plan.size() > 128)
@@ -198,8 +247,7 @@ bool NativeApprovalScope::valid() const
                                    c.category() == QChar::Other_Format;
                         }) ||
             QString::fromUtf8(display->reason.toUtf8()) != display->reason ||
-            ((purpose == ApprovalPurpose::ApplyDisplay ||
-              purpose == ApprovalPurpose::SetBacklight ||
+            ((purpose == ApprovalPurpose::ApplyDisplay || isDeviceReview() ||
               purpose == ApprovalPurpose::RestoreOriginalDisplay ||
               purpose == ApprovalPurpose::FinalizeOriginalDisplay ||
               purpose == ApprovalPurpose::ReleaseOrdinaryDisplay ||
@@ -210,8 +258,8 @@ bool NativeApprovalScope::valid() const
                     display->decisionDigest ==
                         QStringLiteral("sha256:") + QString(64, QLatin1Char('0')))))
             return false;
-        if (purpose == ApprovalPurpose::SetBacklight) {
-            if (!NativeBacklightReview::parse(display->material, lock))
+        if (isDeviceReview()) {
+            if (!deviceReview())
                 return false;
         } else {
             const auto intent = nativeDisplayApprovalIntent(*this);
@@ -260,22 +308,23 @@ bool NativeApprovalScope::valid() const
         }
     } else if (transition)
         return false;
-    const QString prefix = purpose == ApprovalPurpose::SetBacklight
-                               ? QStringLiteral("request:v010:backlight:")
-                           : purpose == ApprovalPurpose::RetireKeptPredecessor
-                               ? QStringLiteral("request:v010:display-kept-predecessor-retirement:")
-                           : purpose == ApprovalPurpose::AdoptKeptDisplay
-                               ? QStringLiteral("request:v010:display-kept-adoption:")
-                           : purpose == ApprovalPurpose::ReleaseOrdinaryDisplay
-                               ? QStringLiteral("request:v010:display-ordinary-release:")
-                           : purpose == ApprovalPurpose::FinalizeOriginalDisplay
-                               ? QStringLiteral("request:v010:display-finalization:")
-                           : purpose == ApprovalPurpose::RestoreOriginalDisplay
-                               ? QStringLiteral("request:v010:display-restoration:")
-                           : isDisplay() ? QStringLiteral("request:v010:display-layout:")
-                           : power       ? QStringLiteral("request:v010:session-transition:")
-                           : setting     ? QStringLiteral("request:v010:protective-lock-setting:")
-                                         : QStringLiteral("request:v010:session-lock:");
+    const QString prefix =
+        purpose == ApprovalPurpose::ReviewStorage  ? QStringLiteral("request:v010:storage:")
+        : purpose == ApprovalPurpose::SetBacklight ? QStringLiteral("request:v010:backlight:")
+        : purpose == ApprovalPurpose::RetireKeptPredecessor
+            ? QStringLiteral("request:v010:display-kept-predecessor-retirement:")
+        : purpose == ApprovalPurpose::AdoptKeptDisplay
+            ? QStringLiteral("request:v010:display-kept-adoption:")
+        : purpose == ApprovalPurpose::ReleaseOrdinaryDisplay
+            ? QStringLiteral("request:v010:display-ordinary-release:")
+        : purpose == ApprovalPurpose::FinalizeOriginalDisplay
+            ? QStringLiteral("request:v010:display-finalization:")
+        : purpose == ApprovalPurpose::RestoreOriginalDisplay
+            ? QStringLiteral("request:v010:display-restoration:")
+        : isDisplay() ? QStringLiteral("request:v010:display-layout:")
+        : power       ? QStringLiteral("request:v010:session-transition:")
+        : setting     ? QStringLiteral("request:v010:protective-lock-setting:")
+                      : QStringLiteral("request:v010:session-lock:");
     const QStringView slug = QStringView(request).mid(prefix.size());
     if (!request.startsWith(prefix) || slug.isEmpty() || slug.size() > 64 ||
         slug.startsWith(QLatin1Char('-')) || slug.endsWith(QLatin1Char('-')) ||
@@ -305,6 +354,7 @@ bool NativeApprovalScope::valid() const
     case ApprovalPurpose::AdoptKeptDisplay:
     case ApprovalPurpose::RetireKeptPredecessor:
     case ApprovalPurpose::SetBacklight:
+    case ApprovalPurpose::ReviewStorage:
         return true;
     }
     return false;
@@ -341,6 +391,8 @@ const char *NativeApprovalScope::authenticationAction() const noexcept
         return "org.linura.authority.retire-kept-display-predecessor";
     case ApprovalPurpose::ApplyDisplay:
         return "org.linura.authority.apply-display-layout";
+    case ApprovalPurpose::ReviewStorage:
+        return "org.linura.authority.manage-removable-storage";
     case ApprovalPurpose::SetBacklight:
         return "org.linura.authority.set-backlight";
     case ApprovalPurpose::KeepDisplay:
@@ -353,7 +405,7 @@ const char *NativeApprovalScope::authenticationAction() const noexcept
 
 bool NativeApprovalScope::isDisplay() const noexcept
 {
-    return purpose == ApprovalPurpose::SetBacklight || purpose == ApprovalPurpose::ApplyDisplay ||
+    return isDeviceReview() || purpose == ApprovalPurpose::ApplyDisplay ||
            purpose == ApprovalPurpose::KeepDisplay || purpose == ApprovalPurpose::RevertDisplay ||
            purpose == ApprovalPurpose::RestoreOriginalDisplay ||
            purpose == ApprovalPurpose::FinalizeOriginalDisplay ||

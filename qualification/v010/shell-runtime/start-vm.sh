@@ -15,6 +15,7 @@ vnc_display=0
 run_id="${LINURA_RUN_ID:-}"
 source_root="${LINURA_SOURCE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 qmp_socket=""
+storage_inventory=0
 display_bus_socket=""
 
 while [[ $# -gt 0 ]]; do
@@ -70,6 +71,10 @@ while [[ $# -gt 0 ]]; do
         --vnc-display)
             vnc_display="$2"
             shift 2
+            ;;
+        --storage-inventory)
+            storage_inventory=1
+            shift
             ;;
         --qmp-socket)
             qmp_socket="$2"
@@ -204,6 +209,16 @@ if [[ -n "$qmp_socket" ]]; then
     qmp_args=(-qmp "unix:$qmp_socket,server=on,wait=off"
         -device qemu-xhci,id=linura-s17-input-usb
         -device usb-tablet,bus=linura-s17-input-usb.0)
+fi
+if [[ "$storage_inventory" -eq 1 ]]; then
+    [[ "$mode" == automated && -n "$qmp_socket" ]] || {
+        echo "the disposable storage probe requires the automated guest and private QMP" >&2
+        exit 2
+    }
+    # Fixed zero-filled media with no host path. This exercises discovery,
+    # never persistence, filesystem writes or a physical power transition.
+    qmp_args+=(-blockdev driver=null-co,node-name=linura-s21-blank,size=67108864,read-zeroes=on
+        -device usb-storage,bus=linura-s17-input-usb.0,drive=linura-s21-blank,serial=LINURA-S21-4,removable=on)
 fi
 if [[ "$persistent" -eq 1 ]]; then
     snapshot_args=()

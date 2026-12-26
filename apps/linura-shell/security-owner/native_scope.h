@@ -45,10 +45,20 @@ enum class ApprovalPurpose {
     AdoptKeptDisplay = 14,
     RetireKeptPredecessor = 15,
     SetBacklight = 16,
+    ReviewStorage = 17,
 };
 
 // Exact read-only projection of the native target and the original unlocked
 // display generation. It cannot be decoded as a layout intent or a grant.
+struct NativeDeviceReview final
+{
+    static constexpr int MaxBytes = 640;
+    ApprovalPurpose purpose;
+    QString seat, compositor;
+    quint64 topology, securityEpoch;
+    QString operation, drive, block, generation;
+};
+
 struct NativeBacklightReview final
 {
     static constexpr int MaxBytes = 640;
@@ -104,6 +114,12 @@ struct NativeApprovalScope final
 
     [[nodiscard]] bool valid() const;
     [[nodiscard]] bool isDisplay() const noexcept;
+    [[nodiscard]] bool isDeviceReview() const noexcept
+    {
+        return purpose == ApprovalPurpose::SetBacklight ||
+               purpose == ApprovalPurpose::ReviewStorage;
+    }
+    [[nodiscard]] std::optional<NativeDeviceReview> deviceReview() const;
     // Domain-separated comparison with the exact compositor interaction. This
     // is not a credential or a substitute for canonical plan-bound approval.
     [[nodiscard]] QString protectedDisplayDigest() const;
