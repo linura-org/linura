@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import hashlib
 import json
@@ -10,6 +11,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import socket
 import stat
 import struct
 import subprocess
@@ -596,7 +598,199 @@ def compositor_leader_failure(leader: int) -> str:
     return "no-main-process"
 
 
-def inspect() -> dict[str, object]:
+BACKLIGHT_SOCKET = Path("/run/linura-backlight-check/start")
+BACKLIGHT_DENIAL = "linura-backlight: diagnostic refused at caller-session"
+BACKLIGHT_RELEASE = (
+    "linura-backlight: challenged worker completed single-use inventory read"
+)
+BACKLIGHT_SUCCESS = "linura-backlight: verified original-login empty inventory"
+BACKLIGHT_EXIT = "linura-backlight: diagnostic refused at worker-connect"
+
+
+def listen_for_login() -> socket.socket:
+    BACKLIGHT_SOCKET.parent.mkdir(mode=0o755)
+    BACKLIGHT_SOCKET.parent.chmod(0o755)
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    listener.bind(str(BACKLIGHT_SOCKET))
+    os.chown(BACKLIGHT_SOCKET, 0, pwd.getpwnam("linura").pw_gid)
+    BACKLIGHT_SOCKET.chmod(0o660)
+    listener.listen(1)
+    listener.settimeout(5)
+    return listener
+
+
+def authority_instance() -> tuple[str, str]:
+    state = properties(
+        "systemctl",
+        "show",
+        "--property=MainPID,InvocationID,ActiveState",
+        "linura-authorityd.service",
+    )
+    if (
+        state["ActiveState"] != "active"
+        or not re.fullmatch("[1-9][0-9]{0,9}", state["MainPID"])
+        or not re.fullmatch("[a-f0-9]{32}", state["InvocationID"])
+    ):
+        raise RuntimeError("no supervised backlight authority")
+    return state["MainPID"], state["InvocationID"]
+
+
+def backlight_events(instance: tuple[str, str]) -> str:
+    pid, invocation = instance
+    return command(
+        "/usr/bin/journalctl",
+        "--quiet",
+        "--no-pager",
+        "-b",
+        "-o",
+        "cat",
+        "-n",
+        "5",
+        "_SYSTEMD_UNIT=linura-authorityd.service",
+        f"_SYSTEMD_INVOCATION_ID={invocation}",
+        f"_PID={pid}",
+        f"MESSAGE={BACKLIGHT_DENIAL}",
+        f"MESSAGE={BACKLIGHT_RELEASE}",
+        f"MESSAGE={BACKLIGHT_SUCCESS}",
+        f"MESSAGE={BACKLIGHT_EXIT}",
+    )
+
+
+def inspect_backlight_absence(
+    provision, listener: socket.socket, uid: int, session: str
+) -> dict:
+    images = provision.installed_backlight_entry()
+    inventory = Path("/sys/class/backlight")
+    instance = authority_instance()
+    if any(inventory.iterdir()) or backlight_events(instance):
+        raise RuntimeError("expected a fresh guest without a physical backlight")
+    subprocess.run(
+        [
+            "/usr/bin/runuser",
+            "-u",
+            "linura",
+            "--",
+            "/usr/bin/python3",
+            "-I",
+            "-S",
+            str(ROOT / "probe-backlight-login.py"),
+            "--entry-refusals",
+        ],
+        cwd="/",
+        env={"PATH": "/usr/bin"},
+        stdin=subprocess.DEVNULL,
+        timeout=6,
+        check=True,
+    )
+    # Same account, outside this graphical PAM login. An unavailable program,
+    # timeout, or signal is never a successful refusal.
+    denied = subprocess.run(
+        [
+            "/usr/bin/runuser",
+            "-u",
+            "linura",
+            "--",
+            "/usr/lib/linura/linura-backlight-probe",
+        ],
+        cwd="/",
+        env={"PATH": "/usr/bin"},
+        stdin=subprocess.DEVNULL,
+        timeout=5,
+        check=False,
+    )
+    command("/usr/bin/journalctl", "--sync")
+    if denied.returncode != 1 or backlight_events(instance) != BACKLIGHT_DENIAL:
+        raise RuntimeError("out-of-session backlight probe was not refused")
+    with listener:
+        peer, _ = listener.accept()
+        BACKLIGHT_SOCKET.unlink()
+        BACKLIGHT_SOCKET.parent.rmdir()
+    with peer:
+        peer.settimeout(6)
+        pid, caller, _ = struct.unpack(
+            "3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        )
+        manager = (
+            "busctl",
+            "--system",
+            "call",
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+        )
+        expected = command(*manager, "GetSession", "s", session)
+        if (
+            caller != uid
+            or pid <= 1
+            or not re.fullmatch(
+                r'o "/org/freedesktop/login1/session/[A-Za-z0-9_]+"', expected
+            )
+            or command(*manager, "GetSessionByPID", "u", str(pid)) != expected
+        ):
+            raise RuntimeError("backlight fixture did not inherit the original login")
+        peer.sendall(b"?")
+        if peer.recv(2) != b"+":
+            raise RuntimeError("installed backlight probe failed in graphical login")
+        command("/usr/bin/journalctl", "--sync")
+        if (
+            authority_instance() != instance
+            or backlight_events(instance).splitlines()
+            != [BACKLIGHT_DENIAL, BACKLIGHT_RELEASE, BACKLIGHT_SUCCESS, BACKLIGHT_EXIT]
+            or any(inventory.iterdir())
+            or provision.installed_backlight_entry() != images
+        ):
+            raise RuntimeError("missing, duplicate or stale backlight observation")
+
+        # Type=dbus startup waits for Authority1 to be owned. Preserve the
+        # original login, compositor and Polkit process during replacement.
+        provision.require_disposable_guest()
+        subprocess.run(
+            ["/usr/bin/systemctl", "restart", "linura-authorityd.service"],
+            timeout=30,
+            check=True,
+        )
+        replacement = authority_instance()
+        if (
+            replacement[0] == instance[0]
+            or replacement[1] == instance[1]
+            or backlight_events(replacement)
+            or command(*manager, "GetSessionByPID", "u", str(pid)) != expected
+        ):
+            raise RuntimeError(
+                "backlight authority restart did not replace only Control"
+            )
+        peer.sendall(b"R")
+        if peer.recv(2) != b"+":
+            raise RuntimeError("backlight restart refusal or fresh acquisition failed")
+        command("/usr/bin/journalctl", "--sync")
+        if (
+            authority_instance() != replacement
+            or backlight_events(replacement).splitlines()
+            != [BACKLIGHT_EXIT, BACKLIGHT_RELEASE, BACKLIGHT_SUCCESS]
+            or any(inventory.iterdir())
+            or provision.installed_backlight_entry() != images
+        ):
+            raise RuntimeError(
+                "backlight evidence did not survive service revalidation"
+            )
+    return {
+        "claim": "original-login-empty-inventory-only",
+        "images": images,
+        "outside_login_refused": True,
+        "foreign_peer_refused": True,
+        "unsafe_entry_refused": True,
+        "authority_pid": int(instance[0]),
+        "authority_invocation": instance[1],
+        "replacement_pid": int(replacement[0]),
+        "replacement_invocation": replacement[1],
+        "worker_exit_refused": True,
+        "polkit_challenge_required": True,
+        "single_use_inventory": True,
+        "brightness_qualified": False,
+    }
+
+
+def inspect(*, backlight_absence: bool = False) -> dict[str, object]:
     spec = importlib.util.spec_from_file_location(
         "s17_guest_provision", ROOT / "provision-native-session.py"
     )
@@ -618,6 +812,7 @@ def inspect() -> dict[str, object]:
         ["systemctl", "restart", f"user@{uid}.service"], check=True, timeout=30
     )
     wait_for_automatic_watcher(uid)
+    listener = listen_for_login() if backlight_absence else None
     subprocess.run(
         ["systemctl", "start", "linura-s17-session.service"], check=True, timeout=30
     )
@@ -744,6 +939,25 @@ def inspect() -> dict[str, object]:
         f"LNDL:1;display:topology:{boot}:{uid}:{facts['Id']}:{facts['TimestampMonotonic']}:{facts['Seat']}:",
         time.time_ns() // 1_000_000,
     )
+    backlight = None
+    if listener is not None:
+        backlight = inspect_backlight_absence(provision, listener, uid, facts["Id"])
+        if inspect_native_polkit() != native_polkit:
+            raise RuntimeError("Polkit changed during backlight qualification")
+        fresh_discovery = command(
+            "runuser",
+            "-u",
+            "linura",
+            "--",
+            "/usr/bin/linuractl",
+            "own-display-snapshot",
+        )
+        validate_display_discovery(
+            fresh_discovery,
+            lock.removeprefix("resource="),
+            f"LNDL:1;display:topology:{boot}:{uid}:{facts['Id']}:{facts['TimestampMonotonic']}:{facts['Seat']}:",
+            time.time_ns() // 1_000_000,
+        )
     native_loader_refusal = inspect_native_egl_override_refusal(leader)
     report: dict[str, object] = {
         "schema_version": 1,
@@ -769,6 +983,8 @@ def inspect() -> dict[str, object]:
         or provision.S21_AUTHORITY_MARKER.is_symlink()
     ):
         report["s21_runtime_binding"] = inspect_s21_runtime(provision, boot, uid)
+    if backlight is not None:
+        report["backlight_absence"] = backlight
     return report
 
 
@@ -851,4 +1067,6 @@ def properties_from_proc(path: Path) -> dict[str, str]:
 
 
 if __name__ == "__main__":
-    print(json.dumps(inspect(), indent=2, sort_keys=True))
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--backlight-absence", action="store_true")
+    print(json.dumps(inspect(**vars(parser.parse_args())), indent=2, sort_keys=True))

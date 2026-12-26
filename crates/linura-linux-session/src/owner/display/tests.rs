@@ -681,3 +681,27 @@ fn all_native_thousandth_scales_require_exact_float_and_independent_fixed_projec
         );
     }
 }
+
+#[test]
+fn backlight_connector_tracks_exact_output_generation_and_never_uses_order() {
+    let (mut topology, monitors) = inputs();
+    let project_panel = |topology: &Value| {
+        value(project_with_connectors(
+            coverage(true),
+            COMPOSITOR,
+            "seat0",
+            &topology.to_string(),
+            &monitors.to_string(),
+        ))
+        .connectors
+    };
+    let original = project_panel(&topology);
+    let output = &original[&[226, 0, 1]];
+    assert_eq!(output.handle(), 1);
+    assert_eq!(output.generation(), 2);
+    assert!(!original.contains_key(&[226, 1, 1]));
+    topology["heads"][0]["generation"] = json!("3");
+    assert_ne!(&project_panel(&topology)[&[226, 0, 1]], output);
+    topology["heads"][0]["kernel_drm"] = json!([0, 0, 0]);
+    assert!(project_panel(&topology).is_empty());
+}

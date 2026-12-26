@@ -43,15 +43,21 @@ NativeDisplayFlow::create(NativeApprovalScope scope, NativeWaylandLock &backend,
         presentation.thread() != QThread::currentThread() ||
         authentication.thread() != QThread::currentThread() ||
         (scope.purpose != ApprovalPurpose::ApplyDisplay &&
+         scope.purpose != ApprovalPurpose::SetBacklight &&
          scope.purpose != ApprovalPurpose::RestoreOriginalDisplay &&
          scope.purpose != ApprovalPurpose::AdoptKeptDisplay) ||
         !scope.valid() || !revalidate || revalidate() != NativeDisplayOrigin::Status::Current ||
         !backend.available() || !presentation.ready() || !authentication.registered())
         return {};
-    const auto intent = nativeDisplayApprovalIntent(scope);
+    const bool backlight = scope.purpose == ApprovalPurpose::SetBacklight;
+    const auto review = backlight
+                            ? NativeBacklightReview::parse(scope.display->material, scope.lock)
+                            : std::nullopt;
+    const auto intent = backlight ? std::nullopt : nativeDisplayApprovalIntent(scope);
     const auto snapshot = backend.observeDisplayTopology();
     const auto clock = NativeDisplayClock::sample();
-    if (!intent || !snapshot || !clock || scope.display->deadlineUnixMs <= clock->unixMs ||
+    if ((!intent && !review) || !snapshot || !clock ||
+        scope.display->deadlineUnixMs <= clock->unixMs ||
         scope.display->deadlineBootMs <= clock->bootMs ||
         scope.display->deadlineUnixMs - clock->unixMs > 60'000 ||
         scope.display->deadlineBootMs - clock->bootMs > 60'000)
@@ -74,7 +80,7 @@ NativeDisplayFlow::create(NativeApprovalScope scope, NativeWaylandLock &backend,
     if (!pages || pages->empty())
         return {};
     auto flow = std::unique_ptr<NativeDisplayFlow>(
-        new NativeDisplayFlow(std::move(scope), *intent, *snapshot, backend, presentation,
+        new NativeDisplayFlow(std::move(scope), intent, *snapshot, backend, presentation,
                               authentication, std::move(control), std::move(revalidate)));
     flow->last_ = *clock;
     flow->prompt_.keptRoot = std::move(keptRoot);
@@ -86,7 +92,8 @@ NativeDisplayFlow::create(NativeApprovalScope scope, NativeWaylandLock &backend,
     flow->deadlineBoot_ = flow->scope_.display->deadlineBootMs;
     flow->pageCount_ = pages->size();
     if (!flow->refreshPresentation() ||
-        !backend.showProtectedDisplay(flow->prompt_, flow->intent_)) {
+        !(review ? backend.showProtectedBacklight(flow->prompt_, *review)
+                 : backend.showProtectedDisplay(flow->prompt_, *intent))) {
         flow->cancel();
         return {};
     }
@@ -95,14 +102,17 @@ NativeDisplayFlow::create(NativeApprovalScope scope, NativeWaylandLock &backend,
     return flow;
 }
 
-NativeDisplayFlow::NativeDisplayFlow(NativeApprovalScope scope, NativeDisplayIntent intent,
+NativeDisplayFlow::NativeDisplayFlow(NativeApprovalScope scope,
+                                     std::optional<NativeDisplayIntent> intent,
                                      NativeDisplaySnapshot snapshot, NativeWaylandLock &backend,
                                      NativePresentation &presentation,
                                      AuthenticationAgent &authentication,
                                      NativePeerIdentity control, Revalidate revalidate)
     : scope_(std::move(scope)), intent_(std::move(intent)), snapshot_(std::move(snapshot)),
       prompt_{scope_.protectedDisplayDigest(),
-              scope_.purpose == ApprovalPurpose::RestoreOriginalDisplay
+              scope_.purpose == ApprovalPurpose::SetBacklight
+                  ? NativeDisplayPromptScope::Purpose::SetBacklight
+              : scope_.purpose == ApprovalPurpose::RestoreOriginalDisplay
                   ? NativeDisplayPromptScope::Purpose::Recovery
               : scope_.purpose == ApprovalPurpose::AdoptKeptDisplay
                   ? NativeDisplayPromptScope::Purpose::KeptAdoption
@@ -424,6 +434,12 @@ bool NativeDisplayFlow::consume(const NativeApprovalScope &scope)
         return false;
     }
     consumed_ = true;
+    if (scope_.purpose == ApprovalPurpose::SetBacklight) {
+        // This review has no display dispatch or successor. Retire the scene
+        // immediately so Control can independently reobserve the idle owner.
+        cancel();
+        return true;
+    }
     epoch_ = status->epoch;
     inputGeneration_ = backend_.protectedInputGeneration();
     // The consumed scene can repaint, but cannot rearm proof or route input.
@@ -601,9 +617,9 @@ bool NativeDisplayFlow::beginOrdinaryRelease(const NativeApprovalScope &scope,
     const auto phase = backend_.observeDisplayAttempt(*dispatched_);
     if (!release || !sample || !now || phase != std::optional{release->expectedAttemptPhase()} ||
         release->originalRequest != scope_.request ||
-        release->originalDispatch != dispatched_->dispatchDigest ||
-        release->original.encode() != intent_.encode() ||
-        !release->matchesCurrent(*sample, intent_.baseline.topology, scope.lock) ||
+        release->originalDispatch != dispatched_->dispatchDigest || !intent_ ||
+        release->original.encode() != intent_->encode() ||
+        !release->matchesCurrent(*sample, intent_->baseline.topology, scope.lock) ||
         scope.display->deadlineUnixMs <= now->unixMs ||
         scope.display->deadlineBootMs <= now->bootMs ||
         scope.display->deadlineUnixMs - now->unixMs > 60'000 ||
@@ -730,8 +746,8 @@ bool NativeDisplayFlow::beginDecision(const NativeDisplayChoiceChallenge &challe
     if (scope_.purpose != ApprovalPurpose::ApplyDisplay || failed_ || decisionMode_ || !consumed_ ||
         !spent_ || !dispatched_ || challenge.correlation != *dispatched_ ||
         challenge.principal != scope_.principal || challenge.request != scope_.request ||
-        challenge.material != intent_.encode() || challenge.digest.size() != 64 || !window() ||
-        !origin_.current())
+        !intent_ || challenge.material != intent_->encode() || challenge.digest.size() != 64 ||
+        !window() || !origin_.current())
         return false;
     const auto boot = backend_.displayDecisionBootDeadline(*dispatched_);
     const auto snapshot = backend_.observeDisplayTopology();
@@ -754,7 +770,7 @@ bool NativeDisplayFlow::beginDecision(const NativeDisplayChoiceChallenge &challe
     // Retain the original canonical plan/review/material. Only this separate
     // protected decision digest, purpose and original attempt deadlines change.
     if (!presentation_.presentDisplayReview(scope, *snapshot, 0) ||
-        !backend_.beginProtectedDisplayDecision(prompt, intent_, *dispatched_)) {
+        !backend_.beginProtectedDisplayDecision(prompt, *intent_, *dispatched_)) {
         cancel();
         return false;
     }

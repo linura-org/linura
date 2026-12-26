@@ -28,12 +28,12 @@ fn local_accounts() -> Result<Vec<u8>, String> {
 
 pub(crate) fn local_display_entry_gid() -> Result<u32, String> {
     let gid = parse_display_entry_gid(&local_database(Path::new("/etc/group"))?)?;
-    validate_display_entry_accounts(gid, &local_accounts()?)?;
+    validate_entry_accounts(gid, &local_accounts()?)?;
     Ok(gid)
 }
 
-fn validate_display_entry_accounts(gid: u32, bytes: &[u8]) -> Result<(), String> {
-    let denied = || "native display entry group has unsupported primary membership".to_owned();
+fn validate_entry_accounts(gid: u32, bytes: &[u8]) -> Result<(), String> {
+    let denied = || "native entry group has unsupported primary membership".to_owned();
     if bytes.len() as u64 > ACCOUNT_LIMIT {
         return Err(denied());
     }
@@ -54,8 +54,21 @@ fn validate_display_entry_accounts(gid: u32, bytes: &[u8]) -> Result<(), String>
     Ok(())
 }
 
+pub(crate) fn local_backlight_entry_gid() -> Result<u32, String> {
+    let gid = parse_entry_gid(
+        &local_database(Path::new("/etc/group"))?,
+        "linura-backlight-entry",
+    )?;
+    validate_entry_accounts(gid, &local_accounts()?)?;
+    Ok(gid)
+}
+
 fn parse_display_entry_gid(bytes: &[u8]) -> Result<u32, String> {
-    let denied = || "native display entry group is absent, shared or unsupported".to_owned();
+    parse_entry_gid(bytes, "linura-display-entry")
+}
+
+fn parse_entry_gid(bytes: &[u8], name: &str) -> Result<u32, String> {
+    let denied = || "native entry group is absent, shared or unsupported".to_owned();
     if bytes.len() as u64 > ACCOUNT_LIMIT {
         return Err(denied());
     }
@@ -75,7 +88,7 @@ fn parse_display_entry_gid(bytes: &[u8]) -> Result<u32, String> {
             return Err(denied());
         }
         all.push(gid);
-        if fields[0] == "linura-display-entry" {
+        if fields[0] == name {
             if selected.is_some() || gid == 0 || gid == u32::MAX || !fields[3].is_empty() {
                 return Err(denied());
             }
@@ -170,6 +183,23 @@ fn parse_service_uid(account: LocalServiceAccount, bytes: &[u8]) -> Result<u32, 
 mod tests {
     use super::*;
     #[test]
+    fn backlight_entry_is_dedicated_and_has_no_members() {
+        let parse = |text: &str| parse_entry_gid(text.as_bytes(), "linura-backlight-entry");
+        assert_eq!(
+            parse("linura-backlight-entry:x:990:\nlinura-display-entry:x:991:\n"),
+            Ok(990)
+        );
+        for group in [
+            "linura-display-entry:x:991:\n",
+            "linura-backlight-entry:x:990:user\n",
+            "linura-backlight-entry:x:990:\nlinura-display-entry:x:990:\n",
+            "linura-backlight-entry:x:0:\n",
+            "linura-backlight-entry:x:0990:\n",
+        ] {
+            assert!(parse(group).is_err());
+        }
+    }
+    #[test]
     fn display_entry_group_is_local_unique_non_root_and_has_no_members() {
         let good = "root:x:0:\nlinura-display-entry:x:991:\nother:x:992:user\n";
         assert_eq!(parse_display_entry_gid(good.as_bytes()), Ok(991));
@@ -188,7 +218,7 @@ mod tests {
         }
         assert!(parse_display_entry_gid(&vec![b'x'; ACCOUNT_LIMIT as usize + 1]).is_err());
         assert!(
-            validate_display_entry_accounts(
+            validate_entry_accounts(
                 991,
                 b"root:x:0:0::/:/bin/bash\nuser:x:1000:1000::/:/bin/bash\n"
             )
@@ -202,7 +232,7 @@ mod tests {
             b"user:x:1000:1000\n",
             b"\xff",
         ] {
-            assert!(validate_display_entry_accounts(991, bad).is_err());
+            assert!(validate_entry_accounts(991, bad).is_err());
         }
     }
     #[test]

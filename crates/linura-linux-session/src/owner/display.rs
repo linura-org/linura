@@ -287,12 +287,27 @@ fn owned_target(
 /// Native peer, boot, session, supervisor invocation and deadline must already
 /// have been revalidated by the channel. This decoder grants no authority.
 fn project(
-    mut coverage: ObservationEnvelope,
+    coverage: ObservationEnvelope,
     compositor: &str,
     seat: &str,
     topology: &str,
     monitors: &str,
 ) -> Result<(ObservationEnvelope, ObservationEnvelope), String> {
+    project_with_connectors(coverage, compositor, seat, topology, monitors).map(|p| p.pair)
+}
+
+struct ProjectedDisplay {
+    pair: (ObservationEnvelope, ObservationEnvelope),
+    connectors: BTreeMap<[u32; 3], DisplayOutputId>,
+}
+
+fn project_with_connectors(
+    mut coverage: ObservationEnvelope,
+    compositor: &str,
+    seat: &str,
+    topology: &str,
+    monitors: &str,
+) -> Result<ProjectedDisplay, String> {
     if topology.len() > 64 * 1024 || monitors.len() > 256 * 1024 || coverage.sequence == 0 {
         return Err("native display data exceeds its bound".into());
     }
@@ -327,7 +342,7 @@ fn project(
     }
     let mut names = BTreeSet::new();
     let mut handles = BTreeSet::new();
-    let mut kernel_outputs = BTreeSet::new();
+    let mut kernel_outputs = BTreeMap::new();
     let mut identities = BTreeMap::new();
     for head in &native.heads {
         let kernel = head.kernel_drm;
@@ -335,7 +350,7 @@ fn project(
             && (kernel[0] != 226
                 || kernel[1] > 63
                 || kernel[2] == 0
-                || !kernel_outputs.insert(kernel))
+                || kernel_outputs.contains_key(&kernel))
         {
             return Err("native DRM output binding is malformed or ambiguous".into());
         }
@@ -353,6 +368,9 @@ fn project(
         .map_err(|e| e.to_string())?;
         if !handles.insert(output.handle()) {
             return Err("native display handle is duplicated".into());
+        }
+        if kernel != [0; 3] {
+            kernel_outputs.insert(kernel, output.clone());
         }
         identities.insert(by_name[head.name.as_str()].id, output);
     }
@@ -508,7 +526,10 @@ fn project(
             ObservedValue::Text(covered.into_values().collect::<Vec<_>>().join(",")),
         ),
     ]);
-    Ok((display, coverage))
+    Ok(ProjectedDisplay {
+        pair: (display, coverage),
+        connectors: kernel_outputs,
+    })
 }
 
 impl NativeSessionChannel {
@@ -661,12 +682,12 @@ impl NativeSessionChannel {
         })
     }
 
-    fn native_display_sample(
+    fn native_display_projection(
         &self,
         uid: u32,
         sequence: u64,
         deadline: Instant,
-    ) -> Result<(ObservationEnvelope, ObservationEnvelope), String> {
+    ) -> Result<ProjectedDisplay, String> {
         let started = crate::bus::probe_started_before(deadline)?;
         self.require_role_started(NativeSessionRole::Control, started)?;
         let boot = current_boot()?;
@@ -687,7 +708,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != identity.unique_name)
-            || reply.body().signature().to_string() != "(ssstssb)"
+            || !crate::bus::has_output_signature(&reply, "(ssstssb)")
         {
             return Err("native display observation signature mismatch".into());
         }
@@ -710,17 +731,45 @@ impl NativeSessionChannel {
             sequence,
         )
         .inspect_err(|_| ordinary_power::stage("control-original-layout-lock"))?;
-        let result = project(coverage, &compositor, &seat, &topology, &monitors)
+        let result = project_with_connectors(coverage, &compositor, &seat, &topology, &monitors)
             .inspect_err(|_| ordinary_power::stage("control-original-layout-projection"))?;
         if started.elapsed() >= crate::bus::PROBE_BUDGET {
             return Err("native display observation exceeded its original deadline".into());
         }
         result
+            .pair
             .0
             .require_current(unix_ms()?)
             .map_err(|e| e.to_string())?;
         Ok(result)
     }
+    fn native_display_sample(
+        &self,
+        uid: u32,
+        sequence: u64,
+        deadline: Instant,
+    ) -> Result<(ObservationEnvelope, ObservationEnvelope), String> {
+        self.native_display_projection(uid, sequence, deadline)
+            .map(|p| p.pair)
+    }
+
+    /// Resolve only the connector from this exact, validated native projection.
+    /// No monitor name or ordinal can select a target on its own.
+    pub fn observe_backlight_display_before(
+        &self,
+        uid: u32,
+        connector: [u32; 3],
+        sequence: u64,
+        deadline: Instant,
+    ) -> Result<(ObservationEnvelope, ObservationEnvelope, DisplayOutputId), String> {
+        let mut projection = self.native_display_projection(uid, sequence, deadline)?;
+        let panel = projection
+            .connectors
+            .remove(&connector)
+            .ok_or("internal panel is absent from the native topology")?;
+        Ok((projection.pair.0, projection.pair.1, panel))
+    }
+
     pub fn observe_current_display(
         &self,
         uid: u32,

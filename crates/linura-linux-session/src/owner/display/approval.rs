@@ -19,6 +19,7 @@ pub enum NativeDisplayApprovalPurpose {
     ReleaseOrdinary,
     AdoptKept,
     RetireKeptPredecessor,
+    SetBacklight,
 }
 impl NativeDisplayApprovalPurpose {
     fn wire(self) -> u32 {
@@ -31,11 +32,13 @@ impl NativeDisplayApprovalPurpose {
             Self::ReleaseOrdinary => 13,
             Self::AdoptKept => 14,
             Self::RetireKeptPredecessor => 15,
+            Self::SetBacklight => 16,
         }
     }
 
-    fn authentication_action(self) -> Result<&'static str, String> {
+    pub(in crate::owner) fn authentication_action(self) -> Result<&'static str, String> {
         Ok(match self {
+            NativeDisplayApprovalPurpose::SetBacklight => "org.linura.authority.set-backlight",
             NativeDisplayApprovalPurpose::Apply => "org.linura.authority.apply-display-layout",
             NativeDisplayApprovalPurpose::RestoreOriginal => {
                 "org.linura.authority.restore-original-display-layout"
@@ -79,6 +82,76 @@ pub struct NativeDisplayApprovalRequest {
 }
 
 impl NativeDisplayApprovalRequest {
+    /// Reuse protected review and authentication only. No display intent,
+    /// dispatch grant, layout confirmation, or lock operation is constructed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_backlight(
+        principal: PrincipalId,
+        request: RequestId,
+        plan: PlanId,
+        request_digest: ComponentDigest,
+        observation_digest: ComponentDigest,
+        review_digest: ComponentDigest,
+        scope: &linura_core::BacklightDisplayScope,
+        target: &linura_core::BacklightResourceId,
+        original: u32,
+        desired: u32,
+        minimum: u32,
+        maximum: u32,
+        reason: &str,
+        budget: Duration,
+    ) -> Result<Self, String> {
+        if scope.secure
+            || i32::try_from(scope.lock.epoch().uid()).is_err()
+            || matches!(scope.security_epoch, 0 | u64::MAX)
+            || scope.lock.epoch() != target.epoch()
+            || scope.topology.session() != target.epoch()
+            || minimum == 0
+            || minimum >= maximum
+            || desired == original
+            || !(minimum..=maximum).contains(&desired)
+            || !(minimum..=maximum).contains(&original)
+        {
+            return Err("backlight review scope or calibrated levels are invalid".into());
+        }
+        let material = format!(
+            "LNBL-REVIEW:1\n{}\n{}\n{}\n{original}\n{desired}\n{minimum}\n{maximum}",
+            target.resource_id().map_err(|e| e.to_string())?.as_str(),
+            scope
+                .topology
+                .resource_id()
+                .map_err(|e| e.to_string())?
+                .as_str(),
+            scope.security_epoch,
+        );
+        let unix = unix_ms()?;
+        let boot = boot_ms()?;
+        Self::check_material(
+            NativeDisplayApprovalPurpose::SetBacklight,
+            &material,
+            reason,
+            budget,
+            unix,
+            boot,
+        )?;
+        Self::bound(
+            principal,
+            request,
+            plan,
+            request_digest,
+            observation_digest,
+            review_digest,
+            &material,
+            reason,
+            budget,
+            unix,
+            boot,
+            NativeDisplayApprovalPurpose::SetBacklight,
+            scope.lock.clone(),
+            "request:v010:backlight:",
+        )
+    }
+
     /// Apply admission only. Keep/Revert continue a retained original native
     /// transaction; they cannot reconstruct its review from client hashes.
     #[allow(clippy::too_many_arguments)]
@@ -281,36 +354,18 @@ impl NativeDisplayApprovalRequest {
         started_boot_ms: u64,
         purpose: NativeDisplayApprovalPurpose,
     ) -> Result<Self, String> {
-        let maximum = match purpose {
-            NativeDisplayApprovalPurpose::AdoptKept => linura_core::MAX_DISPLAY_KEPT_ADOPTION_BYTES,
-            NativeDisplayApprovalPurpose::RetireKeptPredecessor => {
-                linura_core::MAX_DISPLAY_KEPT_ADOPTION_BYTES + 144
-            }
-            NativeDisplayApprovalPurpose::ReleaseOrdinary => {
-                linura_core::MAX_DISPLAY_ORDINARY_RELEASE_BYTES
-            }
-            NativeDisplayApprovalPurpose::FinalizeOriginal => {
-                linura_core::MAX_DISPLAY_FINALIZATION_BYTES
-            }
-            NativeDisplayApprovalPurpose::RestoreOriginal => {
-                linura_core::MAX_DISPLAY_RESTORATION_BYTES
-            }
-            _ => linura_core::MAX_DISPLAY_INTENT_BYTES,
-        };
-        if material.len() > maximum
-            || reason.is_empty()
-            || reason.len() > 8192
-            || reason.encode_utf16().count() > 2048
-            || reason.chars().any(|c| c.is_control() && c != '\n')
-            || budget.is_zero()
-            || budget > Duration::from_secs(60)
-            || !budget.subsec_nanos().is_multiple_of(1_000_000)
-            || started_unix_ms == 0
-            || started_boot_ms == 0
-        {
-            return Err("native display interaction material/window is unsupported".into());
-        }
+        Self::check_material(
+            purpose,
+            material,
+            reason,
+            budget,
+            started_unix_ms,
+            started_boot_ms,
+        )?;
         let (lock, prefix) = match purpose {
+            NativeDisplayApprovalPurpose::SetBacklight => {
+                return Err("backlight approval requires a typed target and calibration".into());
+            }
             NativeDisplayApprovalPurpose::RetireKeptPredecessor => {
                 let mut fields = material.splitn(4, '\n');
                 if fields.next() != Some("LNKR-REVIEW:1") {
@@ -376,6 +431,82 @@ impl NativeDisplayApprovalRequest {
                 return Err("display decisions require their original retained attempt".into());
             }
         };
+        Self::bound(
+            principal,
+            request,
+            plan,
+            request_digest,
+            observation_digest,
+            review_digest,
+            material,
+            reason,
+            budget,
+            started_unix_ms,
+            started_boot_ms,
+            purpose,
+            lock,
+            prefix,
+        )
+    }
+
+    fn check_material(
+        purpose: NativeDisplayApprovalPurpose,
+        material: &str,
+        reason: &str,
+        budget: Duration,
+        started_unix_ms: u64,
+        started_boot_ms: u64,
+    ) -> Result<(), String> {
+        let maximum = match purpose {
+            NativeDisplayApprovalPurpose::SetBacklight => 640,
+            NativeDisplayApprovalPurpose::AdoptKept => linura_core::MAX_DISPLAY_KEPT_ADOPTION_BYTES,
+            NativeDisplayApprovalPurpose::RetireKeptPredecessor => {
+                linura_core::MAX_DISPLAY_KEPT_ADOPTION_BYTES + 144
+            }
+            NativeDisplayApprovalPurpose::ReleaseOrdinary => {
+                linura_core::MAX_DISPLAY_ORDINARY_RELEASE_BYTES
+            }
+            NativeDisplayApprovalPurpose::FinalizeOriginal => {
+                linura_core::MAX_DISPLAY_FINALIZATION_BYTES
+            }
+            NativeDisplayApprovalPurpose::RestoreOriginal => {
+                linura_core::MAX_DISPLAY_RESTORATION_BYTES
+            }
+            _ => linura_core::MAX_DISPLAY_INTENT_BYTES,
+        };
+        if material.len() > maximum
+            || reason.is_empty()
+            || reason.len() > 8192
+            || reason.encode_utf16().count() > 2048
+            || reason.chars().any(|c| c.is_control() && c != '\n')
+            || budget.is_zero()
+            || budget > Duration::from_secs(60)
+            || !budget.subsec_nanos().is_multiple_of(1_000_000)
+            || started_unix_ms == 0
+            || started_boot_ms == 0
+        {
+            return Err("native display interaction material/window is unsupported".into());
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bound(
+        principal: PrincipalId,
+        request: RequestId,
+        plan: PlanId,
+        request_digest: ComponentDigest,
+        observation_digest: ComponentDigest,
+        review_digest: ComponentDigest,
+        material: &str,
+        reason: &str,
+        budget: Duration,
+        started_unix_ms: u64,
+        started_boot_ms: u64,
+        purpose: NativeDisplayApprovalPurpose,
+        lock: SessionLockId,
+        prefix: &str,
+    ) -> Result<Self, String> {
         let operation = request
             .as_str()
             .strip_prefix(prefix)
@@ -641,6 +772,80 @@ mod tests {
             NativeDisplayApprovalPurpose::Apply,
         ))
     }
+    #[test]
+    fn backlight_review_is_typed_unlocked_and_distinct_from_layout_review() {
+        use linura_core::{BacklightDeviceGeneration, BacklightDisplayScope, BacklightResourceId};
+        let source = fixture();
+        let scope = BacklightDisplayScope {
+            lock: source.lock.clone(),
+            topology: value(DisplayTopologyId::new(
+                source.lock.epoch().clone(),
+                "seat0",
+                value(CompositorInvocationId::new(
+                    "33333333-3333-4333-8333-333333333333",
+                )),
+                3,
+            )),
+            security_epoch: 7,
+            secure: false,
+        };
+        let target = value(BacklightResourceId::new(
+            source.lock.epoch().clone(),
+            value(BacklightDeviceGeneration::new(
+                "44444444-4444-4444-8444-444444444444",
+            )),
+        ));
+        let make =
+            |scope: &BacklightDisplayScope, request: &str, original, desired, minimum, maximum| {
+                NativeDisplayApprovalRequest::new_backlight(
+                    source.principal.clone(),
+                    value(RequestId::new(request)),
+                    value(PlanId::new(request)),
+                    source.request_digest,
+                    source.observation_digest,
+                    source.review_digest,
+                    scope,
+                    &target,
+                    original,
+                    desired,
+                    minimum,
+                    maximum,
+                    "Reduce glare",
+                    Duration::from_secs(60),
+                )
+            };
+        let request = "request:v010:backlight:review";
+        let mut review = value(make(&scope, request, 70, 50, 10, 100));
+        assert_eq!(review.purpose.wire(), 16);
+        assert_eq!(
+            value(review.purpose.authentication_action()),
+            "org.linura.authority.set-backlight"
+        );
+        // Same immutable comparison vector as the native protected UI.
+        review.deadline_boot_ms = 1000;
+        review.deadline_unix_ms = 1000;
+        assert_eq!(
+            value(review.protected_scope_digest()).to_hex(),
+            "def4fe6e86aeaa55ae49b7c8e420d0c493b3cd24f3f6e6561927b9137a636c52"
+        );
+        assert!(make(&scope, source.request.as_str(), 70, 50, 10, 100).is_err());
+        for (original, desired, minimum, maximum) in [
+            (70, 70, 10, 100),
+            (9, 50, 10, 100),
+            (70, 9, 10, 100),
+            (70, 50, 0, 100),
+            (70, 101, 10, 100),
+        ] {
+            assert!(make(&scope, request, original, desired, minimum, maximum).is_err());
+        }
+        let mut changed = scope.clone();
+        changed.secure = true;
+        assert!(make(&changed, request, 70, 50, 10, 100).is_err());
+        changed.secure = false;
+        changed.security_epoch = 0;
+        assert!(make(&changed, request, 70, 50, 10, 100).is_err());
+    }
+
     #[test]
     fn ordinary_release_requires_its_own_full_material_principal_purpose_and_window() {
         use linura_core::{

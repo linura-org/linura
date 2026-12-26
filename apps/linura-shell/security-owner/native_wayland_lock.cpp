@@ -1084,32 +1084,54 @@ bool NativeWaylandLock::displayRecoveryApprovalAvailable()
 bool NativeWaylandLock::showProtectedDisplay(const NativeDisplayPromptScope &scope,
                                              const NativeDisplayIntent &intent)
 {
-    if (thread() != QThread::currentThread() || !impl_->initialized || impl_->painting ||
+    return showProtectedReview(scope, &intent, nullptr);
+}
+bool NativeWaylandLock::showProtectedBacklight(const NativeDisplayPromptScope &scope,
+                                               const NativeBacklightReview &review)
+{
+    return showProtectedReview(scope, nullptr, &review);
+}
+bool NativeWaylandLock::showProtectedReview(const NativeDisplayPromptScope &scope,
+                                            const NativeDisplayIntent *layout,
+                                            const NativeBacklightReview *review)
+{
+    if ((layout == nullptr) == (review == nullptr) ||
+        (review != nullptr) != (scope.purpose == NativeDisplayPromptScope::Purpose::SetBacklight) ||
+        thread() != QThread::currentThread() || !impl_->initialized || impl_->painting ||
         impl_->pumping || !scope.valid() ||
         scope.purpose == NativeDisplayPromptScope::Purpose::Finalization ||
         !impl_->protectedManager || !impl_->keyboard || !impl_->keyboard->available() ||
         impl_->confirmation || impl_->releaseAck || requestedSecure() != secureCoverage() ||
-        !NativeDisplayIntent::parse(intent.encode()))
+        (layout && !NativeDisplayIntent::parse(layout->encode())))
         return false;
     const auto current = impl_->displayConnection->sample();
     const auto now = NativeDisplayClock::sample();
     const auto maximum = (scope.purpose == NativeDisplayPromptScope::Purpose::Apply ||
+                          scope.purpose == NativeDisplayPromptScope::Purpose::SetBacklight ||
                           scope.purpose == NativeDisplayPromptScope::Purpose::Recovery ||
                           scope.purpose == NativeDisplayPromptScope::Purpose::KeptAdoption)
                              ? 60'000U
                              : 15'000U;
     if (!current || !now || current->compositor != impl_->displayInvocation ||
-        current->coverage != (secureCoverage() ? 1U : 0U) ||
-        intent.baseline.topology.section(QLatin1Char(':'), 7, 7) != current->compositor ||
-        intent.baseline.topology.section(QLatin1Char(':'), 8, 8) !=
-            QString::number(current->topology.generation) ||
-        !intent.baseline.nativeOptions(current->topology) ||
-        !intent.desired.nativeOptions(current->topology) || scope.deadlineUnixMs <= now->unixMs ||
+        current->coverage != (secureCoverage() ? 1U : 0U) || scope.deadlineUnixMs <= now->unixMs ||
         scope.deadlineUnixMs - now->unixMs > maximum || scope.deadlineBootMs <= now->bootMs ||
         scope.deadlineBootMs - now->bootMs > maximum)
         return false;
     const NativeDisplayLayout *expected = nullptr;
-    if (scope.purpose == NativeDisplayPromptScope::Purpose::KeptAdoption) {
+    if (layout &&
+        (layout->baseline.topology.section(QLatin1Char(':'), 7, 7) != current->compositor ||
+         layout->baseline.topology.section(QLatin1Char(':'), 8, 8) !=
+             QString::number(current->topology.generation) ||
+         !layout->baseline.nativeOptions(current->topology) ||
+         !layout->desired.nativeOptions(current->topology)))
+        return false;
+    if (review) {
+        if (current->fenced || current->startupPhase != 1 || current->coverage != 0 ||
+            current->compositor != review->compositor ||
+            current->securityEpoch != review->securityEpoch ||
+            current->topology.generation != review->topology)
+            return false;
+    } else if (scope.purpose == NativeDisplayPromptScope::Purpose::KeptAdoption) {
         if (!current->fenced || (current->startupPhase != 2 && current->startupPhase != 3) ||
             current->securityEpoch == 0 ||
             current->securityEpoch == std::numeric_limits<quint64>::max())
@@ -1121,11 +1143,11 @@ bool NativeWaylandLock::showProtectedDisplay(const NativeDisplayPromptScope &sco
             // joins its exact kept release with the new grant before a write.
             impl_->cancelProtected();
         }
-        expected = &intent.baseline;
+        expected = &layout->baseline;
     } else if (scope.purpose == NativeDisplayPromptScope::Purpose::Recovery) {
         if (current->startupPhase != 2 || !current->fenced)
             return false;
-        expected = &intent.baseline;
+        expected = &layout->baseline;
     } else if (scope.purpose == NativeDisplayPromptScope::Purpose::Apply) {
         const bool ordinary = !current->fenced && current->startupPhase == 1;
         const bool successor = current->fenced && current->startupPhase == 5;
@@ -1139,12 +1161,12 @@ bool NativeWaylandLock::showProtectedDisplay(const NativeDisplayPromptScope &sco
             // admitting this new protected review. No receipt is reused.
             impl_->cancelProtected();
         }
-        expected = &intent.baseline;
+        expected = &layout->baseline;
     } else {
         if (!current->fenced)
             return false;
         if (scope.purpose == NativeDisplayPromptScope::Purpose::Keep)
-            expected = &intent.desired;
+            expected = &layout->desired;
     }
     if (impl_->protectedInteraction)
         return false;

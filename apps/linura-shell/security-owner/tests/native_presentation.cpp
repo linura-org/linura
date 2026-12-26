@@ -282,6 +282,35 @@ int main(int argc, char **argv)
         1000,
         QStringLiteral("Make text easier to read"),
         1000};
+    auto backlight = displayReview;
+    backlight.purpose = ApprovalPurpose::SetBacklight;
+    backlight.request = backlight.plan = QStringLiteral("request:v010:backlight:review");
+    backlight.display->reason = QStringLiteral("Reduce glare");
+    backlight.display->material =
+        QStringLiteral("LNBL-REVIEW:1\nbacklight:physical:11111111-1111-4111-8111-111111111111:"
+                       "1000:c2:42:44444444-4444-4444-8444-444444444444\n") +
+        displayTopology + QStringLiteral("\n7\n70\n50\n10\n100");
+    assert(backlight.protectedDisplayDigest() ==
+           QStringLiteral("def4fe6e86aeaa55ae49b7c8e420d0c493b3cd24f3f6e6561927b9137a636c52"));
+    auto stale = displaySnapshot;
+    ++stale.generation;
+    assert(!nativeDisplayReviewPages(backlight, stale));
+    const auto pages = nativeDisplayReviewPages(backlight, displaySnapshot);
+    assert(pages && pages->size() == 4);
+    assert(!presentation.presentDisplayReview(backlight, displaySnapshot, 0, true));
+    QString visible;
+    for (std::size_t page = 0; page < pages->size(); ++page) {
+        assert(presentation.presentDisplayReview(backlight, displaySnapshot, page));
+        assert(presentation.paint(frame) && presentation.primaryRequestAvailable());
+        const auto metadata = presentation.assistiveProjection(true, true);
+        assert(metadata.valid() && metadata.visible && !metadata.accepting);
+        visible += metadata.description;
+    }
+    for (const auto *expected : {"1000", "seat0", "c2", "44444444-4444-4444-8444-444444444444",
+                                 "Reduce glare", "70 to 50", "minimum 10", "maximum 100"})
+        assert(visible.contains(QLatin1String(expected)));
+    assert(presentation.presentDisplayReview(backlight, displaySnapshot, pages->size() - 1, true));
+    assert(presentation.paint(frame));
     const auto displayPages = nativeDisplayReviewPages(displayReview, displaySnapshot);
     assert(displayPages && displayPages->size() == 4);
     bool multiline = false;

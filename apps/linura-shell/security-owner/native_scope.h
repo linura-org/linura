@@ -44,6 +44,19 @@ enum class ApprovalPurpose {
     ReleaseOrdinaryDisplay = 13,
     AdoptKeptDisplay = 14,
     RetireKeptPredecessor = 15,
+    SetBacklight = 16,
+};
+
+// Exact read-only projection of the native target and the original unlocked
+// display generation. It cannot be decoded as a layout intent or a grant.
+struct NativeBacklightReview final
+{
+    static constexpr int MaxBytes = 640;
+    QString device, seat, compositor;
+    quint64 topology, securityEpoch;
+    quint32 original, desired, minimum, maximum;
+    [[nodiscard]] static std::optional<NativeBacklightReview> parse(const QString &material,
+                                                                    const NativeLockIdentity &lock);
 };
 
 // Exact native presentation material in addition to the ORIGINAL canonical

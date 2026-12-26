@@ -4,6 +4,7 @@
 #include <QAccessible>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QQuickItem>
 #include <QMetaMethod>
 #include <QMetaProperty>
 #include <QQuickWindow>
@@ -46,6 +47,8 @@ int main(int argc, char **argv)
         window.show();
         application.processEvents();
         SecretEntry entry(window.contentItem());
+        auto &presentationRoot = *window.contentItem();
+        check(presentationRoot.isVisible() && entry.isVisible());
         using Linura::SecurityOwner::classifyNativePrompt;
         using Linura::SecurityOwner::nativePromptLabel;
         check(classifyNativePrompt(" Password: ") == NativePromptKind::Password);
@@ -236,6 +239,11 @@ int main(int argc, char **argv)
             check(cancelled && !entry.acceptsInput() && entry.maskedLength() == 0);
             entry.setVisible(true);
         }
+        check(entry.beginNativePrompt());
+        key(entry, Qt::Key_A, Qt::NoModifier, generated);
+        presentationRoot.setVisible(false);
+        check(!entry.acceptsInput() && entry.maskedLength() == 0);
+        check(!entry.beginNativePrompt());
         std::cout << "protected native input: " << checks << " checks passed\n";
         return 0;
     } catch (const std::exception &error) {

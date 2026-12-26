@@ -150,6 +150,186 @@ class QualificationEvidenceTests(unittest.TestCase):
                     primary | {"virtualization": value}, envelope
                 )
 
+    def test_backlight_requires_bound_release_images_and_exact_guest_events(self):
+        boot = "10000000-0000-4000-8000-000000000001"
+        owner = "20000000-0000-4000-8000-000000000002"
+        images = {
+            "linura-backlight-worker": "c" * 64,
+            "linura-backlight-probe": "d" * 64,
+        }
+        result = {
+            "claim": "original-login-empty-inventory-only",
+            "images": images,
+            "outside_login_refused": True,
+            "foreign_peer_refused": True,
+            "unsafe_entry_refused": True,
+            "worker_exit_refused": True,
+            "polkit_challenge_required": True,
+            "single_use_inventory": True,
+            "brightness_qualified": False,
+            "authority_pid": 42,
+            "replacement_pid": 43,
+            "replacement_invocation": "b" * 32,
+            "authority_invocation": "a" * 32,
+        }
+        session = {
+            "Active": "yes",
+            "Remote": "no",
+            "LockedHint": "no",
+            "Type": "wayland",
+            "Seat": "seat0",
+            "State": "active",
+            "Class": "user",
+            "User": "1000",
+            "Id": "c2",
+            "TimestampMonotonic": "100",
+        }
+        report = {
+            "claim": "native-session-bootstrap-only",
+            "schema_version": 1,
+            "automatic_owner_activation": True,
+            "release_support_promotion": False,
+            "s17_complete": False,
+            "native_authentication_qualified": False,
+            "session": session,
+            "lock_resource": f"session:lock:{boot}:1000:c2:100:{owner}:1",
+            "backlight_absence": result,
+        }
+        events = [
+            {
+                "_BOOT_ID": boot.replace("-", ""),
+                "_PID": "42",
+                "_SYSTEMD_UNIT": "linura-authorityd.service",
+                "_SYSTEMD_INVOCATION_ID": "a" * 32,
+                "__MONOTONIC_TIMESTAMP": str(200 + i),
+                "MESSAGE": "linura-backlight: " + message,
+            }
+            for i, message in enumerate(
+                (
+                    "diagnostic refused at caller-session",
+                    "challenged worker completed single-use inventory read",
+                    "verified original-login empty inventory",
+                    "diagnostic refused at worker-connect",
+                )
+            )
+        ]
+        for i, index in enumerate((3, 1, 2)):
+            events.append(
+                {
+                    **events[index],
+                    "_PID": "43",
+                    "_SYSTEMD_INVOCATION_ID": "b" * 32,
+                    "__MONOTONIC_TIMESTAMP": str(204 + i),
+                }
+            )
+        bootstrap = "s17-native-bootstrap.json"
+        journal = "s21-backlight-events.jsonl"
+        binaries = "s21-backlight-images.sha256"
+        inputs = {
+            bootstrap: json.dumps(report),
+            journal: "".join(json.dumps(e) + "\n" for e in events),
+            binaries: "".join(f"{digest}  {name}\n" for name, digest in images.items()),
+        }
+
+        with tempfile.TemporaryDirectory() as temp:
+            bundle = Path(temp)
+
+            def verify(files, omit=None):
+                artifacts = {}
+                for name, content in files.items():
+                    data = content.encode()
+                    (bundle / name).write_bytes(data)
+                    if omit != name:
+                        artifacts[name] = {
+                            "size": len(data),
+                            "sha256": hashlib.sha256(data).hexdigest(),
+                        }
+                semantic_verifier._verify_backlight_absence(bundle, artifacts)
+
+            verify(inputs)
+            for name in inputs:
+                with self.assertRaises(semantic_verifier.VerificationError):
+                    verify(inputs, omit=name)
+            for field, malformed in (
+                ("lock_resource", None),
+                ("lock_resource", f"session:lock:{boot}:1000:c2:100:{owner}:{2**64}"),
+                ("schema_version", True),
+                ("automatic_owner_activation", False),
+            ):
+                with (
+                    self.subTest(field=field),
+                    self.assertRaises(semantic_verifier.VerificationError),
+                ):
+                    verify(
+                        {**inputs, bootstrap: json.dumps({**report, field: malformed})}
+                    )
+            # Even rehashing a changed artifact cannot promote an incomplete probe.
+            for field, value in result.items():
+                changed = {
+                    **report,
+                    "backlight_absence": {
+                        **result,
+                        field: 1 if value is True else True,
+                    },
+                }
+                with (
+                    self.subTest(field=field),
+                    self.assertRaises(semantic_verifier.VerificationError),
+                ):
+                    verify({**inputs, bootstrap: json.dumps(changed)})
+            for field, value in (
+                ("User", "1001"),
+                ("Id", "c3"),
+                ("TimestampMonotonic", "101"),
+                ("Remote", "yes"),
+                ("LockedHint", "yes"),
+            ):
+                changed = {**report, "session": {**session, field: value}}
+                with (
+                    self.subTest(field=field),
+                    self.assertRaises(semantic_verifier.VerificationError),
+                ):
+                    verify({**inputs, bootstrap: json.dumps(changed)})
+            for field, value in (
+                ("_BOOT_ID", "3" * 32),
+                ("_PID", "43"),
+                ("_SYSTEMD_INVOCATION_ID", "b" * 32),
+                ("_SYSTEMD_UNIT", "other.service"),
+                ("__MONOTONIC_TIMESTAMP", "1"),
+                ("__MONOTONIC_TIMESTAMP", None),
+                ("__MONOTONIC_TIMESTAMP", str(2**64)),
+            ):
+                changed = [*events[:2], {**events[2], field: value}, *events[3:]]
+                with (
+                    self.subTest(field=field),
+                    self.assertRaises(semantic_verifier.VerificationError),
+                ):
+                    verify(
+                        {
+                            **inputs,
+                            journal: "".join(json.dumps(e) + "\n" for e in changed),
+                        }
+                    )
+            for name, bad in (
+                (
+                    bootstrap,
+                    inputs[bootstrap].replace(
+                        '{"claim":', '{"claim":"other","claim":', 1
+                    ),
+                ),
+                (bootstrap, inputs[bootstrap] + " " * 65536),
+                (journal, inputs[journal] + json.dumps(events[-1])),
+                (journal, "\n".join(inputs[journal].splitlines()[:-1])),
+                (journal, "\n".join(reversed(inputs[journal].splitlines()))),
+                (binaries, inputs[binaries].replace("c" * 64, "d" * 64)),
+                (binaries, inputs[binaries] + inputs[binaries]),
+            ):
+                with (
+                    self.subTest(name=name),
+                    self.assertRaises(semantic_verifier.VerificationError),
+                ):
+                    verify({**inputs, name: bad})
+
     def test_v010_producer_acceleration_cannot_disagree_with_qualified_guest(self):
         primary = {
             "repository": "linura-org/linura",

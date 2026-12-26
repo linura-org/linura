@@ -13,7 +13,8 @@ use linura_control::{
 };
 use linura_core::{CapabilityId, IntentId, PrincipalId, ProviderId, RequestId, SemanticReason};
 use linura_dbus::{
-    Authority1Context, Authority1Handler, Authority1ManagedRequest, Authority1SessionContext,
+    Authority1BacklightContext, Authority1Context, Authority1Handler, Authority1ManagedRequest,
+    Authority1SessionContext,
 };
 use linura_executor_systemd::{ManagedActiveState, ManagedUnitName};
 use linura_linux_observation::{LogindSessionObserver, SystemdObserver};
@@ -352,6 +353,37 @@ impl Authority1Handler for ManagedRuntime {
             linura_control::DisplayContinuationAction::Revert,
         )
     }
+    fn probe_own_backlight_absence(
+        &mut self,
+        context: Authority1BacklightContext,
+    ) -> Result<u32, String> {
+        let uid = own_uid(context.principal())?;
+        let worker = linura_authorityd::backlight_handoff::confirm_absence(
+            context,
+            uid,
+            &self.session_channel,
+            &mut self.session_verifier.sequence,
+        )?;
+        // A fixed result, never caller supplied text or native identity.
+        eprintln!("linura-backlight: verified original-login empty inventory");
+        Ok(worker)
+    }
+
+    fn own_native_backlight_candidate(
+        &mut self,
+        context: Authority1BacklightContext,
+    ) -> Result<linura_dbus::BacklightCandidateWire, String> {
+        let uid = own_uid(context.principal())?;
+        linura_authorityd::backlight_handoff::BacklightPanelObservation::observe(
+            context,
+            uid,
+            &self.session_channel,
+            &self.session_verifier.transitions,
+            &mut self.session_verifier.sequence,
+        )?
+        .into_diagnostic()
+    }
+
     fn own_native_sleep_gate_status(
         &mut self,
         context: Authority1SessionContext,
@@ -1324,6 +1356,32 @@ mod tests {
     fn request_builder_rejects_scope_widening() {
         assert!(managed_request(&wire("sshd.service", "active")).is_err());
         assert!(managed_request(&wire("linura-managed-example.service", "failed")).is_err());
+    }
+
+    #[test]
+    fn backlight_sqlite_reopens_reserved_control_and_journal_without_replay() {
+        let root = scratch("backlight-managed-restart");
+        prepare_state_dir(&root).unwrap_or_else(|error| unreachable!("{error}"));
+        let key = |name| {
+            let bytes = load_or_create_secret(&root.join(name))
+                .unwrap_or_else(|error| unreachable!("{error}"));
+            SqliteIntegrityKey::new(bytes).unwrap_or_else(|error| unreachable!("{error}"))
+        };
+        linura_control::qualify_backlight_storage(|verifier| {
+            let store = SqliteTransactionStore::open(
+                root.join(DATABASE_FILE),
+                verifier,
+                key(INTEGRITY_KEY_FILE),
+            )
+            .unwrap_or_else(|error| unreachable!("{error}"));
+            let journal = SqliteApprovedRequestJournal::open(
+                root.join(REQUEST_JOURNAL_FILE),
+                key(REQUEST_JOURNAL_KEY_FILE),
+            )
+            .unwrap_or_else(|error| unreachable!("{error}"));
+            (store, journal)
+        });
+        fs::remove_dir_all(root).unwrap_or_else(|error| unreachable!("{error}"));
     }
 
     #[test]

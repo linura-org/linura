@@ -152,6 +152,9 @@ void multipleNativeAdministratorsRequireExplicitProtectedSelection()
     admin.purpose = ApprovalPurpose::AuthenticateSuspend;
     const auto choices = nativeAuthenticationChoices(admin, identities);
     check(choices && *choices == QVector<quint32>({0, 1001, 1002}));
+    auto backlight = owner;
+    backlight.purpose = ApprovalPurpose::SetBacklight;
+    check(nativeAuthenticationChoices(backlight, identities) == choices);
     SecretEntry entry;
     check(entry.beginNativeIdentitySelection(*choices));
     check(entry.acceptsInput() && entry.maskedLength() == 0);
@@ -177,19 +180,23 @@ void multipleNativeAdministratorsRequireExplicitProtectedSelection()
     check(ownerChoices && *ownerChoices == QVector<quint32>({1000}));
     const auto ownerAdminChoices = nativeAuthenticationChoices(admin, ownerOnly);
     check(ownerAdminChoices && *ownerAdminChoices == QVector<quint32>({1000}));
+    check(nativeAuthenticationChoices(backlight, ownerOnly) == ownerAdminChoices);
     g_list_free_full(ownerOnly, g_object_unref);
 
     GList *duplicate = nullptr;
     duplicate = g_list_append(duplicate, polkit_unix_user_new(0));
     duplicate = g_list_append(duplicate, polkit_unix_user_new(0));
     check(!nativeAuthenticationChoices(admin, duplicate));
+    check(!nativeAuthenticationChoices(backlight, duplicate));
     g_list_free_full(duplicate, g_object_unref);
     GList *oversized = nullptr;
     for (gint uid = 0; uid < 9; ++uid)
         oversized = g_list_append(oversized, polkit_unix_user_new(uid));
     check(!nativeAuthenticationChoices(admin, oversized));
+    check(!nativeAuthenticationChoices(backlight, oversized));
     g_list_free_full(oversized, g_object_unref);
     check(!nativeAuthenticationChoices(admin, nullptr));
+    check(!nativeAuthenticationChoices(backlight, nullptr));
 }
 
 void wrongNativeIdentityAndCancellationNeverUnlock(ApprovalPurpose purpose)

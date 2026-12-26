@@ -106,6 +106,8 @@ constexpr std::uint32_t CursorShape = Aquamarine::COutputState::AQ_OUTPUT_STATE_
 
 bool protectionAllowsScene(const ProtectedInteraction::Scope &scope, bool originalRestoration)
 {
+    if (scope.purpose == ProtectedInteraction::Purpose::SetBacklight)
+        return !originalRestoration && !mutationFence && !startupBlocked();
     if (scope.purpose == ProtectedInteraction::Purpose::KeptAdoption ||
         scope.purpose == ProtectedInteraction::Purpose::KeptPredecessorRetirement)
         return scope.keptAdoption && keptAdoptionReviewProtectionCurrent(*scope.keptAdoption);

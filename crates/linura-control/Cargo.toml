@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Fixed synthetic lifecycle for the authority runtime's storage tests only.
+s21-backlight-storage-fixture = []
+
 [dependencies]
 hex = "0.4"
 linura-agent-runtime = { path = "../linura-agent-runtime" }

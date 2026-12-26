@@ -8,12 +8,70 @@ use linura_core::{
     SemanticReason,
 };
 use linura_protocol::PlanDesiredStateRequest;
-use linura_transaction::{MAX_RETAINED_REQUEST_BYTES, RetainedRequest};
+use linura_transaction::{ContentDigest, MAX_RETAINED_REQUEST_BYTES, RetainedRequest};
 
 use crate::ManagedLifecycleError;
 
 const DOMAIN: &str = "linura.control.desired-request.v1";
 const MAX_ENTRIES: usize = 1024;
+
+// A distinct, write-once companion to the approved desired request.
+// Its digest is exactly the signed precondition. Recovery must check
+// that commitment before using the old level with a new observation.
+const BASELINE: &str = "linura.control.backlight-baseline.v1";
+
+pub(crate) fn backlight_commitment(facts: &ContentDigest, original: u32) -> ContentDigest {
+    linura_transaction::digest_parts(
+        BASELINE,
+        [facts.as_str().as_bytes(), &original.to_be_bytes()],
+    )
+}
+
+pub(crate) fn backlight_key(request: &ContentDigest) -> Result<RequestId, ManagedLifecycleError> {
+    RequestId::new(format!("request:v010:backlight-baseline:{}", request.hex()))
+        .map_err(|_| invalid())
+}
+
+pub(crate) fn backlight_record(
+    principal: PrincipalId,
+    request: &ContentDigest,
+    facts: &ContentDigest,
+    original: u32,
+) -> Result<RetainedRequest, ManagedLifecycleError> {
+    let mut bytes = Vec::new();
+    field(&mut bytes, BASELINE.as_bytes())?;
+    field(&mut bytes, facts.as_str().as_bytes())?;
+    field(&mut bytes, &original.to_be_bytes())?;
+    RetainedRequest::new(principal, backlight_key(request)?, bytes).map_err(|_| invalid())
+}
+
+pub(crate) fn backlight_original(
+    record: &RetainedRequest,
+    principal: &PrincipalId,
+    request: &ContentDigest,
+    precondition: &ContentDigest,
+) -> Result<u32, ManagedLifecycleError> {
+    if record.principal() != principal
+        || record.request_id() != &backlight_key(request)?
+        || record.digest() != precondition
+    {
+        return Err(invalid());
+    }
+    let mut reader = Reader(record.canonical());
+    if reader.field()? != BASELINE.as_bytes() {
+        return Err(invalid());
+    }
+    let facts = ContentDigest::new(reader.text()?).map_err(|_| invalid())?;
+    let original = u32::from_be_bytes(reader.field()?.try_into().map_err(|_| invalid())?);
+    if original == 0
+        || !reader.0.is_empty()
+        || facts == ContentDigest::zero()
+        || &backlight_commitment(&facts, original) != precondition
+    {
+        return Err(invalid());
+    }
+    Ok(original)
+}
 
 fn invalid() -> ManagedLifecycleError {
     ManagedLifecycleError::Authority(

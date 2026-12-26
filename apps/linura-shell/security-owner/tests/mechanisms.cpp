@@ -144,6 +144,65 @@ void approvalNeverUnlocks()
     check(approval.state() == NativeApproval::State::Idle);
 }
 
+void backlightApprovalRejectsChangedCalibrationAndReusedProof()
+{
+    auto reviewed = scope(ApprovalPurpose::SetBacklight);
+    reviewed.request = reviewed.plan = QStringLiteral("request:v010:backlight:unit-test");
+    reviewed.display = NativeDisplayApprovalBinding{
+        QStringLiteral(
+            "LNBL-REVIEW:1\nbacklight:physical:abcd1234-1234-4567-89ab-0123456789ab:1000:2:42:"
+            "44444444-4444-4444-8444-444444444444\ndisplay:topology:"
+            "abcd1234-1234-4567-89ab-0123456789ab:1000:2:42:seat0:"
+            "33333333-3333-4333-8333-333333333333:3\n7\n70\n50\n10\n100"),
+        {},
+        1000,
+        QStringLiteral("Reduce glare"),
+        1000};
+    check(reviewed.valid() && reviewed.isDisplay() &&
+          !reviewed.requiresSessionOwnerAuthentication());
+    check(std::strcmp(reviewed.authenticationAction(), "org.linura.authority.set-backlight") == 0);
+    for (const auto &invalid : {QStringLiteral("0"), QStringLiteral("50"), QStringLiteral("09"),
+                                QStringLiteral("101"), QStringLiteral("4294967296")}) {
+        auto substituted = reviewed;
+        substituted.display->material.replace(QStringLiteral("\n70\n"),
+                                              QLatin1Char('\n') + invalid + QLatin1Char('\n'));
+        check(!substituted.valid());
+    }
+    auto changed = reviewed;
+    changed.display->material.replace(QStringLiteral("1000:2:42"), QStringLiteral("1000:3:42"));
+    check(!changed.valid());
+    changed = reviewed;
+    changed.purpose = ApprovalPurpose::ApplyDisplay;
+    check(!changed.valid());
+    changed = reviewed;
+    changed.display->decisionDigest = reviewed.reviewDigest;
+    check(!changed.valid());
+    NativeApproval approval(identity(), [] { return 100; });
+    NativeDisplayPromptStatus ready{3, 7, NativeDisplayPromptStatus::Phase::Ready};
+    check(!approval.begin(reviewed, false) && !approval.begin(reviewed, true));
+    ++ready.topology;
+    check(!approval.beginDisplay(reviewed, ready, 1000));
+    --ready.topology;
+    check(!approval.beginDisplay(reviewed, ready, 60'001));
+    check(approval.beginDisplay(reviewed, ready, 60'000));
+    check(!approval.confirmHuman(reviewed) && !approval.consume(reviewed));
+    check(approval.nativePrompt(reviewed) && approval.nativeCompleted(reviewed, true));
+    changed = reviewed;
+    changed.display->material.replace(QStringLiteral("\n10\n"), QStringLiteral("\n11\n"));
+    check(changed.valid() && changed.protectedDisplayDigest() != reviewed.protectedDisplayDigest());
+    check(!approval.consume(changed));
+    changed = reviewed;
+    changed.display->material.replace(QStringLiteral("\n50\n"), QStringLiteral("\n51\n"));
+    check(changed.valid() && !approval.consume(changed));
+    changed = reviewed;
+    changed.display->material.replace(QStringLiteral("44444444-"), QStringLiteral("55555555-"));
+    check(changed.valid() && !approval.consume(changed));
+    changed = reviewed;
+    changed.reviewDigest = reviewed.observationDigest;
+    check(changed.valid() && !approval.consume(changed));
+    check(approval.consume(reviewed) && !approval.consume(reviewed));
+}
+
 void displayApprovalRequiresItsOwnPresentedPurposeAndOriginalDeadline()
 {
     const auto lock = identity();
@@ -1090,6 +1149,7 @@ int main(int argc, char **argv)
     try {
         scopeBounds();
         approvalNeverUnlocks();
+        backlightApprovalRejectsChangedCalibrationAndReusedProof();
         displayApprovalRequiresItsOwnPresentedPurposeAndOriginalDeadline();
         transitionApprovalIsPurposeBound();
         protectiveSettingApprovalIsPurposeBound();

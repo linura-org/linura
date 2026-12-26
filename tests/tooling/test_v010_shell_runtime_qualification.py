@@ -1046,6 +1046,37 @@ class V010ShellRuntimeQualificationTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('macaddress: "$QUALIFICATION_NIC_MAC"', result.stderr)
 
+    def test_runtime_requires_installed_original_login_backlight_probe(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            self._copy_fixture(root)
+            workflow = root / ".github/workflows/v010-shell-runtime-qualification.yml"
+            text = workflow.read_text(encoding="utf-8")
+            for marker in (
+                "provision-native-session.py --backlight-absence",
+                "check-native-session.py --backlight-absence",
+                'or observed["images"] != expected',
+                'or observed["foreign_peer_refused"] is not True',
+                'or observed["unsafe_entry_refused"] is not True',
+                'or observed["outside_login_refused"] is not True',
+                'or observed["polkit_challenge_required"] is not True',
+                'or observed["single_use_inventory"] is not True',
+                'or observed["worker_exit_refused"] is not True',
+                'artifacts / "s21-backlight-images.sha256"',
+                'artifacts / "s21-backlight-events.jsonl"',
+                'artifacts / "s17-native-bootstrap-journal.log"',
+                'artifacts / "s17-native-bootstrap.json"',
+                'or observed["brightness_qualified"] is not False',
+            ):
+                with self.subTest(marker=marker):
+                    self.assertIn(marker, text)
+                    workflow.write_text(
+                        text.replace(marker, "false", 1), encoding="utf-8"
+                    )
+                    result = self._run(root)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(marker, result.stderr)
+
     def test_runtime_workflow_cannot_drop_guest_disk_growth_contract(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

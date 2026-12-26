@@ -14,6 +14,7 @@
 
 namespace Linura::SecurityOwner {
 class NativeDisplayKeptAdoptionIntent;
+class NativeDisplayFlow;
 struct NativeDisplayRestorationIntent;
 struct NativeDisplayFinalizationIntent;
 struct NativeDisplayOrdinaryReleaseIntent;
@@ -22,6 +23,14 @@ enum class NativePeerPurpose;
 struct NativeDisplayChoiceChallenge;
 
 enum class NativeObservedLockState { Unlocked, Secure, Acquiring, Releasing };
+struct NativeBacklightOwnerSample final
+{
+    QString resource, compositor, seat;
+    quint64 topologyGeneration, securityEpoch;
+    bool secure;
+    [[nodiscard]] static bool displayIdle(const NativeDisplayFlow *flow, bool retiring,
+                                          bool recoveryNotice) noexcept;
+};
 struct NativeDisplaySample final
 {
     QString resource, compositor, seat, topology, monitors;
@@ -174,6 +183,9 @@ class NativeRuntime final : public QObject
     [[nodiscard]] bool fenceSleepEntry(const QDBusMessage &received,
                                        const NativeSleepEntryIdentity &event,
                                        const NativeLockIdentity &lock);
+    // Read-only evidence from the supervisor, never a worker grant.
+    [[nodiscard]] std::optional<NativeBacklightOwnerSample>
+    observeBacklightOwner(const QDBusMessage &received);
     [[nodiscard]] std::optional<QString>
     observePowerPermission(const QDBusMessage &received, const NativeTransitionIdentity &identity);
     [[nodiscard]] bool verifyReleased(const QDBusMessage &received,

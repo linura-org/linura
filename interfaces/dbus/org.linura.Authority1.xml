@@ -26,6 +26,18 @@
     </method>
     <!-- Read-only process-retained diagnostic, scoped to a freshly observed own
          login. No current protection or successful sleep assertion. No inputs. -->
+    <!-- Read-only own-session *candidate*: exact authenticated caller, active
+         logind generation, sole native physical-looking backlight. Does not
+         prove hardware/seat lineage, safe minimum, approval or success of any
+         mutation. Any absent/ambiguous state yields a method failure. -->
+    <method name="GetOwnNativeBacklightCandidate">
+      <arg name="candidate" type="(ssuuu)" direction="out"/>
+    </method>
+    <!-- Diagnostic only. The caller must be the worker's actual parent.
+         Returns the PID only after independent, authenticated empty inventories. -->
+    <method name="ProbeOwnBacklightAbsence">
+      <arg name="worker_pid" type="u" direction="out"/>
+    </method>
     <method name="GetOwnNativeSleepGateStatus">
       <arg name="status" type="(ss)" direction="out"/>
     </method>

@@ -4,9 +4,9 @@
 //! credential; managed prepare and fresh pre-dispatch revalidation remain inward.
 use std::io::{self, Write};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use linura_authorityd::{INTERACTION_BUDGET, challenge_digest as digest, display_request};
+use crate::{INTERACTION_BUDGET, challenge_digest as digest, display_request};
 use linura_control::{ManagedApprovalChallenge, ManagedApprovalClass, TrustedHumanApproval};
 use linura_core::PrincipalId;
 use linura_linux_session::{
@@ -15,11 +15,14 @@ use linura_linux_session::{
 
 const POLL: Duration = Duration::from_millis(100);
 
-pub(crate) fn authorize(
+pub fn authorize(
     channel: &NativeSessionChannel,
     principal: &PrincipalId,
     challenge: &ManagedApprovalChallenge,
 ) -> Result<Option<TrustedHumanApproval>, String> {
+    if challenge.change_key() == linura_control::backlight_contract::NATIVE_CHANGE_KEY {
+        return Err("backlight review requires the pinned panel and original caller".into());
+    }
     let Some(request) = display_request(principal, challenge)? else {
         return Ok(None);
     };
@@ -30,7 +33,68 @@ pub(crate) fn authorize(
     )))
 }
 
-pub(crate) fn authorize_finalization(
+// A protected review is not a layout change or an implicit lock operation.
+// Both owner probes must match Control's original, settled unlocked login.
+pub(crate) fn authorize_backlight(
+    channel: &NativeSessionChannel,
+    principal: &PrincipalId,
+    challenge: &ManagedApprovalChallenge,
+) -> Result<TrustedHumanApproval, String> {
+    if challenge.change_key() != linura_control::backlight_contract::NATIVE_CHANGE_KEY
+        || challenge.principal() != principal
+        || challenge.approval_class() != ManagedApprovalClass::Administrator
+    {
+        return Err("backlight approval requires the original administrator challenge".into());
+    }
+    let scope = challenge
+        .backlight_scope()
+        .ok_or("missing backlight display binding")?;
+    let (original, minimum, maximum) = challenge
+        .backlight_levels()
+        .ok_or("missing backlight calibration")?;
+    let target = linura_core::BacklightResourceId::from_resource(challenge.resource())
+        .map_err(|error| error.to_string())?;
+    let change = linura_control::backlight_contract::ProposedBacklightChange::new(
+        target,
+        challenge.desired_value(),
+        minimum,
+        maximum,
+    )
+    .map_err(|_| "invalid backlight approval value")?;
+    let request = NativeDisplayApprovalRequest::new_backlight(
+        principal.clone(),
+        challenge.request_id().clone(),
+        challenge.plan_id().clone(),
+        digest(challenge.request_digest())?,
+        digest(challenge.observation_digest())?,
+        digest(challenge.review_digest())?,
+        scope,
+        change.target(),
+        original,
+        change.native_value(),
+        minimum,
+        maximum,
+        challenge.reason(),
+        INTERACTION_BUDGET,
+    )?;
+    let revalidate = || {
+        let deadline = Instant::now() + request.remaining()?.min(Duration::from_secs(2));
+        if channel.observe_backlight_owner_before(&scope.lock, deadline)? != *scope {
+            return Err("protected backlight owner or display scope changed".to_owned());
+        }
+        request.remaining()?;
+        Ok(())
+    };
+    revalidate()?;
+    complete_native(channel, &request)?;
+    revalidate()?;
+    Ok(TrustedHumanApproval::from_authorized_challenge(
+        principal.clone(),
+        challenge,
+    ))
+}
+
+pub fn authorize_finalization(
     channel: &NativeSessionChannel,
     principal: &PrincipalId,
     challenge: &linura_control::OriginalDisplayFinalizationChallenge,
@@ -68,7 +132,7 @@ pub(crate) fn authorize_finalization(
     ))
 }
 
-pub(crate) fn authorize_ordinary_release(
+pub fn authorize_ordinary_release(
     channel: &NativeSessionChannel,
     principal: &PrincipalId,
     challenge: &linura_control::OrdinaryDisplayReleaseChallenge,
@@ -104,7 +168,7 @@ pub(crate) fn authorize_ordinary_release(
     ))
 }
 
-pub(crate) fn authorize_kept_adoption(
+pub fn authorize_kept_adoption(
     channel: &NativeSessionChannel,
     principal: &PrincipalId,
     review: &linura_control::KeptDisplayAdoptionReview,
@@ -140,7 +204,7 @@ pub(crate) fn authorize_kept_adoption(
     ))
 }
 
-pub(crate) fn authorize_kept_predecessor_retirement(
+pub fn authorize_kept_predecessor_retirement(
     channel: &NativeSessionChannel,
     principal: &PrincipalId,
     review: &linura_control::KeptPredecessorRetirementApproval<'_>,

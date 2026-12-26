@@ -293,6 +293,13 @@
       <arg name="confirm" type="b" direction="in"/>
       <arg name="phase" type="u" direction="out"/>
     </method>
+    <!-- Read-only supervisor observation. An authenticated
+         Authority1 sender receives a fresh, exact native login/owner invocation
+         identity. This neither proves physical backlight lineage nor provides
+         a dispatch permit, physical calibration or session-side write. -->
+    <method name="ObserveBacklightOwner">
+      <arg name="observation" type="(stssttb)" direction="out"/>
+    </method>
     <method name="ObservePowerPermission">
       <arg name="resource" type="s" direction="in"/>
       <arg name="observation" type="(sst)" direction="out"/>

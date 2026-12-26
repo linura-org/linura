@@ -43,17 +43,26 @@ pub struct DispatchPermit {
     state_version: u64,
     binding_digest: ContentDigest,
     authority_use_digest: ContentDigest,
+    backlight: Option<Box<crate::backlight_contract::BacklightReservation>>,
 }
 
 impl DispatchPermit {
-    fn from_commit(commit: HandoffCommit) -> Self {
+    fn from_commit(
+        commit: HandoffCommit,
+        backlight: Option<Box<crate::backlight_contract::BacklightReservation>>,
+    ) -> Self {
         Self {
             transaction_id: commit.transaction_id,
             generation: commit.generation,
             state_version: commit.state_version,
             binding_digest: commit.binding_digest,
             authority_use_digest: commit.authority_use_digest,
+            backlight,
         }
+    }
+
+    pub(crate) fn backlight(&self) -> Option<&crate::backlight_contract::BacklightReservation> {
+        self.backlight.as_deref()
     }
 
     #[must_use]
@@ -132,6 +141,7 @@ enum RecoveryApproval {
     Existing(Option<ApprovalEvidenceId>),
     OnDemand(FreshRecoveryApproval),
     ObserveOnly,
+    InconclusiveBacklight,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -170,6 +180,36 @@ pub struct DurableAuthorityCandidate {
 }
 
 impl DurableAuthorityCandidate {
+    pub(crate) fn refreshes_backlight(&self, before: &Self) -> bool {
+        self.observation.sequence > before.observation.sequence
+            && self.observation.observed_at_unix_ms >= before.observation.observed_at_unix_ms
+            && self
+                .backlight_safety()
+                .is_some_and(|safety| Some(safety) == before.backlight_safety())
+    }
+
+    pub(crate) fn backlight_baseline(
+        &self,
+        principal: PrincipalId,
+    ) -> Result<linura_transaction::RetainedRequest, DurableAuthorityError> {
+        let (facts, original) = backlight_precondition_material(&self.plan, &self.observation)?;
+        let record = crate::retained_request::backlight_record(
+            principal,
+            &self.request_digest,
+            &facts,
+            original,
+        )
+        .map_err(|_| DurableAuthorityError::AuthorityChanged)?;
+        if record.digest() != &self.precondition_digest {
+            return Err(DurableAuthorityError::AuthorityChanged);
+        }
+        Ok(record)
+    }
+
+    pub(crate) fn backlight_safety(&self) -> Option<crate::backlight_contract::BacklightSafety> {
+        crate::backlight_contract::BacklightSafety::read(&self.observation)
+    }
+
     pub(crate) fn display_checkpoint_observation(&self) -> &ObservationEnvelope {
         &self.observation
     }
@@ -473,6 +513,7 @@ where
     transactions: S,
     authority_signer: TransactionAuthoritySigner,
     last_authority_unix_ms: u64,
+    backlight_trust: crate::backlight_contract::BacklightTrust,
 }
 
 impl<S> DurableAuthorityControl<S>
@@ -585,6 +626,7 @@ where
             transactions: store,
             authority_signer,
             last_authority_unix_ms: 0,
+            backlight_trust: Default::default(),
         };
         control.abort_prepared_after_restart()?;
         Ok(control)
@@ -635,6 +677,53 @@ where
         )
     }
 
+    // A cached envelope can still be within its general freshness window
+    // after approval or dispatch. Require a sample from this read as well.
+    pub(crate) fn current_candidate(
+        &mut self,
+        previews: &mut PlanPreviewControl,
+        principal: AuthenticatedPrincipal,
+        actor: Actor,
+        request: PlanDesiredStateRequest,
+    ) -> Result<(linura_planner::ReconciliationPlan, ObservationEnvelope), DurableAuthorityError>
+    {
+        if request.provider.as_str() != crate::backlight_contract::PROVIDER {
+            return Ok(previews.authority_candidate(principal, actor, request)?);
+        }
+        let started = self.authority_now_unix_ms()?;
+        let (plan, observation) = previews.authority_candidate(principal, actor, request)?;
+        if observation.observed_at_unix_ms < started {
+            return Err(DurableAuthorityError::AuthorityChanged);
+        }
+        observation
+            .require_current(self.authority_now_unix_ms()?)
+            .map_err(|error| DurableAuthorityError::Preview(error.to_string()))?;
+        Ok((plan, observation))
+    }
+
+    #[cfg(any(test, feature = "s21-backlight-storage-fixture"))]
+    pub(crate) fn install_backlight_fixture_trust(&mut self) {
+        self.backlight_trust = crate::backlight_contract::BacklightTrust::fixture();
+    }
+
+    // Policy and an observer cannot enroll hardware. Resolve the generation
+    // and independently re-probe recovery before each durable transition.
+    fn require_backlight_enrollment(
+        &mut self,
+        observation: &ObservationEnvelope,
+    ) -> Result<(), DurableAuthorityError> {
+        if observation.provider.as_str() != crate::backlight_contract::PROVIDER {
+            return Ok(());
+        }
+        let now = self.authority_now_unix_ms()?;
+        if !self.backlight_trust.check(observation, now)
+            || self.authority_now_unix_ms()? > observation_expires_at_unix_ms(observation)?
+        {
+            return Err(DurableAuthorityError::AuthorityChanged);
+        }
+        Ok(())
+    }
+
     fn candidate_inner(
         &mut self,
         previews: &mut PlanPreviewControl,
@@ -644,12 +733,18 @@ where
         risk_floor: Option<TrustedRiskFloor>,
         protective: Option<crate::protective_lock_execution::ProtectiveLockContext>,
     ) -> Result<DurableAuthorityCandidate, DurableAuthorityError> {
+        if request.provider.as_str() == crate::backlight_contract::PROVIDER
+            && !crate::backlight_contract::original_subject_matches(&principal, &request.resource)
+        {
+            return Err(DurableAuthorityError::CandidateBlocked);
+        }
         let request_digest = digest_request(&request)?;
         let (plan, observation) = if let Some(context) = &protective {
             previews.protective_authority_candidate(principal.clone(), actor, request, context)?
         } else {
-            previews.authority_candidate(principal.clone(), actor, request)?
+            self.current_candidate(previews, principal.clone(), actor, request)?
         };
+        self.require_backlight_enrollment(&observation)?;
         Self::review_candidate(
             principal,
             request_digest,
@@ -709,7 +804,12 @@ where
         {
             return Err(DurableAuthorityError::CandidateBlocked);
         }
-        let precondition_digest = digest_plan_precondition(&plan)?;
+        let precondition_digest = digest_plan_precondition(&plan, &observation)?;
+        if plan.provider.as_str() == crate::backlight_contract::PROVIDER {
+            crate::backlight_contract::BacklightSafety::read(&observation)
+                .and_then(|safety| safety.change(&plan))
+                .ok_or(DurableAuthorityError::AuthorityChanged)?;
+        }
         let observation_digest = digest_observation(&observation)?;
         let review_digest = digest_review(&review)?;
 
@@ -735,6 +835,7 @@ where
         approver: &PolicyAuthenticatedApprover,
         expires_at_unix_seconds: u64,
     ) -> Result<crate::PolicyApprovalEvidence, DurableAuthorityError> {
+        self.require_backlight_enrollment(&candidate.observation)?;
         self.approvals
             .issue(
                 request_id,
@@ -779,6 +880,7 @@ where
         approval_evidence_id: Option<ApprovalEvidenceId>,
         settings: Option<&crate::ProtectiveLockSettingsControl>,
     ) -> Result<PreparedDurableAuthority, DurableAuthorityError> {
+        self.require_backlight_enrollment(&candidate.observation)?;
         let now_unix_ms = self.authority_now_unix_ms()?;
         let binding = self.revalidate_and_bind(
             &candidate,
@@ -870,6 +972,7 @@ where
         {
             return Err(DurableAuthorityError::AuthorityChanged);
         }
+        self.require_backlight_enrollment(&prepared.candidate.observation)?;
         let now_unix_ms = self.authority_now_unix_ms()?;
         let current = self.revalidate_and_bind(
             &prepared.candidate,
@@ -896,9 +999,50 @@ where
             now_unix_ms,
             expires_at_unix_ms,
         )?;
+        let backlight =
+            if prepared.candidate.plan.provider.as_str() == crate::backlight_contract::PROVIDER {
+                Some(Box::new(
+                    crate::backlight_contract::BacklightReservation::review(
+                        &prepared.candidate.plan,
+                        &prepared.candidate.observation,
+                        current.trusted_risk(),
+                        now_unix_ms,
+                        expires_at_unix_ms,
+                    )
+                    .ok_or(DurableAuthorityError::AuthorityChanged)?,
+                ))
+            } else {
+                None
+            };
+        // A store error can mean loss of the acknowledgement after durable
+        // reservation. Burn this local attempt before crossing that boundary.
+        if backlight.is_some() {
+            prepared.handed_off = true;
+        }
         let commit = self.transactions.handoff(&handoff)?;
         prepared.handed_off = true;
-        Ok(DispatchPermit::from_commit(commit))
+        if backlight.is_some() {
+            let spent = TransactionSnapshot {
+                state: TransactionState::Indeterminate,
+                state_version: durable
+                    .state_version
+                    .checked_add(1)
+                    .ok_or(DurableAuthorityError::AuthorityChanged)?,
+                ..durable
+            };
+            if commit.transaction_id != spent.transaction_id
+                || commit.state_version != spent.state_version
+                || commit.generation != spent.current_generation
+                || commit.binding_digest != spent.binding_digest
+                || &commit.authority_use_digest != handoff.authority_use_digest()
+                || self.transactions.indeterminate_handoff_digest(&spent)?
+                    != commit.authority_use_digest
+                || !(now_unix_ms..expires_at_unix_ms).contains(&self.authority_now_unix_ms()?)
+            {
+                return Err(DurableAuthorityError::AuthorityChanged);
+            }
+        }
+        Ok(DispatchPermit::from_commit(commit, backlight))
     }
 
     /// Fail closed across a process restart before the ambiguity boundary.
@@ -987,6 +1131,55 @@ where
             RecoveryApproval::ObserveOnly,
             Some(risk_floor),
         )
+    }
+
+    /// Persist disagreement with independent readback even if the current
+    /// control observation happens to match. Never upgrade it to verification.
+    pub(crate) fn record_backlight_disagreement(
+        &mut self,
+        previews: &mut PlanPreviewControl,
+        principal: AuthenticatedPrincipal,
+        actor: Actor,
+        request: PlanDesiredStateRequest,
+    ) -> Result<(), DurableAuthorityError> {
+        if request.provider.as_str() != crate::backlight_contract::PROVIDER {
+            return Err(DurableAuthorityError::AuthorityChanged);
+        }
+        match self.recover_indeterminate_inner(
+            previews,
+            principal,
+            actor,
+            request,
+            RecoveryApproval::InconclusiveBacklight,
+            None,
+        )? {
+            DurableRecoveryOutcome::StillIndeterminate(_) => Ok(()),
+            _ => Err(DurableAuthorityError::AuthorityChanged),
+        }
+    }
+
+    fn retain_ambiguity(
+        &mut self,
+        snapshot: &TransactionSnapshot,
+        observation: &ObservationEnvelope,
+        observation_digest: ContentDigest,
+    ) -> Result<DurableRecoveryOutcome, DurableAuthorityError> {
+        let authorized_at_unix_ms = self.authority_now_unix_ms()?;
+        observation
+            .require_current(authorized_at_unix_ms)
+            .map_err(|error| DurableAuthorityError::Preview(error.to_string()))?;
+        let recovery = self.authority_signer.authorize_recovery(
+            snapshot,
+            RecoveryResolution::Ambiguous { observation_digest },
+            authorized_at_unix_ms,
+            observation_expires_at_unix_ms(observation)?,
+        )?;
+        match self.transactions.recover(&recovery)? {
+            RecoveryOutcome::StillIndeterminate(snapshot) => {
+                Ok(DurableRecoveryOutcome::StillIndeterminate(snapshot))
+            }
+            _ => Err(DurableAuthorityError::AuthorityChanged),
+        }
     }
 
     /// Recover using approval authority bound to the exact fresh recovery candidate.
@@ -1215,21 +1408,65 @@ where
         let request_digest = anchor.request_digest.clone();
         let protective_recovery =
             crate::protective_lock_execution::retained_protective_request(&principal, &request);
-        if protective_recovery && !matches!(&approval, RecoveryApproval::ObserveOnly) {
+        let backlight_recovery = request.provider.as_str() == crate::backlight_contract::PROVIDER;
+        if backlight_recovery
+            && !crate::backlight_contract::original_subject_matches(&principal, &request.resource)
+        {
+            return Err(DurableAuthorityError::AuthorityChanged);
+        }
+        if (protective_recovery || backlight_recovery)
+            && !matches!(
+                &approval,
+                RecoveryApproval::ObserveOnly | RecoveryApproval::InconclusiveBacklight
+            )
+        {
             return Err(DurableAuthorityError::AuthorityChanged);
         }
         let (plan, observation) = if protective_recovery {
             previews.protective_recovery_candidate(principal.clone(), actor, request)?
         } else {
-            previews.authority_candidate(principal.clone(), actor, request)?
+            self.current_candidate(previews, principal.clone(), actor, request)?
         };
         observation
             .validate(&plan.provider, &plan.resource, &plan.observation_capability)
             .map_err(|error| DurableAuthorityError::Preview(error.to_string()))?;
         let observation_digest = digest_observation(&observation)?;
 
+        if backlight_recovery {
+            let mismatch = match self
+                .require_backlight_enrollment(&observation)
+                .and_then(|()| digest_plan_precondition(&plan, &observation))
+            {
+                Ok(digest) => {
+                    plan.status == linura_planner::PlanStatus::NoChange
+                        && digest != anchor.precondition_digest
+                }
+                Err(DurableAuthorityError::AuthorityChanged) => true,
+                Err(error) => return Err(error),
+            };
+            if mismatch || matches!(approval, RecoveryApproval::InconclusiveBacklight) {
+                // A fresh but unsafe read consumes the direct handoff tail.
+                // A subsequent matching value must not erase the disagreement.
+                self.indeterminate_handoff_digest(&anchor.snapshot)?;
+                return self.retain_ambiguity(&anchor.snapshot, &observation, observation_digest);
+            }
+        }
         match plan.status {
             linura_planner::PlanStatus::NoChange => {
+                // A later matching value cannot erase an intervening
+                // ambiguous observation. Only a direct, authenticated
+                // handoff -> verification transition retains that lineage.
+                let backlight_spend = if backlight_recovery {
+                    let digest = self
+                        .transactions
+                        .indeterminate_handoff_digest(&anchor.snapshot)?;
+                    if digest == ContentDigest::zero() {
+                        return Err(DurableAuthorityError::AuthorityChanged);
+                    }
+                    Some((anchor.snapshot.state_version, digest))
+                } else {
+                    None
+                };
                 observation
                     .require_current(self.authority_now_unix_ms()?)
                     .map_err(|error| DurableAuthorityError::Preview(error.to_string()))?;
@@ -1253,6 +1490,21 @@ where
                 let outcome = self.transactions.recover(&recovery)?;
                 match outcome {
                     RecoveryOutcome::Verified(snapshot) => {
+                        if let Some(spend) = backlight_spend {
+                            let expected = TransactionSnapshot {
+                                state: TransactionState::Verified,
+                                state_version: spend
+                                    .0
+                                    .checked_add(1)
+                                    .ok_or(DurableAuthorityError::AuthorityChanged)?,
+                                ..anchor.snapshot.clone()
+                            };
+                            if snapshot != expected
+                                || self.transactions.verified_handoff_digest(&snapshot)? != spend
+                            {
+                                return Err(DurableAuthorityError::AuthorityChanged);
+                            }
+                        }
                         let material = self
                             .transactions
                             .verified_commit_material(&snapshot.transaction_id)?;
@@ -1275,7 +1527,7 @@ where
                 }
             }
             linura_planner::PlanStatus::ChangeProposed => {
-                let precondition_digest = digest_plan_precondition(&plan)?;
+                let precondition_digest = digest_plan_precondition(&plan, &observation)?;
                 if precondition_digest != anchor.precondition_digest {
                     observation
                         .require_current(self.authority_now_unix_ms()?)
@@ -1302,22 +1554,11 @@ where
                 }
 
                 if matches!(&approval, RecoveryApproval::ObserveOnly) {
-                    let authorized_at_unix_ms = self.authority_now_unix_ms()?;
-                    observation
-                        .require_current(authorized_at_unix_ms)
-                        .map_err(|error| DurableAuthorityError::Preview(error.to_string()))?;
-                    let recovery = self.authority_signer.authorize_recovery(
+                    return self.retain_ambiguity(
                         &anchor.snapshot,
-                        RecoveryResolution::Ambiguous { observation_digest },
-                        authorized_at_unix_ms,
-                        observation_expires_at_unix_ms(&observation)?,
-                    )?;
-                    return match self.transactions.recover(&recovery)? {
-                        RecoveryOutcome::StillIndeterminate(snapshot) => {
-                            Ok(DurableRecoveryOutcome::StillIndeterminate(snapshot))
-                        }
-                        _ => Err(DurableAuthorityError::AuthorityChanged),
-                    };
+                        &observation,
+                        observation_digest,
+                    );
                 }
 
                 let classification = classify_candidate_risk(&plan, risk_floor);
@@ -1368,7 +1609,7 @@ where
                     protective: None,
                 };
                 let approval_evidence_id = match &approval {
-                    RecoveryApproval::ObserveOnly => {
+                    RecoveryApproval::ObserveOnly | RecoveryApproval::InconclusiveBacklight => {
                         return Err(DurableAuthorityError::AuthorityChanged);
                     }
                     RecoveryApproval::Existing(existing) => existing.clone(),
@@ -1498,6 +1739,43 @@ where
             return Err(DurableAuthorityError::RecoveryRequestMismatch);
         }
         Ok(anchor.snapshot)
+    }
+
+    pub(crate) fn backlight_precondition(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        request: &PlanDesiredStateRequest,
+    ) -> Result<ContentDigest, DurableAuthorityError> {
+        let snapshot = self.matching_request_snapshot(principal, request)?;
+        let anchor = self
+            .transactions
+            .recovery_anchor(&snapshot.transaction_id)?;
+        if anchor.snapshot != snapshot || anchor.request_digest != digest_request(request)? {
+            return Err(DurableAuthorityError::AuthorityChanged);
+        }
+        Ok(anchor.precondition_digest)
+    }
+
+    pub(crate) fn check_backlight_scope(
+        &mut self,
+        principal: &AuthenticatedPrincipal,
+        request: &PlanDesiredStateRequest,
+        plan: &linura_planner::ReconciliationPlan,
+        observation: &ObservationEnvelope,
+    ) -> Result<(), DurableAuthorityError> {
+        self.require_backlight_enrollment(observation)?;
+        let snapshot = self.matching_request_snapshot(principal, request)?;
+        let anchor = self
+            .transactions
+            .recovery_anchor(&snapshot.transaction_id)?;
+        if anchor.snapshot != snapshot
+            || anchor.precondition_digest != digest_plan_precondition(plan, observation)?
+            || self.verified_handoff_digest(&snapshot)?.1 == ContentDigest::zero()
+            || self.authority_now_unix_ms()? > observation_expires_at_unix_ms(observation)?
+        {
+            return Err(DurableAuthorityError::AuthorityChanged);
+        }
+        Ok(())
     }
 
     pub(crate) fn indeterminate_handoff_digest(
@@ -2024,9 +2302,59 @@ pub(crate) fn digest_request(
     digest.finish()
 }
 
+fn backlight_precondition_material(
+    plan: &linura_planner::ReconciliationPlan,
+    observation: &ObservationEnvelope,
+) -> Result<(ContentDigest, u32), DurableAuthorityError> {
+    let safety = crate::backlight_contract::BacklightSafety::read(observation)
+        .ok_or(DurableAuthorityError::AuthorityChanged)?;
+    let mut digest = CanonicalHasher::new("linura.control.backlight-precondition.v2")?;
+    digest.text(plan.provider.as_str())?;
+    digest.text(plan.resource.as_str())?;
+    digest.text(plan.observation_capability.as_str())?;
+    digest.text(safety.enrollment.as_str())?;
+    digest.text(&safety.hardware.to_hex())?;
+    digest.text(safety.recovery.as_str())?;
+    digest.text(
+        safety
+            .owner
+            .lock
+            .resource_id()
+            .map_err(|_| DurableAuthorityError::AuthorityChanged)?
+            .as_str(),
+    )?;
+    digest.text(
+        safety
+            .owner
+            .topology
+            .resource_id()
+            .map_err(|_| DurableAuthorityError::AuthorityChanged)?
+            .as_str(),
+    )?;
+    digest.number(safety.owner.security_epoch)?;
+    digest.number(u64::from(safety.owner.secure))?;
+    digest.text(safety.scope.as_str())?;
+    digest.number(u64::from(safety.minimum))?;
+    digest.number(u64::from(safety.maximum))?;
+    digest.number(u64::from(safety.original))?;
+    // A no-change plan proves the exact requested value. Only in that
+    // case may the live level differ from the original baseline.
+    if plan.status != linura_planner::PlanStatus::NoChange && safety.current != safety.original {
+        digest.number(u64::from(safety.current))?;
+    }
+    Ok((digest.finish()?, safety.original))
+}
+
 fn digest_plan_precondition(
     plan: &linura_planner::ReconciliationPlan,
+    observation: &ObservationEnvelope,
 ) -> Result<ContentDigest, DurableAuthorityError> {
+    if plan.provider.as_str() == crate::backlight_contract::PROVIDER {
+        let (facts, original) = backlight_precondition_material(plan, observation)?;
+        return Ok(crate::retained_request::backlight_commitment(
+            &facts, original,
+        ));
+    }
     let mut digest = CanonicalHasher::new("linura.control.plan-precondition.v1")?;
     digest.text(plan.provider.as_str())?;
     digest.text(plan.resource.as_str())?;
@@ -2051,14 +2379,35 @@ fn digest_plan_precondition(
 pub(crate) fn digest_observation(
     observation: &ObservationEnvelope,
 ) -> Result<ContentDigest, DurableAuthorityError> {
-    let mut digest = CanonicalHasher::new("linura.control.observation.v1")?;
+    digest_envelope(observation, true)
+}
+
+/// Compare material facts across fresh reads while retaining the complete
+/// timestamped, sequenced digest for durable authority.
+pub(crate) fn digest_backlight_facts(
+    observation: &ObservationEnvelope,
+) -> Result<ContentDigest, DurableAuthorityError> {
+    digest_envelope(observation, false)
+}
+
+fn digest_envelope(
+    observation: &ObservationEnvelope,
+    include_sample: bool,
+) -> Result<ContentDigest, DurableAuthorityError> {
+    let mut digest = CanonicalHasher::new(if include_sample {
+        "linura.control.observation.v1"
+    } else {
+        "linura.control.backlight-display-facts.v1"
+    })?;
     digest.text(observation.provider.as_str())?;
     digest.text(observation.resource.as_str())?;
     digest.text(observation.capability.as_str())?;
     digest.text(observation.authority.as_str())?;
-    digest.number(observation.observed_at_unix_ms)?;
-    digest.number(observation.valid_for_ms)?;
-    digest.number(observation.sequence)?;
+    if include_sample {
+        digest.number(observation.observed_at_unix_ms)?;
+        digest.number(observation.valid_for_ms)?;
+        digest.number(observation.sequence)?;
+    }
     digest.number(
         u64::try_from(observation.attributes.len())
             .map_err(|_| DurableAuthorityError::DigestFieldTooLarge)?,
@@ -2190,10 +2539,19 @@ fn digest_authority_use(
 fn observation_expires_at_unix_ms(
     observation: &ObservationEnvelope,
 ) -> Result<u64, DurableAuthorityError> {
-    observation
+    let end = observation
         .observed_at_unix_ms
         .checked_add(observation.valid_for_ms)
-        .ok_or(DurableAuthorityError::ClockUnavailable)
+        .ok_or(DurableAuthorityError::ClockUnavailable)?;
+    // The transaction store accepts the last millisecond inclusively.
+    // Backlight calibration and independent recovery end exclusively.
+    if observation.provider.as_str() == crate::backlight_contract::PROVIDER {
+        return end
+            .checked_sub(1)
+            .filter(|last| *last >= observation.observed_at_unix_ms)
+            .ok_or(DurableAuthorityError::AuthorityChanged);
+    }
+    Ok(end)
 }
 
 fn exclusive_seconds_to_last_valid_unix_ms(
@@ -2252,6 +2610,32 @@ fn verified_commit_digests(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backlight_recovery_ends_before_the_exclusive_hardware_deadline() {
+        use crate::backlight_contract::{OBSERVATION, PROVIDER, software};
+        let mut observation = ObservationEnvelope {
+            provider: linura_core::ProviderId::new(PROVIDER)
+                .unwrap_or_else(|e| unreachable!("{e}")),
+            resource: software::target()
+                .resource_id()
+                .unwrap_or_else(|e| unreachable!("{e}")),
+            capability: linura_core::CapabilityId::new(OBSERVATION)
+                .unwrap_or_else(|e| unreachable!("{e}")),
+            authority: linura_observation::ObservationAuthority::SyntheticTest,
+            observed_at_unix_ms: 100,
+            valid_for_ms: 20,
+            sequence: 1,
+            attributes: Default::default(),
+        };
+        assert_eq!(observation_expires_at_unix_ms(&observation).ok(), Some(119));
+        observation.valid_for_ms = 0;
+        assert!(observation_expires_at_unix_ms(&observation).is_err());
+        observation.valid_for_ms = 20;
+        observation.provider =
+            linura_core::ProviderId::new("other-provider").unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(observation_expires_at_unix_ms(&observation).ok(), Some(120));
+    }
 
     #[test]
     fn approval_expiry_seconds_remain_exclusive_when_sealed_as_milliseconds() {

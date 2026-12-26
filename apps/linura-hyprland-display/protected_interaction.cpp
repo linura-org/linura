@@ -27,6 +27,7 @@ bool ProtectedInteraction::validScope(const Scope &scope, ClockSample clock)
         maximum = DecisionWindowMs;
         break;
     case Purpose::Apply:
+    case Purpose::SetBacklight:
     case Purpose::Recovery:
     case Purpose::Finalization:
     case Purpose::OrdinaryRelease:
@@ -49,6 +50,7 @@ std::optional<ProtectedInteraction> ProtectedInteraction::start(Scope scope, con
                                                                 std::uint64_t epoch)
 {
     if (!validScope(scope, clock) ||
+        (scope.purpose == Purpose::SetBacklight && sample.coverage != Coverage::Unlocked) ||
         (scope.keptAdoption && scope.keptAdoption->securityEpoch != sample.securityEpoch) ||
         epoch == 0 || epoch >= std::numeric_limits<std::uint64_t>::max() - 1 ||
         sample.generation == 0 || sample.generation == std::numeric_limits<std::uint64_t>::max() ||
