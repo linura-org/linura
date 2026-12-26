@@ -149,7 +149,8 @@ const QDBusArgument &operator>>(const QDBusArgument &wire, NativePowerPermission
 std::optional<NativeApprovalScope> NativeApprovalWire::scope() const
 {
     if (purpose > 7 &&
-        purpose != static_cast<quint32>(ApprovalPurpose::AuthenticateNetworkCredential))
+        purpose != static_cast<quint32>(ApprovalPurpose::AuthenticateNetworkCredential) &&
+        purpose != static_cast<quint32>(ApprovalPurpose::AuthenticateNetworkRadio))
         return std::nullopt;
     const bool power = purpose >= 2 && purpose <= 5;
     const auto transition = power ? NativeTransitionIdentity::parse(resource) : std::nullopt;

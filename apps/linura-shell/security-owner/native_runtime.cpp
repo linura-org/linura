@@ -73,6 +73,14 @@ class NativeRuntime::Impl final
         quint64 spentAtBootMs = 0;
         NetworkInputLifetime input;
     };
+    struct RadioProof final
+    {
+        NativeApprovalScope approval;
+        NativePeerIdentity control;
+        NativePeerIdentity networkManager;
+        quint64 spentAtBootMs = 0;
+        NetworkInputLifetime input;
+    };
 
     NativeRuntime &owner;
     std::optional<PeerGuard> peers;
@@ -90,6 +98,9 @@ class NativeRuntime::Impl final
     bool displayRecoveryNotice = false;
     std::unique_ptr<NativeNetworkSecretAgent> networkAgent;
     std::optional<NetworkProof> networkProof;
+    // A consumed original-session *human consent*, not Control's durable
+    // DispatchPermit. Nothing can dispatch from this proof by itself.
+    std::optional<RadioProof> radioProof;
     std::optional<NativePeerIdentity> networkControlPeer;
     NetworkInputLifetime networkInput;
 
@@ -557,6 +568,20 @@ bool NativeRuntime::initialize(NativeStartup startup)
             if (rollback || expired || !impl_->networkInputCurrent(impl_->networkProof->input))
                 impl_->networkProof.reset();
         }
+        if (impl_->radioProof) {
+            const bool rollback = now < impl_->radioProof->spentAtBootMs;
+            const bool expired = !rollback && now - impl_->radioProof->spentAtBootMs >= 10'000;
+            const bool replaced =
+                !impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval,
+                                            impl_->radioProof->control) ||
+                !impl_->peers->stillCurrent(NativePeerPurpose::NetworkManagerDaemon,
+                                            impl_->radioProof->networkManager);
+            if (rollback || expired || replaced ||
+                !impl_->networkInputCurrent(impl_->radioProof->input) ||
+                impl_->independentState() != NativeCompositorLockState::Locked ||
+                impl_->protocol->inspect() != LockMechanism::State::Secure)
+                impl_->radioProof.reset();
+        }
         if (impl_->networkControlPeer &&
             (!impl_->networkAgent->active() || !impl_->networkInputCurrent(impl_->networkInput) ||
              !impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval,
@@ -854,7 +879,7 @@ bool NativeRuntime::armDisplayApproval(const QDBusMessage &received,
                                        const NativeApprovalScope &scope)
 {
     const auto peer = impl_->caller(received, NativePeerPurpose::ControlApproval);
-    if (!peer || impl_->networkProof || impl_->networkControlPeer ||
+    if (!peer || impl_->radioProof || impl_->networkProof || impl_->networkControlPeer ||
         (scope.purpose != ApprovalPurpose::ApplyDisplay &&
          scope.purpose != ApprovalPurpose::SetBacklight &&
          scope.purpose != ApprovalPurpose::RestoreOriginalDisplay &&
@@ -1055,7 +1080,8 @@ bool NativeRuntime::armApproval(const QDBusMessage &received, const NativeApprov
     const auto peer = impl_->caller(received, NativePeerPurpose::ControlApproval);
     if (!peer)
         return runtimeUnavailable("native-owner-arm-denied reason=peer\n");
-    if (impl_->approvalScope || impl_->networkProof || impl_->networkControlPeer)
+    if (impl_->approvalScope || impl_->radioProof || impl_->networkProof ||
+        impl_->networkControlPeer)
         return runtimeUnavailable("native-owner-arm-denied reason=pending\n");
     if (impl_->displayRetiring || (impl_->display && impl_->display->fenced()))
         return runtimeUnavailable("native-owner-arm-denied reason=display\n");
@@ -1159,12 +1185,33 @@ bool NativeRuntime::consumeApproval(const QDBusMessage &received, const NativeAp
             return false;
         impl_->networkProof = Impl::NetworkProof{
             scope, *peer, now, {impl_->approvalInputGeneration, impl_->approvalProofGeneration}};
+    } else if (scope.purpose == ApprovalPurpose::AuthenticateNetworkRadio) {
+        // Bind native consent to the same authenticated Control and the live
+        // *supervised* NM daemon. The eventual radio sender must separately
+        // consume Control's spent durable grant, fresh native policy and
+        // independent offline-recovery proof; this consent grants none.
+        const auto manager = impl_->peers->namedPeer(NativePeerPurpose::NetworkManagerDaemon);
+        const quint64 now = NativeApproval::nativeBootTimeClock()();
+        if (!manager || now == std::numeric_limits<quint64>::max() || impl_->radioProof ||
+            impl_->networkProof ||
+            !impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, *peer) ||
+            impl_->independentState() != NativeCompositorLockState::Locked ||
+            impl_->protocol->inspect() != LockMechanism::State::Secure)
+            return false;
+        const NetworkInputLifetime input{impl_->approvalInputGeneration,
+                                         impl_->approvalProofGeneration};
+        if (!input.current(impl_->backend->protectedInputGeneration(),
+                           impl_->backend->protectedInteractionGeneration(),
+                           impl_->backend->protectedInputFocused()))
+            return false;
+        impl_->radioProof = Impl::RadioProof{scope, *peer, *manager, now, input};
     }
     impl_->approvalScope.reset();
     impl_->approvalPeer.reset();
     if (scope.purpose == ApprovalPurpose::EnableProtectiveLock ||
         scope.purpose == ApprovalPurpose::RevokeProtectiveLock ||
-        scope.purpose == ApprovalPurpose::AuthenticateNetworkCredential)
+        scope.purpose == ApprovalPurpose::AuthenticateNetworkCredential ||
+        scope.purpose == ApprovalPurpose::AuthenticateNetworkRadio)
         impl_->refreshPresentation(); // Authentication emitted before runtime scope retirement.
     return true;
 }
@@ -2425,6 +2472,8 @@ void NativeRuntime::cancelApproval(const QDBusMessage &received)
     const auto peer = impl_->caller(received, NativePeerPurpose::ControlApproval);
     if (peer && peer == impl_->approvalPeer)
         impl_->clearApproval();
+    if (peer && impl_->radioProof && impl_->radioProof->control == *peer)
+        impl_->radioProof.reset();
 }
 
 bool NativeRuntime::exportNativeEndpoint()

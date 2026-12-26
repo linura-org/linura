@@ -46,6 +46,7 @@ enum class ApprovalPurpose {
     RetireKeptPredecessor = 15,
     SetBacklight = 16,
     AuthenticateNetworkCredential = 32,
+    AuthenticateNetworkRadio = 33,
 };
 
 // Exact read-only projection of the native target and the original unlocked

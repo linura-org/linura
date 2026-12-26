@@ -233,6 +233,7 @@ bool NativeApprovalScope::valid() const
     const bool setting = purpose == ApprovalPurpose::EnableProtectiveLock ||
                          purpose == ApprovalPurpose::RevokeProtectiveLock;
     const bool network = purpose == ApprovalPurpose::AuthenticateNetworkCredential;
+    const bool radio = purpose == ApprovalPurpose::AuthenticateNetworkRadio;
     if (power) {
         if (!transition || transition->lock != lock)
             return false;
@@ -261,7 +262,8 @@ bool NativeApprovalScope::valid() const
         }
     } else if (transition)
         return false;
-    const QString prefix = network ? QStringLiteral("request:v010:network-credential:")
+    const QString prefix = radio     ? QStringLiteral("request:v010:network-radio:")
+                           : network ? QStringLiteral("request:v010:network-credential:")
                            : purpose == ApprovalPurpose::SetBacklight
                                ? QStringLiteral("request:v010:backlight:")
                            : purpose == ApprovalPurpose::RetireKeptPredecessor
@@ -308,6 +310,7 @@ bool NativeApprovalScope::valid() const
     case ApprovalPurpose::RetireKeptPredecessor:
     case ApprovalPurpose::SetBacklight:
     case ApprovalPurpose::AuthenticateNetworkCredential:
+    case ApprovalPurpose::AuthenticateNetworkRadio:
         return true;
     }
     return false;
@@ -352,6 +355,8 @@ const char *NativeApprovalScope::authenticationAction() const noexcept
         return "org.linura.authority.revert-display-layout";
     case ApprovalPurpose::AuthenticateNetworkCredential:
         return "org.linura.authority.use-network-credential";
+    case ApprovalPurpose::AuthenticateNetworkRadio:
+        return "org.linura.authority.review-network-radio";
     }
     return nullptr;
 }
@@ -391,7 +396,8 @@ bool NativeApprovalScope::requiresSessionOwnerAuthentication() const noexcept
     return purpose == ApprovalPurpose::AuthenticateUnlock ||
            purpose == ApprovalPurpose::EnableProtectiveLock ||
            purpose == ApprovalPurpose::RevokeProtectiveLock ||
-           purpose == ApprovalPurpose::AuthenticateNetworkCredential;
+           purpose == ApprovalPurpose::AuthenticateNetworkCredential ||
+           purpose == ApprovalPurpose::AuthenticateNetworkRadio;
 }
 
 } // namespace Linura::SecurityOwner

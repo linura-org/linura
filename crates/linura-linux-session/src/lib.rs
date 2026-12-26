@@ -83,7 +83,8 @@ pub use owner::{
     NativeDisplayDecisionRequest, NativeDisplayPowerFence, NativeDisplayRecoveryCheckpoint,
     NativeDisplayRetiredPowerFence, NativeDisplaySafetyRequest, NativeDisplayStartupPeer,
     NativeDisplayStartupRequest, NativeKeptAdoptionCheckpoint, NativeNetworkSubjectCorrelation,
-    NativeNetworkSubjectRequest, NativeOwnerIdentity,
+    NativeNetworkSubjectRequest, NativeOwnerIdentity, NativeRadioAction,
+    NativeRadioPolicyObservation, NativeRadioSubjectCorrelation, NativeRadioSubjectRequest,
 };
 pub use service::protect_before_native_sleep;
 pub use sleep_gate::NativeSleepEntry;
