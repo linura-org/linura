@@ -121,6 +121,23 @@ protection. `SleepGate1` is not an SDK endpoint: it takes no client-selected eve
 or operation and requires independently supervised native-helper metadata.
 Real Arch/Hyprland deployment and security qualification remain outstanding.
 
+The Experimental `LocalAuthorityClient` exposes the same idle diagnostics and
+advisory threshold as the session panel. All three commands require local
+Authority1 and work without a model.
+
+| SDK method | CLI command | Result |
+| --- | --- | --- |
+| `own_native_idle_status()` | `linuractl native-idle-status` | Own-login epoch, seat, logind hint and monotonic change time |
+| `own_idle_advisory_preference()` | `linuractl idle-advisory-preference` | Threshold in seconds and revision |
+| `set_own_idle_advisory_preference(seconds, expected_revision)` | `linuractl set-idle-advisory-preference <seconds> <expected-revision>` | Independently read threshold and revision |
+
+Use whole minutes expressed as 60–3600 seconds. Revision zero identifies the
+unsaved five-minute default. A no-op needs only a fresh read. A changed value
+requires a matching original revision, a single compare-and-set and exact
+readback. If a reply is lost or verification fails, inspect the preference again.
+Never replay the write automatically. These diagnostics and settings cannot
+prove current activity or authorize an automatic transition.
+
 `own_native_sleep_gate_status()` and `linuractl native-sleep-gate-status` expose
 `NativeSleepGateStatus`: a freshly authenticated own-login epoch and one closed
 diagnostic state (`unobserved`, `checking`, `coverage-fenced`, `denied`). This is

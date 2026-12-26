@@ -1661,3 +1661,23 @@ the live startup or replacement recovery socket, and the exact security epoch
 before exposing owner frames or input. Both original review clocks and the
 ordinary startup fence continue to apply. Closing or consuming this review
 leaves dispatch and protection retirement to their separate managed phases.
+
+## S21-6 workstation clients
+
+Both panels share one session client. Compromised QML, stale previews,
+shortcut repetition and forged status strings confer no authority. The
+ordinary client can request only the existing S17 managed actions under
+the original protected approval and verification rules. Preview cancellation
+never releases a lock, cancels a durable request or erases its history.
+The native lock and compositor own coverage independently of panel focus.
+
+Display discovery checks bounded typed reports and their original lifetime.
+Output names, transaction digests and raw provider errors stay out of mode
+feedback. Recovery accepts only the full display request identity and cannot
+reissue a mutation. Closing or replacing a surface invalidates in-flight
+presentation generations. Server ownership, principal and resource checks
+remain necessary even when the ordinary client rejects inconsistent data.
+
+Idle configuration is per-user Linura-owned state. A racing edit, lost response
+or changed readback cannot produce a successful update claim. No automatic
+power effects, privileged client handles or new D-Bus methods are introduced.

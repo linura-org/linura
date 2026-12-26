@@ -1,5 +1,7 @@
 #include "session_controller.h"
+#include "display_report.h"
 #include "session_receipt.h"
+#include <QDateTime>
 
 #include <QDBusArgument>
 #include <QDBusPendingCallWatcher>
@@ -77,6 +79,7 @@ SessionController::SessionController(QObject *parent)
                  "secure locker."))
 {
     loadTracking();
+    dismissDisplayReport();
     nativeSleepStatus_ = tr("Sleep protection is not verified. Checking read-only diagnostics…");
     nativeIdleStatus_ = tr("Native logind idle hint unavailable. No activity is inferred.");
     idlePreferenceStatus_ = tr("Idle advisory preference is unavailable.");
@@ -84,6 +87,7 @@ SessionController::SessionController(QObject *parent)
                                           QDBusServiceWatcher::WatchForOwnerChange, this);
     connect(owner, &QDBusServiceWatcher::serviceOwnerChanged, this, [this] {
         ++authorityGeneration_;
+        resetPresentation();
         invalidateIdle();
     });
     auto *timer = new QTimer(this);
@@ -102,6 +106,11 @@ void SessionController::refreshNativeSleepStatus()
         return;
     if (busy_)
         return;
+    if (displayBusy_) {
+        // Repeated manual refreshes must not starve the S17 warning chain.
+        sleepRefreshDeferred_ = true;
+        return;
+    }
     nativeSleepQueryPending_ = true;
     call(
         QStringLiteral("GetOwnNativeSleepGateStatus"), {},
@@ -153,7 +162,7 @@ void SessionController::refreshNativeSleepStatus()
 
 void SessionController::refreshIdleAdvisoryPreference()
 {
-    if (busy_ || idlePreferenceBusy_ || idlePreferenceQueryPending_)
+    if (busy_ || displayBusy_ || idlePreferenceBusy_ || idlePreferenceQueryPending_)
         return;
     if (nativeSleepQueryPending_ || nativeIdleQueryPending_ || idleEpoch_.isEmpty()) {
         // Coalesce explicit refreshes behind the already-running read-only
@@ -207,7 +216,7 @@ void SessionController::setIdleAdvisorySeconds(int seconds)
         return;
     if (seconds == idleAdvisorySeconds_)
         return;
-    if (nativeSleepQueryPending_ || nativeIdleQueryPending_) {
+    if (nativeSleepQueryPending_ || nativeIdleQueryPending_ || displayBusy_) {
         idlePreferenceStatus_ = tr("Diagnostics in progress; no advisory setting saved. Retry.");
         emit idlePreferenceChanged();
         return;
@@ -256,7 +265,7 @@ void SessionController::refreshNativeIdleStatus()
     if (nativeIdleQueryPending_ || nativeSleepQueryPending_ || idlePreferenceQueryPending_ ||
         idlePreferenceBusy_)
         return;
-    if (busy_)
+    if (busy_ || displayBusy_)
         return;
     nativeIdleQueryPending_ = true;
     call(
@@ -279,6 +288,8 @@ void SessionController::refreshNativeIdleStatus()
                 if (end && Linura::ShellClient::validNativeIdleStatus(epoch, seat, idle, since)) {
                     observed = true;
                     if (epoch != idleEpoch_ || seat != idleSeat_) {
+                        if (!idleEpoch_.isEmpty())
+                            resetPresentation();
                         invalidateIdle();
                         idleEpoch_ = epoch;
                         idleSeat_ = seat;
@@ -293,6 +304,8 @@ void SessionController::refreshNativeIdleStatus()
                 }
             }
             if (!observed) {
+                if (!idleEpoch_.isEmpty())
+                    resetPresentation();
                 invalidateIdle();
                 return;
             }
@@ -309,6 +322,12 @@ void SessionController::refreshNativeIdleStatus()
         2000);
 }
 
+void SessionController::resetPresentation()
+{
+    emit contextInvalidated();
+    dismissDisplayReport();
+}
+
 void SessionController::invalidateIdle()
 {
     idleEpoch_.clear();
@@ -321,6 +340,113 @@ void SessionController::invalidateIdle()
     nativeIdleStatus_ = tr("Native logind idle hint unavailable. No activity is inferred.");
     emit idlePreferenceChanged();
     emit nativeIdleStatusChanged();
+}
+
+void SessionController::dismissDisplayReport()
+{
+    // Do not free the in-flight slot early. The async reply will drain but
+    // cannot repopulate a closed, replaced or interrupted presentation.
+    ++displayGeneration_;
+    displayOutputs_.clear();
+    displayStatus_ = tr("Refresh to inspect this login’s display layout and advertised modes.");
+    emit displayChanged();
+}
+
+void SessionController::refreshDisplays()
+{
+    queryDisplay({});
+}
+
+void SessionController::inspectDisplayRequest(const QString &request)
+{
+    if (displayBusy_)
+        return;
+    if (!Linura::ShellClient::validDisplayRequest(request)) {
+        dismissDisplayReport();
+        displayStatus_ = tr("Enter the complete retained display request ID.");
+        emit displayChanged();
+        return;
+    }
+    queryDisplay(request);
+}
+
+void SessionController::queryDisplay(const QString &request)
+{
+    if (displayBusy_ || busy_ || hasPending())
+        return;
+    const auto generation = ++displayGeneration_;
+    displayOutputs_.clear();
+    if (nativeSleepQueryPending_ || nativeIdleQueryPending_ || idlePreferenceBusy_ ||
+        idlePreferenceQueryPending_) {
+        displayStatus_ = tr("Session diagnostics in progress. Try again when they finish.");
+        emit displayChanged();
+        return;
+    }
+    displayBusy_ = true;
+    displayStatus_ = request.isEmpty() ? tr("Reading display inventory…")
+                                       : tr("Inspecting retained history without replay…");
+    emit displayChanged();
+    const auto method = request.isEmpty() ? QStringLiteral("GetOwnDisplaySnapshot")
+                                          : QStringLiteral("GetDisplayLayoutStatus");
+    call(
+        method, request.isEmpty() ? QVariantList{} : QVariantList{request},
+        [this, request, generation](const QDBusMessage &reply) {
+            displayBusy_ = false;
+            if (sleepRefreshDeferred_) {
+                sleepRefreshDeferred_ = false;
+                refreshNativeSleepStatus();
+            }
+            if (generation != displayGeneration_ || busy_ || hasPending()) {
+                emit displayChanged();
+                return;
+            }
+            displayStatus_ = request.isEmpty() ? tr("Display report unavailable, expired or "
+                                                    "incomplete. Refresh to check again.")
+                                               : tr("Request history unavailable. Keep the "
+                                                    "original ID. Do not retry the effect.");
+            if (reply.type() == QDBusMessage::ErrorMessage) {
+                if (reply.errorName() == QStringLiteral("org.freedesktop.DBus.Error.AccessDenied"))
+                    displayStatus_ = tr("Access denied. No display state can be inferred.");
+                else if (reply.errorName() ==
+                             QStringLiteral("org.freedesktop.DBus.Error.UnknownMethod") ||
+                         reply.errorName() ==
+                             QStringLiteral("org.freedesktop.DBus.Error.NotSupported"))
+                    displayStatus_ =
+                        tr("This display query is unsupported by the running service.");
+            } else if (request.isEmpty()) {
+                const auto report = Linura::ShellClient::decodeDisplay(reply);
+                const auto now = quint64(QDateTime::currentMSecsSinceEpoch());
+                displayOutputs_ = Linura::ShellClient::displayRows(report, now, geteuid());
+                if (!displayOutputs_.isEmpty()) {
+                    displayStatus_ = tr(
+                        "Last observation only. Power does not prove visibility or lock coverage.");
+                    const auto remaining = report.observed + report.validFor - now;
+                    QTimer::singleShot(int(remaining), Qt::PreciseTimer, this, [this, generation] {
+                        if (generation != displayGeneration_)
+                            return;
+                        displayStatus_ = tr("Observation expired. These details are historical. "
+                                            "Refresh to check for changes.");
+                        emit displayChanged();
+                    });
+                }
+            } else if (reply.type() == QDBusMessage::ReplyMessage &&
+                       reply.signature() == "(sssst)" && reply.arguments().size() == 1 &&
+                       reply.arguments().first().canConvert<QDBusArgument>()) {
+                const auto wire = reply.arguments().first().value<QDBusArgument>();
+                QString id, transaction, topology, state;
+                quint64 deadline = 0;
+                wire.beginStructure();
+                wire >> id >> transaction >> topology >> state >> deadline;
+                const auto end = wire.atEnd();
+                wire.endStructure();
+                const auto history = Linura::ShellClient::displayHistory(
+                    request, id, transaction, topology, state, deadline, geteuid());
+                if (end && !history.isEmpty())
+                    displayStatus_ = tr("History for %1. %2").arg(request, history);
+            }
+            emit displayChanged();
+        },
+        2000);
 }
 
 QString SessionController::requestId() const
@@ -503,6 +629,7 @@ void SessionController::request(Action action)
          actionName(action).isEmpty()))
         return;
     busy_ = true;
+    resetPresentation();
     invalidateIdle();
     status_ = tr("Preparing a secure lock. Confirm the exact request in the native locker; no "
                  "credentials belong in this panel.");
@@ -588,6 +715,7 @@ void SessionController::recover()
     if (busy_ || operation_.isEmpty() || invalidRecord_)
         return;
     busy_ = true;
+    dismissDisplayReport();
     status_ = tr(
         "Checking durable recovery without replaying, reauthorizing, or starting another action.");
     emit changed();

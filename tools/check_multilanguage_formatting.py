@@ -26,7 +26,7 @@ FROZEN_FORMAT_INPUTS = {
     "apps/linura-shell/plugins/quick-settings/QuickSettingsPanel.qml": "2e39e40d5eee38fe54d5a664e1521844eb7ce66dbc021b0421102f4f7d759440",
     "apps/linura-shell/plugins/command-palette/CommandPalette.qml": "86b7300c6763d2101cf1e5dcd56147b4d9ca5afd8f352db0aabcfbb2e6229631",
     "apps/linura-shell/integrations/hyprland/WorkspaceNavigationController.qml": "79ea195e5a03ef9f3e27d30ec7e49e7d2d8b79d97a9786175180468d6664e964",
-    "apps/linura-shell/shell.qml": "718a152486eb61e82169d2eb27f93ac1781f98ec6b0cace9041ae8ec87026d76",
+    "apps/linura-shell/shell.qml": "c0c60132af644143511e515fc551b152d990dda9708dc2d36cc7d42731003857",
     "apps/linura-shell/ui/LinuraDialog.qml": "38eea04373ee6e529d4caaf8d8b9f2bd5a87429cd794a93dbba88b006d461196",
     "apps/linura-shell/bridge/audio_session_controller.cpp": "8d2ccee988dfff9b55f690954fff0a4628967580be21dbadd2d4bb0b9b4229b5",
     "apps/linura-shell/bridge/audio_session_controller.h": "ad34a06d80726946c583c0bab2db3e9aa7fecb49aa2900d29584f87b5b1cffae",

@@ -20,6 +20,8 @@ qt_add_qml_module(linura-shell-bridge
         audio_session_controller.cpp
         session_controller.h
         session_controller.cpp
+        display_report.h
+        display_report.cpp
         session_receipt.h
         session_receipt.cpp
 )
@@ -36,6 +38,12 @@ target_include_directories(linura-shell-bridge PRIVATE
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(linura-display-report-tests tests/display_report.cpp display_report.cpp session_receipt.cpp)
+    target_include_directories(linura-display-report-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(linura-display-report-tests PRIVATE Qt6::Core Qt6::DBus)
+    target_compile_options(linura-display-report-tests PRIVATE -Wall -Wextra -Werror)
+    add_test(NAME display-report COMMAND linura-display-report-tests)
+    set_tests_properties(display-report PROPERTIES TIMEOUT 20)
     add_executable(linura-session-client-tests tests/session_receipt.cpp session_receipt.cpp)
     target_include_directories(linura-session-client-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(linura-session-client-tests PRIVATE Qt6::Core)
@@ -43,7 +51,7 @@ if(BUILD_TESTING)
     add_test(NAME session-client-receipt COMMAND linura-session-client-tests)
     set_tests_properties(session-client-receipt PROPERTIES TIMEOUT 20)
     add_executable(linura-session-tracking-tests tests/session_tracking.cpp
-        session_controller.h session_controller.cpp session_receipt.cpp)
+        session_controller.h session_controller.cpp session_receipt.cpp display_report.cpp)
     target_include_directories(linura-session-tracking-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(linura-session-tracking-tests PRIVATE Qt6::Core Qt6::DBus Qt6::Qml)
     target_compile_definitions(linura-session-tracking-tests PRIVATE LINURA_SESSION_TRACKING_TESTS)

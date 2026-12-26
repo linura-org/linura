@@ -2,6 +2,7 @@
 // compositor, pixel baseline or real assistive-technology claim.
 #include <QAccessible>
 #include <QGuiApplication>
+#include <QKeyEvent>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickItem>
@@ -13,6 +14,9 @@
 class ClientFixture : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(bool displayBusy MEMBER displayBusy NOTIFY changed)
+    Q_PROPERTY(QString displayStatus MEMBER displayStatus NOTIFY changed)
+    Q_PROPERTY(QVariantList displayOutputs MEMBER displayOutputs NOTIFY changed)
     Q_PROPERTY(bool busy MEMBER busy NOTIFY changed)
     Q_PROPERTY(bool hasPending MEMBER pending NOTIFY changed)
     Q_PROPERTY(QString statusText MEMBER status NOTIFY changed)
@@ -24,6 +28,29 @@ class ClientFixture : public QObject
     Q_PROPERTY(bool idlePreferenceBusy MEMBER preferenceBusy NOTIFY changed)
     Q_PROPERTY(int idleAdvisorySeconds MEMBER preferredSeconds NOTIFY changed)
   public:
+    bool displayBusy = false;
+    QString displayStatus = QStringLiteral("Display status unavailable.");
+    QVariantList displayOutputs;
+    int refreshes = 0;
+    QString inspected;
+    Q_INVOKABLE void resetPresentation()
+    {
+        emit contextInvalidated();
+        dismissDisplayReport();
+    }
+    Q_INVOKABLE void refreshDisplays()
+    {
+        ++refreshes;
+    }
+    Q_INVOKABLE void inspectDisplayRequest(const QString &id)
+    {
+        inspected = id;
+    }
+    Q_INVOKABLE void dismissDisplayReport()
+    {
+        displayOutputs.clear();
+        emit changed();
+    }
     bool busy = false;
     bool pending = false;
     QString status = QStringLiteral("Component fixture; not authoritative native evidence.");
@@ -55,6 +82,7 @@ class ClientFixture : public QObject
     Q_INVOKABLE void forgetTracking() {}
   signals:
     void changed();
+    void contextInvalidated();
 };
 
 int failure(int code, const char *detail)
@@ -104,6 +132,7 @@ int main(int argc, char **argv)
     item->setWidth(320);
     window.resize(320, 900);
     window.show();
+    window.requestActivate();
     QCoreApplication::processEvents();
     auto *diagnostic = root->findChild<QObject *>(QStringLiteral("nativeSleepDiagnostic"));
     auto *diagnosticAccessible =
@@ -146,10 +175,88 @@ int main(int argc, char **argv)
         if (!object->property("activeFocusOnTab").toBool())
             return failure(5, "visible button is not keyboard eligible");
         actions.append(object);
-        if (!QMetaObject::invokeMethod(object, "clicked"))
-            return failure(6, "component click signal failed");
     }
-    if (actions.size() != 12 || controller.actions != QSet<int>{0, 1, 2, 3, 4, 5, 6} ||
+    const auto find = [&](const QString &name) -> QQuickItem * {
+        for (auto *child : visualDescendants(item))
+            if (child->objectName() == name)
+                return child;
+        return nullptr;
+    };
+    const auto click = [](QObject *button) {
+        return button && QMetaObject::invokeMethod(button, "clicked");
+    };
+    const auto shortcut = [&](int key, const QString &name) {
+        QKeyEvent press(QEvent::KeyPress, key, Qt::ControlModifier);
+        QKeyEvent release(QEvent::KeyRelease, key, Qt::ControlModifier);
+        QCoreApplication::sendEvent(&window, &press);
+        QCoreApplication::sendEvent(&window, &release);
+        QCoreApplication::processEvents();
+        return window.activeFocusItem() && window.activeFocusItem()->objectName() == name;
+    };
+    if (!shortcut(Qt::Key_D, "displayDisclosure") || !shortcut(Qt::Key_P, "powerPreview1") ||
+        !controller.actions.empty() || controller.refreshes)
+        return failure(26, "shortcuts must only move focus");
+    for (auto *button : actions) {
+        const auto name = button->objectName();
+        if (name == "displayDisclosure")
+            continue;
+        if (!name.startsWith("powerPreview")) {
+            if (!click(button))
+                return failure(6, "component click signal failed");
+            continue;
+        }
+        const auto suffix = name.right(1);
+        auto *cancel = find("cancelPower" + suffix);
+        auto *proceed = find("continuePower" + suffix);
+        const auto before = controller.actions;
+        if (!cancel || !proceed || !click(button) || !cancel->hasActiveFocus() ||
+            !proceed->isVisible() || !click(cancel) || proceed->isVisible() || !click(proceed) ||
+            before != controller.actions)
+            return failure(17, "preview or cancellation started an effect");
+        if (!click(button))
+            return 18;
+        emit controller.contextInvalidated();
+        if (proceed->isVisible() || !click(proceed) || controller.actions != before)
+            return failure(19, "session change retained a power draft");
+        if (!click(button) || !click(proceed) || !controller.actions.contains(suffix.toInt()) ||
+            proceed->isVisible())
+            return failure(20, "explicit continuation lost its typed action");
+    }
+    const auto before = controller.actions;
+    auto *disclosure = find("displayDisclosure");
+    if (!click(disclosure) || controller.refreshes != 1)
+        return failure(21, "missing display discovery");
+    controller.displayOutputs = {QVariantMap{{"summary", "Historical output"},
+                                             {"canDisable", true},
+                                             {"modes", QStringList{"First mode", "Second mode"}},
+                                             {"current", "First mode"}}};
+    emit controller.changed();
+    QCoreApplication::processEvents();
+    auto *mode = find("modePreview");
+    auto *id = find("displayRequest");
+    const auto retained = QStringLiteral("request:v010:display-layout:fixture");
+    auto *inspect = find("inspectDisplay");
+    if (!mode || !mode->property("text").toString().contains("First mode") || !id || !inspect ||
+        inspect->isEnabled() || !id->setProperty("text", retained) || !inspect->isEnabled() ||
+        !click(inspect) || controller.inspected != retained)
+        return failure(22, "display history identity or mode missing");
+    for (auto *child : visualDescendants(item)) {
+        if (child->inherits("QQuickAbstractButton") &&
+            child->property("text").toString() == "Next" && !click(child))
+            return 23;
+    }
+    if (!mode->property("text").toString().contains("Second mode") || controller.refreshes != 1 ||
+        before != controller.actions)
+        return failure(24, "mode preview changed authority");
+    auto *osd = window.contentItem()->findChild<QQuickItem *>("displayPreviewOsd");
+    if (!osd)
+        osd = root->findChild<QQuickItem *>("displayPreviewOsd");
+    if (!osd || !osd->isVisible() || osd->isEnabled() || osd->hasActiveFocus())
+        return failure(27, "preview feedback absent or capturing input");
+    emit controller.contextInvalidated();
+    if (osd->isVisible() || inspect->isVisible() || !id->property("text").toString().isEmpty())
+        return failure(25, "history input survived invalidation");
+    if (actions.size() != 13 || controller.actions != QSet<int>{0, 1, 2, 3, 4, 5, 6} ||
         controller.preferenceRefreshes != 1 ||
         controller.preferredRequests != QSet<int>{300, 600, 900, 1800}) {
         std::cerr << "visible actions=" << actions.size()
@@ -173,6 +280,8 @@ int main(int argc, char **argv)
         if (button->property("enabled").toBool())
             return 9;
     }
+    if (!shortcut(Qt::Key_R, "sessionRecovery"))
+        return failure(28, "recovery shortcut must only focus the retained request");
     // Destroy/recreate presentation without starting a request.
     controller.actions.clear();
     root.reset();
