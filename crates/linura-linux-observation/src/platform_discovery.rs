@@ -40,12 +40,7 @@ const SYSTEMD_PATH: &str = "/org/freedesktop/systemd1";
 const SYSTEMD_MANAGER: &str = "org.freedesktop.systemd1.Manager";
 const SYSTEMD_UNIT: &str = "org.freedesktop.systemd1.Unit";
 
-const NETWORKMANAGER_SERVICE: &str = "org.freedesktop.NetworkManager";
-const NETWORKMANAGER_PATH: &str = "/org/freedesktop/NetworkManager";
-const NETWORKMANAGER_INTERFACE: &str = "org.freedesktop.NetworkManager";
-const NETWORKMANAGER_DEVICE_INTERFACE: &str = "org.freedesktop.NetworkManager.Device";
 const NETWORKMANAGER_DEVICE_TYPE_LOOPBACK: u32 = 32;
-const NETWORKMANAGER_MAX_DEVICES: usize = 128;
 
 const PLATFORM_PROVIDER: &str = "linux-platform";
 pub const PLATFORM_DISTRIBUTION_CAPABILITY: &str = "platform.distribution.observe";
@@ -207,74 +202,11 @@ pub fn observe_compositor(
 }
 
 pub fn observe_network_provider() -> Result<ObservationEnvelope, PlatformProbeError> {
-    let connection = connect_system_bus()?;
-    require_owned_service(&connection, NETWORKMANAGER_SERVICE)?;
-    let peer = zbus::block_on(Proxy::new(
-        &connection,
-        NETWORKMANAGER_SERVICE,
-        NETWORKMANAGER_PATH,
-        DBUS_PEER,
-    ))
-    .map_err(|error| {
-        PlatformProbeError::new(format!(
-            "cannot create NetworkManager health proxy: {error}"
-        ))
+    let device_states = selected_network_devices().map_err(|_| {
+        PlatformProbeError::new(
+            "authenticated NetworkManager managed-device probe failed or changed",
+        )
     })?;
-    let _: () = zbus::block_on(peer.call("Ping", &())).map_err(|error| {
-        PlatformProbeError::new(format!(
-            "NetworkManager direct health probe failed: {error}"
-        ))
-    })?;
-
-    let manager = zbus::block_on(Proxy::new(
-        &connection,
-        NETWORKMANAGER_SERVICE,
-        NETWORKMANAGER_PATH,
-        NETWORKMANAGER_INTERFACE,
-    ))
-    .map_err(|error| {
-        PlatformProbeError::new(format!(
-            "cannot create NetworkManager manager proxy: {error}"
-        ))
-    })?;
-    let devices: Vec<OwnedObjectPath> =
-        zbus::block_on(manager.call("GetDevices", &())).map_err(|error| {
-            PlatformProbeError::new(format!(
-                "cannot enumerate NetworkManager managed-device candidates: {error}"
-            ))
-        })?;
-    if devices.len() > NETWORKMANAGER_MAX_DEVICES {
-        return Err(PlatformProbeError::new(
-            "NetworkManager device evidence exceeds the bounded device ceiling",
-        ));
-    }
-
-    let mut device_states = Vec::with_capacity(devices.len());
-    for device_path in devices {
-        let device = zbus::block_on(Proxy::new(
-            &connection,
-            NETWORKMANAGER_SERVICE,
-            device_path.as_str(),
-            NETWORKMANAGER_DEVICE_INTERFACE,
-        ))
-        .map_err(|error| {
-            PlatformProbeError::new(format!(
-                "cannot create NetworkManager device proxy: {error}"
-            ))
-        })?;
-        let managed: bool = zbus::block_on(device.get_property("Managed")).map_err(|error| {
-            PlatformProbeError::new(format!(
-                "cannot read NetworkManager device Managed property: {error}"
-            ))
-        })?;
-        let device_type: u32 =
-            zbus::block_on(device.get_property("DeviceType")).map_err(|error| {
-                PlatformProbeError::new(format!(
-                    "cannot read NetworkManager device DeviceType property: {error}"
-                ))
-            })?;
-        device_states.push((managed, device_type));
-    }
     require_networkmanager_selected_device(&device_states)?;
 
     provider_identity_envelope(
@@ -460,6 +392,19 @@ fn query_session_context(
         runtime_path,
         uid: user.0,
     })
+}
+
+// Platform selection uses the same bounded, authenticated reader as ordinary
+// network queries. Only managed-device presence contributes to selection.
+fn selected_network_devices() -> Result<Vec<(bool, u32)>, crate::ProviderError> {
+    let observer = crate::NetworkManagerObserver::connect()?;
+    let probe = observer.snapshot();
+    let epoch = probe.responsive_epoch()?;
+    let topology = probe.device_topology(&epoch)?;
+    let states = topology.link_states();
+    topology.require_same(&probe.device_topology(&epoch)?)?;
+    probe.require_native_epoch(&epoch)?;
+    Ok(states)
 }
 
 fn require_networkmanager_selected_device(
