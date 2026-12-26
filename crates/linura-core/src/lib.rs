@@ -38,6 +38,13 @@ pub use display_topology::{
     DisplayTopologyId,
 };
 
+mod network_identity;
+pub use network_identity::{
+    NetworkAccessPointId, NetworkActiveConnectionId, NetworkDeviceId, NetworkDeviceInventory,
+    NetworkIdentityError, NetworkInterfaceName, NetworkManagerEpoch, NetworkManagerOwner,
+    NetworkObjectId, NetworkObjectKind, NetworkObservationId, NetworkProfileRevision,
+    SystemBusInstanceId,
+};
 mod session_epoch;
 pub use session_epoch::{
     BootId, SecurityOwnerInvocationId, SessionEpoch, SessionEpochError, SessionLockId,
