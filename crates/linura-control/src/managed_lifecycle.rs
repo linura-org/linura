@@ -1228,6 +1228,11 @@ where
         E: AuthorizedEffectExecutor,
         V: IndependentManagedVerifier,
     {
+        require_non_network_route(
+            request.provider.as_str(),
+            request.observation_capability.as_str(),
+            &request.resource,
+        )?;
         let backlight = backlight::is_request(&request);
         let effect = if backlight {
             self.backlight_effect(&principal, &request)?
@@ -2271,11 +2276,27 @@ fn validate_public_request(request: &PlanDesiredStateRequest) -> Result<(), Mana
     Ok(())
 }
 
+// Keep the public prepare path and retained candidate reconstruction on
+// the same side of the S18 registration boundary. A substituted provider
+// cannot borrow a reserved network resource or observation capability.
+fn require_non_network_route(
+    provider: &str,
+    capability: &str,
+    resource: &ResourceId,
+) -> Result<(), ManagedLifecycleError> {
+    crate::network_authority::require_network_effect_inactive(provider)
+        .and_then(|()| {
+            crate::network_authority::require_non_network_target(resource.as_str(), capability)
+        })
+        .map_err(|reason| ManagedLifecycleError::UnsupportedEffect(reason.into()))
+}
+
 fn registered_route(
     provider: &str,
     capability: &str,
     resource: &ResourceId,
 ) -> Result<(&'static str, &'static str), ManagedLifecycleError> {
+    require_non_network_route(provider, capability, resource)?;
     if provider == crate::backlight_contract::PROVIDER
         && capability == crate::backlight_contract::OBSERVATION
         && linura_core::BacklightResourceId::from_resource(resource).is_ok()
@@ -3165,6 +3186,34 @@ mod tests {
         request.request_id = managed_request_id("test-operation", &request)
             .unwrap_or_else(|error| unreachable!("{error}"));
         request
+    }
+
+    #[test]
+    fn managed_routes_reject_reserved_network_fields_independently() {
+        let baseline = request("systemd:unit:linura-managed-example.service", "active");
+        assert!(effect_from_request(&baseline).is_ok());
+        for field in 0..3 {
+            let mut changed = baseline.clone();
+            match field {
+                0 => {
+                    changed.provider =
+                        ProviderId::new("networkmanager").unwrap_or_else(|e| unreachable!("{e}"))
+                }
+                1 => {
+                    changed.observation_capability =
+                        CapabilityId::new("networkmanager.manager.observe")
+                            .unwrap_or_else(|e| unreachable!("{e}"))
+                }
+                _ => {
+                    changed.resource = ResourceId::new("networkmanager:manager")
+                        .unwrap_or_else(|e| unreachable!("{e}"))
+                }
+            }
+            assert!(matches!(
+                effect_from_request(&changed),
+                Err(ManagedLifecycleError::UnsupportedEffect(_))
+            ));
+        }
     }
 
     #[test]
