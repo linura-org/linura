@@ -10,10 +10,10 @@ use linura_core::{
     SessionTransition, SessionTransitionId,
 };
 use linura_protocol::{
-    NativeSleepGateState, NativeSleepGateStatus, ProtectiveLockSettingReceipt,
-    ProtectiveLockSettingRequest, SessionLockReceipt, SessionLockRequest, SessionLockRequestStatus,
-    SessionTransitionCompletion, SessionTransitionReceipt, SessionTransitionRequest,
-    SessionTransitionRequestStatus,
+    IdleAdvisoryPreference, NativeIdleStatus, NativeSleepGateState, NativeSleepGateStatus,
+    ProtectiveLockSettingReceipt, ProtectiveLockSettingRequest, SessionLockReceipt,
+    SessionLockRequest, SessionLockRequestStatus, SessionTransitionCompletion,
+    SessionTransitionReceipt, SessionTransitionRequest, SessionTransitionRequestStatus,
 };
 
 use crate::authority::{
@@ -180,6 +180,50 @@ impl Authority1Client {
             crate::authority_display::now_ms().map_err(TransportError::new)?,
         )
         .map_err(TransportError::new)
+    }
+
+    /// One own-login hint. It cannot establish activity, protection or consent.
+    pub fn own_native_idle_status(&self) -> Result<NativeIdleStatus, TransportError> {
+        let reply = self.call("GetOwnNativeIdleStatus", &())?;
+        if reply.body().signature().to_string() != "(ssbt)" {
+            return Err(TransportError::new(
+                "native idle diagnostic signature mismatch",
+            ));
+        }
+        let ((epoch, seat, idle_hint, changed_monotonic_us),): ((String, String, bool, u64),) =
+            reply.body().deserialize()?;
+        let report = NativeIdleStatus {
+            epoch: diagnostic_epoch(&epoch)?,
+            seat,
+            idle_hint,
+            changed_monotonic_us,
+        };
+        report.validate().map_err(TransportError::new)?;
+        Ok(report)
+    }
+
+    pub fn own_idle_advisory_preference(&self) -> Result<IdleAdvisoryPreference, TransportError> {
+        decode_advisory(self.call("GetOwnIdleAdvisoryPreference", &())?)
+    }
+
+    /// Compare once, write at most once, then independently read back. A transport
+    /// failure after dispatch leaves an uncertain result and never causes replay.
+    pub fn set_own_idle_advisory_preference(
+        &self,
+        seconds: u32,
+        expected_revision: u64,
+    ) -> Result<IdleAdvisoryPreference, TransportError> {
+        update_advisory(
+            seconds,
+            expected_revision,
+            || self.own_idle_advisory_preference(),
+            || {
+                decode_advisory(self.call(
+                    "SetOwnIdleAdvisoryPreference",
+                    &(seconds, expected_revision),
+                )?)
+            },
+        )
     }
 
     /// Process-retained machine-wide diagnostics, not current protection or a
@@ -482,14 +526,59 @@ fn decode_display_receipt(
     Ok(receipt)
 }
 
-fn decode_native_sleep_gate_status(
-    epoch: &str,
-    state: &str,
-) -> Result<NativeSleepGateStatus, TransportError> {
-    if epoch.len() > 256 || state.len() > 32 {
+fn decode_advisory(reply: zbus::Message) -> Result<IdleAdvisoryPreference, TransportError> {
+    if reply.body().signature().to_string() != "(ut)" {
         return Err(TransportError::new(
-            "native sleep diagnostic exceeds its bounds",
+            "advisory preference signature mismatch",
         ));
+    }
+    let ((seconds, revision),): ((u32, u64),) = reply.body().deserialize()?;
+    let report = IdleAdvisoryPreference { seconds, revision };
+    report.validate().map_err(TransportError::new)?;
+    Ok(report)
+}
+
+fn update_advisory(
+    seconds: u32,
+    revision: u64,
+    mut read: impl FnMut() -> Result<IdleAdvisoryPreference, TransportError>,
+    write: impl FnOnce() -> Result<IdleAdvisoryPreference, TransportError>,
+) -> Result<IdleAdvisoryPreference, TransportError> {
+    IdleAdvisoryPreference::validate_seconds(seconds).map_err(TransportError::new)?;
+    if revision > i64::MAX as u64 {
+        return Err(TransportError::new("invalid advisory revision"));
+    }
+    let current = read()?;
+    if current.revision != revision {
+        return Err(TransportError::new(
+            "advisory revision changed, read the current preference",
+        ));
+    }
+    if current.seconds == seconds {
+        return Ok(current);
+    }
+    let expected = IdleAdvisoryPreference {
+        seconds,
+        revision: revision
+            .checked_add(1)
+            .ok_or_else(|| TransportError::new("advisory revision exhausted"))?,
+    };
+    expected.validate().map_err(TransportError::new)?;
+    let uncertain = || {
+        TransportError::new(
+            "advisory update unverified, read the preference before any further edit",
+        )
+    };
+    if write().map_err(|_| uncertain())? != expected || read().map_err(|_| uncertain())? != expected
+    {
+        return Err(uncertain());
+    }
+    Ok(expected)
+}
+
+fn diagnostic_epoch(epoch: &str) -> Result<SessionEpoch, TransportError> {
+    if epoch.len() > 256 {
+        return Err(TransportError::new("native diagnostic exceeds its bounds"));
     }
     let resource = ResourceId::new(epoch).map_err(|e| TransportError::new(e.to_string()))?;
     let epoch =
@@ -501,7 +590,20 @@ fn decode_native_sleep_gate_status(
             != resource
     {
         return Err(TransportError::new(
-            "native sleep diagnostic has a noncanonical login",
+            "native diagnostic has a noncanonical login",
+        ));
+    }
+    Ok(epoch)
+}
+
+fn decode_native_sleep_gate_status(
+    epoch: &str,
+    state: &str,
+) -> Result<NativeSleepGateStatus, TransportError> {
+    let epoch = diagnostic_epoch(epoch)?;
+    if state.len() > 32 {
+        return Err(TransportError::new(
+            "native sleep diagnostic exceeds its bounds",
         ));
     }
     let state = NativeSleepGateState::parse(state)
@@ -1054,6 +1156,56 @@ mod tests {
         historical_retry.9 = true;
         assert!(decode_receipt(historical_retry, &request).is_ok());
     }
+    #[test]
+    fn idle_advisory_never_retries_uncertain_writes_or_trusts_the_reply_alone() {
+        let old = IdleAdvisoryPreference {
+            seconds: 300,
+            revision: 0,
+        };
+        let new = IdleAdvisoryPreference {
+            seconds: 600,
+            revision: 1,
+        };
+        for (seconds, revision) in [(600, 1), (300, 0), (61, 0)] {
+            let result = update_advisory(
+                seconds,
+                revision,
+                || Ok(old),
+                || unreachable!("no write permitted"),
+            );
+            assert_eq!(result.is_ok(), seconds == 300);
+        }
+        for case in 0..5 {
+            let mut reads = 0;
+            let mut writes = 0;
+            let result = update_advisory(
+                600,
+                0,
+                || {
+                    reads += 1;
+                    if reads == 1 || case == 1 {
+                        Ok(old)
+                    } else if case == 2 {
+                        Err(TransportError::new("read lost"))
+                    } else {
+                        Ok(new)
+                    }
+                },
+                || {
+                    writes += 1;
+                    match case {
+                        3 => Err(TransportError::new("reply lost")),
+                        4 => Ok(old),
+                        _ => Ok(new),
+                    }
+                },
+            );
+            assert_eq!(writes, 1);
+            assert_eq!(result.is_ok(), case == 0);
+            assert_eq!(reads, if case < 3 { 2 } else { 1 });
+        }
+    }
+
     #[test]
     fn historical_status_does_not_become_a_completion_receipt() {
         let request = value(request_identity("test"));

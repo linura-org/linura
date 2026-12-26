@@ -22,6 +22,21 @@ struct CommandInfo {
 
 const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
+        name: "native-idle-status",
+        summary: "Read the own-login logind hint without inferring activity, lock or power",
+        offline: false,
+    },
+    CommandInfo {
+        name: "idle-advisory-preference",
+        summary: "Read the advisory threshold and revision for this user",
+        offline: false,
+    },
+    CommandInfo {
+        name: "set-idle-advisory-preference",
+        summary: "Compare and verify the advisory threshold without enabling automatic effects",
+        offline: false,
+    },
+    CommandInfo {
         name: "own-display-snapshot",
         summary: "Query fresh own-login display identities, layout and exact supported modes",
         offline: false,
@@ -203,6 +218,34 @@ fn main() {
 fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("native-idle-status") => {
+            require_arity(&args, 1, "native-idle-status")?;
+            let report = LocalAuthorityClient::connect()?.own_native_idle_status()?;
+            field("own_login", report.epoch.resource_id()?.as_str());
+            field("seat", &report.seat);
+            field("logind_idle_hint", &report.idle_hint.to_string());
+            field(
+                "changed_monotonic_us",
+                &report.changed_monotonic_us.to_string(),
+            );
+            field("current_activity_lock_or_power", "not-inferred");
+        }
+        Some("idle-advisory-preference") => {
+            require_arity(&args, 1, "idle-advisory-preference")?;
+            print_advisory(LocalAuthorityClient::connect()?.own_idle_advisory_preference()?);
+        }
+        Some("set-idle-advisory-preference") => {
+            require_arity(
+                &args,
+                3,
+                "set-idle-advisory-preference <seconds> <expected-revision>",
+            )?;
+            let (seconds, revision) = advisory_edit(&args[1], &args[2])?;
+            print_advisory(
+                LocalAuthorityClient::connect()?
+                    .set_own_idle_advisory_preference(seconds, revision)?,
+            );
+        }
         Some("native-sleep-gate-status") => {
             require_arity(&args, 1, "native-sleep-gate-status")?;
             let status = LocalAuthorityClient::connect()?.own_native_sleep_gate_status()?;
@@ -673,6 +716,24 @@ fn print_lock_receipt(receipt: &SessionLockReceipt) -> Result<(), Box<dyn Error>
     Ok(())
 }
 
+fn advisory_edit(seconds: &str, expected: &str) -> Result<(u32, u64), Box<dyn Error>> {
+    let seconds = parse_canonical_u32(seconds, "seconds")?;
+    let revision = expected.parse::<u64>()?;
+    if revision.to_string() != expected || revision > i64::MAX as u64 {
+        return Err(
+            CliError("expected revision must be a canonical nonnegative integer".into()).into(),
+        );
+    }
+    linura_sdk::IdleAdvisoryPreference::validate_seconds(seconds)?;
+    Ok((seconds, revision))
+}
+
+fn print_advisory(report: linura_sdk::IdleAdvisoryPreference) {
+    field("advisory_seconds", &report.seconds.to_string());
+    field("revision", &report.revision.to_string());
+    field("automatic_effects", "disabled");
+}
+
 fn transition_action(action: &str) -> Result<&str, CliError> {
     match action {
         "suspend" | "logout" | "reboot" | "power-off" => Ok(action),
@@ -1102,6 +1163,9 @@ fn print_help() {
     println!("  set-audio-output-volume <request-id> <node-id> <volume-percent> <reason>");
     println!("  own-session-lock");
     println!("  own-display-snapshot");
+    println!("  native-idle-status");
+    println!("  idle-advisory-preference");
+    println!("  set-idle-advisory-preference <seconds> <expected-revision>");
     println!("  native-sleep-gate-status");
     println!("  configure-protective-lock <enable|revoke> <operation-id> <exact-lock-resource>");
     println!("  protective-lock-setting <exact-session-epoch-resource>");
@@ -1262,6 +1326,22 @@ mod tests {
     }
 
     #[test]
+    fn idle_edits_are_bounded_and_revision_explicit() {
+        assert_eq!(advisory_edit("600", "0").ok(), Some((600, 0)));
+        for (seconds, revision) in [
+            ("600", ""),
+            ("600", "01"),
+            ("60", "+1"),
+            ("300", "9223372036854775808"),
+            ("0300", "0"),
+            ("61", "0"),
+            ("suspend", "0"),
+        ] {
+            assert!(advisory_edit(seconds, revision).is_err());
+        }
+    }
+
+    #[test]
     fn command_catalog_is_unique_and_keeps_json_introspection() {
         let names: BTreeSet<_> = COMMANDS.iter().map(|command| command.name).collect();
         assert_eq!(names.len(), COMMANDS.len());
@@ -1272,6 +1352,9 @@ mod tests {
         assert!(names.contains("explain-plan-preview"));
         assert!(names.contains("set-audio-output-volume"));
         for name in [
+            "native-idle-status",
+            "idle-advisory-preference",
+            "set-idle-advisory-preference",
             "native-sleep-gate-status",
             "configure-protective-lock",
             "protective-lock-setting",
