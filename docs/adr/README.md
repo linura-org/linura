@@ -76,3 +76,6 @@ This repairs the ledger identity while preserving the historical decision text. 
 - [0051 — Account for namespace-local loopback broadcasts on stock Arch](0051-stock-display-event-continuity.md)
 - [0052 — Restore supervised surfaces on a continuously locked compositor](0052-supervised-lock-surfaces.md)
 - [0053 — Authenticated user-session execution preserves original OS authority](0053-authenticated-user-session-execution.md)
+- [0055 — S18 NetworkManager authority and network recovery](0055-s18-networkmanager-authority.md)
+
+**S18-1 architecture review:** ADR 0055 remains proposed; its [contract-first acceptance boundary](../development/v010-s18-1-network-architecture-contracts.md) and [inactive NetworkManager design](../../contracts/v010-s18-design.toml) govern the architecture review in PR #267. Native identity implementation and passive observation belong to S18-2 / PR #268. Neither an ADR index entry nor a passing contract test activates network changes, supersedes Control, or establishes Q11 physical evidence.

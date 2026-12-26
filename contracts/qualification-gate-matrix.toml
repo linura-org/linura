@@ -820,6 +820,14 @@ paths = [
   "contracts/roadmap.toml",
   "contracts/v010-workstation-qualification.toml",
   "contracts/v010-workstation-slices.toml",
+  "contracts/v010-s18-design.toml",
+  "docs/development/v010-s18-1-network-architecture-contracts.md",
+  "contracts/v010-s18-pr-decomposition.toml",
+  "tests/tooling/test_v010_s18_decomposition.py",
+  "docs/adr/0055-s18-networkmanager-authority.md",
+  "docs/qualification/v0.10.0-s18.md",
+  "docs/qualification/v0.10.0-s18-security.md",
+  "tests/tooling/test_v010_s18_design.py",
   "contracts/v010-s21-design.toml",
   "contracts/v010-s21-power-idle.toml",
   "docs/qualification/v0.10.0-s21-power-idle.md",
@@ -1321,6 +1329,14 @@ gates = ["v010-workstation"]
 
 [[contract]]
 path = "contracts/v010-workstation-slices.toml"
+gates = ["v010-workstation"]
+
+[[contract]]
+path = "contracts/v010-s18-design.toml"
+gates = ["v010-workstation"]
+
+[[contract]]
+path = "contracts/v010-s18-pr-decomposition.toml"
 gates = ["v010-workstation"]
 
 [[contract]]
