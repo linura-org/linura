@@ -40,12 +40,7 @@ const SYSTEMD_PATH: &str = "/org/freedesktop/systemd1";
 const SYSTEMD_MANAGER: &str = "org.freedesktop.systemd1.Manager";
 const SYSTEMD_UNIT: &str = "org.freedesktop.systemd1.Unit";
 
-const NETWORKMANAGER_SERVICE: &str = "org.freedesktop.NetworkManager";
-const NETWORKMANAGER_PATH: &str = "/org/freedesktop/NetworkManager";
-const NETWORKMANAGER_INTERFACE: &str = "org.freedesktop.NetworkManager";
-const NETWORKMANAGER_DEVICE_INTERFACE: &str = "org.freedesktop.NetworkManager.Device";
 const NETWORKMANAGER_DEVICE_TYPE_LOOPBACK: u32 = 32;
-const NETWORKMANAGER_MAX_DEVICES: usize = 128;
 
 const PLATFORM_PROVIDER: &str = "linux-platform";
 pub const PLATFORM_DISTRIBUTION_CAPABILITY: &str = "platform.distribution.observe";
@@ -207,72 +202,11 @@ pub fn observe_compositor(
 }
 
 pub fn observe_network_provider() -> Result<ObservationEnvelope, PlatformProbeError> {
-    let connection = connect_system_bus()?;
-    require_owned_service(&connection, NETWORKMANAGER_SERVICE)?;
-    let peer = Proxy::new(
-        &connection,
-        NETWORKMANAGER_SERVICE,
-        NETWORKMANAGER_PATH,
-        DBUS_PEER,
-    )
-    .map_err(|error| {
-        PlatformProbeError::new(format!(
-            "cannot create NetworkManager health proxy: {error}"
-        ))
-    })?;
-    let _: () = peer.call("Ping", &()).map_err(|error| {
-        PlatformProbeError::new(format!(
-            "NetworkManager direct health probe failed: {error}"
-        ))
-    })?;
-
-    let manager = Proxy::new(
-        &connection,
-        NETWORKMANAGER_SERVICE,
-        NETWORKMANAGER_PATH,
-        NETWORKMANAGER_INTERFACE,
-    )
-    .map_err(|error| {
-        PlatformProbeError::new(format!(
-            "cannot create NetworkManager manager proxy: {error}"
-        ))
-    })?;
-    let devices: Vec<OwnedObjectPath> = manager.call("GetDevices", &()).map_err(|error| {
-        PlatformProbeError::new(format!(
-            "cannot enumerate NetworkManager managed-device candidates: {error}"
-        ))
-    })?;
-    if devices.len() > NETWORKMANAGER_MAX_DEVICES {
-        return Err(PlatformProbeError::new(
-            "NetworkManager device evidence exceeds the bounded device ceiling",
-        ));
-    }
-
-    let mut device_states = Vec::with_capacity(devices.len());
-    for device_path in devices {
-        let device = Proxy::new(
-            &connection,
-            NETWORKMANAGER_SERVICE,
-            device_path.as_str(),
-            NETWORKMANAGER_DEVICE_INTERFACE,
+    let device_states = selected_network_devices().map_err(|_| {
+        PlatformProbeError::new(
+            "authenticated NetworkManager managed-device probe failed or changed",
         )
-        .map_err(|error| {
-            PlatformProbeError::new(format!(
-                "cannot create NetworkManager device proxy: {error}"
-            ))
-        })?;
-        let managed: bool = device.get_property("Managed").map_err(|error| {
-            PlatformProbeError::new(format!(
-                "cannot read NetworkManager device Managed property: {error}"
-            ))
-        })?;
-        let device_type: u32 = device.get_property("DeviceType").map_err(|error| {
-            PlatformProbeError::new(format!(
-                "cannot read NetworkManager device DeviceType property: {error}"
-            ))
-        })?;
-        device_states.push((managed, device_type));
-    }
+    })?;
     require_networkmanager_selected_device(&device_states)?;
 
     provider_identity_envelope(
@@ -451,6 +385,45 @@ fn query_session_context(
         runtime_path,
         uid: user.0,
     })
+}
+
+// Platform selection uses the same bounded, authenticated reader as ordinary
+// network queries. Only managed-device presence contributes to selection.
+fn selected_network_devices() -> Result<Vec<(bool, u32)>, crate::ProviderError> {
+    let observer = crate::NetworkManagerObserver::connect()?;
+    let probe = observer.snapshot();
+    let epoch = probe.native_epoch()?;
+    let owner = epoch.owner().as_str();
+    let reply = probe.read(owner, crate::NM_PATH, DBUS_PEER, "Ping", &())?;
+    let _: () = reply.body().deserialize().map_err(crate::nm_decode_error)?;
+    let devices = probe.device_index(owner)?;
+    let mut states = Vec::with_capacity(devices.len());
+    for (name, path) in &devices {
+        let identity = probe.device_identity(&epoch, path, name)?;
+        let props = crate::networkmanager_native::bounded_props(
+            &probe,
+            owner,
+            path.as_str(),
+            crate::NM_DEVICE_INTERFACE,
+        )?;
+        let interface: String = crate::snapshot_property(&props, "Interface")?;
+        if &interface != name || probe.device_identity(&epoch, path, name)? != identity {
+            return Err(crate::ProviderError::InvalidState(
+                "network device changed".into(),
+            ));
+        }
+        states.push((
+            crate::snapshot_property(&props, "Managed")?,
+            crate::snapshot_property(&props, "DeviceType")?,
+        ));
+    }
+    if devices != probe.device_index(owner)? {
+        return Err(crate::ProviderError::InvalidState(
+            "network inventory changed".into(),
+        ));
+    }
+    probe.require_native_epoch(&epoch)?;
+    Ok(states)
 }
 
 fn require_networkmanager_selected_device(
