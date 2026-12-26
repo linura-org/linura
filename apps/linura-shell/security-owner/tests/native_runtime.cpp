@@ -805,8 +805,23 @@ int main(int argc, char **argv)
         wrongNetwork.purpose = reserved;
         assert(!wrongNetwork.scope());
     }
-    wrongNetwork.purpose = 9;
-    assert(!wrongNetwork.scope());
+    wrongNetwork.purpose = 33;
+    assert(!wrongNetwork.scope()); // Radio consent cannot reuse credential scope.
+
+    auto radio = network;
+    radio.purpose = 33;
+    radio.request = radio.plan =
+        QStringLiteral("request:v010:network-radio:networking-disable-runtime");
+    const auto radioScope = radio.scope();
+    assert(radioScope && radioScope->purpose == ApprovalPurpose::AuthenticateNetworkRadio);
+    assert(radioScope->requiresSessionOwnerAuthentication());
+    auto replacedRadio = radio;
+    replacedRadio.purpose = 32;
+    assert(!replacedRadio.scope()); // Radio consent cannot authenticate credentials.
+    replacedRadio = radio;
+    replacedRadio.purpose = 34;
+    assert(!replacedRadio.scope()); // Unknown future wire purpose is never accepted.
+
     wrongNetwork = network;
     wrongNetwork.request = wrongNetwork.plan =
         QStringLiteral("request:v010:network-credential:runtime--alias");
@@ -866,6 +881,9 @@ int main(int argc, char **argv)
     const auto displayApproved =
         qdbus_cast<NativeApprovalWire>(roundTrip(QVariant::fromValue(displayApproval)));
     assert(displayApproved.displayScope(material, reason, 12345, 12345) == displayScope);
+    const auto reviewedRadio =
+        qdbus_cast<NativeApprovalWire>(roundTrip(QVariant::fromValue(radio)));
+    assert(reviewedRadio.scope() == radio.scope());
     const auto unknownPurpose =
         qdbus_cast<NativeApprovalWire>(roundTrip(QVariant::fromValue(substituted)));
     assert(!unknownPurpose.scope());
