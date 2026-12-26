@@ -1,0 +1,42 @@
+[Unit]
+Description=Linura unprivileged USB attachment observer
+ConditionKernelCommandLine=linura.storage_guard=quarantine-v1
+ConditionKernelCommandLine=usbcore.authorized_default=0
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/linura/linura-storage-record --quarantine
+StandardInput=socket
+StandardOutput=null
+StandardError=null
+RuntimeMaxSec=63s
+TimeoutStopSec=1s
+TasksMax=1
+MemoryMax=32M
+LimitCORE=0
+UMask=0077
+DynamicUser=yes
+User=linura-usb-review
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ReadOnlyPaths=/dev
+DevicePolicy=closed
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=none
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @mount @debug @resources socket socketpair connect bind listen accept accept4

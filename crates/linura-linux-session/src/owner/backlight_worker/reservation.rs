@@ -16,7 +16,7 @@ const RECEIPT: &str = "linura.backlight.reviewed.v2 ";
 // Keep both packets inside the existing 320-byte credential-checked limit.
 // The challenge-bound review includes the dispatch digest. Reconstruct that
 // exact digest locally from the second packet and the independent effect.
-fn binding_packet(binding: &ExecutionBinding) -> Result<String, String> {
+pub(super) fn binding_packet(binding: &ExecutionBinding) -> Result<String, String> {
     let transaction = binding
         .transaction_id
         .strip_prefix("transaction:v1:")
@@ -39,7 +39,7 @@ fn binding_packet(binding: &ExecutionBinding) -> Result<String, String> {
     ))
 }
 
-fn check_binding(
+pub(super) fn check_binding(
     packet: &str,
     dispatch: ComponentDigest,
     effect: &EffectDescriptor,
@@ -151,11 +151,19 @@ pub(super) struct Exchange<'a> {
 }
 
 impl Exchange<'_> {
+    pub(super) fn storage_review(self) -> Result<ComponentDigest, String> {
+        self.receipt(super::STORAGE, self.panel)
+    }
+
     pub(super) fn absence(self) -> Result<ComponentDigest, String> {
         self.receipt(super::ABSENCE, self.panel)
     }
 
-    fn receipt(&self, packet: &str, effect: ComponentDigest) -> Result<ComponentDigest, String> {
+    pub(super) fn receipt(
+        &self,
+        packet: &str,
+        effect: ComponentDigest,
+    ) -> Result<ComponentDigest, String> {
         let epoch = self.epoch.resource_id().map_err(|_| unavailable())?;
         let mut hash = Sha256::new();
         for field in [
@@ -417,6 +425,25 @@ mod tests {
         let mode = ok(control.receive(&window));
         let e = epoch();
         let session = exchange(&e, parent, std::process::id());
+        if mode.starts_with("storage-mount") {
+            let ack = ComponentDigest::from_bytes([31; 32]);
+            let result = super::super::StorageMountReply::respond(
+                &control,
+                &window,
+                ack,
+                "/run/media/user/usb",
+                || require(mode != "storage-mount-replaced"),
+            );
+            if mode == "storage-mount" {
+                assert_eq!(
+                    ok(control.receive(&window)),
+                    super::super::close(ok(result))
+                );
+            } else {
+                assert!(result.is_err());
+            }
+            return;
+        }
         if mode.starts_with("inventory") {
             let mut observed = false;
             let response = dispatch::accept_inventory(
@@ -516,6 +543,9 @@ mod tests {
         ok(net::bind(&listen, &address(parent)));
         ok(net::listen(&listen, 1));
         for mode in [
+            "storage-mount",
+            "storage-mount-replaced",
+            "storage-mount-stale",
             "inventory",
             "inventory-lost",
             "inventory-denied",
@@ -554,6 +584,23 @@ mod tests {
             data.expires_unix_ms = ok(unix_ms()) + 1800;
             let binding = binding();
             data.dispatch = binding.dispatch_digest;
+            if mode.starts_with("storage-mount") {
+                let tag = if mode == "storage-mount-stale" {
+                    32
+                } else {
+                    31
+                };
+                let ack = ComponentDigest::from_bytes([tag; 32]);
+                let response = super::super::StorageMountReply::receive(&peer, &window, ack);
+                assert_eq!(response.is_ok(), mode == "storage-mount");
+                if let Ok(reply) = response {
+                    assert!(reply.agrees_with(&["/run/media/user/usb".into()]));
+                    ok(peer.send(&window, &super::super::close(reply.close_digest())));
+                }
+                drop(peer);
+                assert!(ok(child.wait()).success());
+                continue;
+            }
             if mode.starts_with("inventory") {
                 let receipt = ok(session.absence());
                 let response = if mode == "inventory-dispatch" {

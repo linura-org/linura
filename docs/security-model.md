@@ -1724,3 +1724,151 @@ from a private QEMU UART before sending inputs. The host account, QEMU,
 verified boot inputs and guarded run directory remain trusted. A missing
 or mismatched key stops provisioning. See [ADR 0054](adr/0054-disposable-guest-ssh.md)
 for scope and residual risk.
+
+## S21-4 removable-media review
+
+The original-session worker binds the selection and media generation to
+its own authenticated bus subject. It rechecks login, mount namespace and
+supervised service identity. A challenge or owner change vetoes dispatch.
+The protected prompt binds the method and target to the reviewed plan.
+Neither its digest nor a policy preflight authorizes a native call.
+
+Control and the worker independently correlate the bus credentials with
+the UDisks2 systemd invocation, fixed unit and executable. Review, release
+and recovery bind that generation. The worker pins one instance and
+rechecks it before and after the native call. A change after dispatch
+leaves the result uncertain even when the device still looks identical.
+
+The worker separately pins the original parent and its mount namespace.
+Mount events invalidate pre-dispatch review even if paths return to the
+same state. Only the supervised user worker inspects each task's namespace,
+descriptor table, root, working directory and executable in both processes.
+It samples their shared mappings between task scans. Busy siblings, changed
+membership, unreadable evidence and timeouts block release.
+The worker never reads file contents or passes filenames to Control.
+Before discovery the worker watches the validated device directory. It
+filters events against every independently resolved member of the group.
+An open without a lock, a node change, lost events or an exhausted budget
+invalidates that attempt even if the device appears idle on the next read.
+
+The disposable guest also runs a separate one-shot metadata observer.
+A locked service account receives CAP_SYS_PTRACE and CAP_DAC_READ_SEARCH
+for procfs access checks only. The syscall filter excludes tracing, memory
+transfer, descriptor duplication from peers, mount changes and networking.
+The supervisor supplies its own process identity and the blank USB disk
+generation through a fixed pipe. Only a single disposition leaves the
+observer. This account and capability grant are absent from production.
+The original service retains PrivateDevices and its empty capability set.
+
+The opt-in Arch quarantine begins with device authorization disabled in
+usbcore. A coldplug rule also closes interface admission and restricts
+PCI xHCI raw nodes in both boot stages. No normal image boot option is
+changed. The managed observation checks the boot arguments without
+retaining or logging them and pins the module setting. It compares
+root ownership, mode zero, inode, device numbers and change timestamps
+for both hubs, the USB device, block nodes and observed SCSI generic
+and bsg endpoints. These vetoes cannot detect every alias or revoke
+existing references. They grant no right to configure a device.
+
+The separate USB admission candidate uses a protected probe prompt,
+one insertion-bound request and the same managed transaction machinery.
+Control compares the original session, insertion and confinement generation
+at reservation. It withholds live admission history on a lost reply or
+restart. A probe cannot authorize mounting or physical removal. The
+qualification guest confines a separate graphical UID and denies even
+the worker access to UDisks2 pending authenticated mediation. These
+restrictions include a boot-time root slice allow-list for the dedicated
+virtio guest. It denies fresh raw USB access even to privileged services
+under that slice. It cannot revoke mappings, transferred descriptors,
+outstanding I/O or kernel references. Signed deployment, selective
+access and reference drainage remain mandatory.
+
+Admission review keeps the authority's private device namespace. PID 1
+accepts one bounded exchange per connection on an authority-only socket.
+A separate dynamic UID holds the original kernel and node evidence,
+returns a phase-bound generation and rechecks the same insertion after
+interaction. The observer has no provider, policy or dispatch interface.
+The graphical UID cannot use this socket. The qualification runner compares
+the result against a direct read under the graphical UID's device policy.
+Neither a successful guest check nor a caller's
+claim of confinement may activate the route.
+
+The opt-in UDisks2 build filters incoming methods before object export.
+Only Control can connect to the root-owned service-group endpoint under
+`/run` on the intended profile. The provider checks the live peer pidfd,
+credentials, protected installed executable and nondelegated systemd
+cgroup, including the credentials on the response. Control checks the
+listener and packet sender against the active root broker peer and
+supervised provider generation. A different connection of the same UID
+cannot match the expected unique sender. After Control releases a
+specific attempt the provider also checks the UID, PID and live pidfd
+of a listener created by the original worker for that receipt. The
+worker corroborates the service PID and root credentials on the
+provider's acknowledgement. The public socket address alone carries
+no authority. A foreign call or connection can still cause denial by
+consuming a pending exchange. A missing acknowledgement after possible
+dispatch requires reconciliation. The filter cannot establish that
+the original worker retained exclusive use of its own connection.
+Qualified secure entry, descriptor containment, a trusted system bus and
+an authenticated provider installation remain necessary. The mechanism
+does not exclude raw device access, mounts outside the provider or
+references in other namespaces. Preserve the independent vetoes.
+
+For Mount and Unmount the provider retains both pidfds and deadlines
+on the filtered message across thread dispatch. A copy, replay, dead
+peer or late invocation cannot pass the last check at libblockdev.
+Reject fstab, alternate identities, fallback drivers, changed options,
+force and unmounting another user's filesystem. These checks cannot
+revoke an in-flight call or guarantee isolation after the check.
+
+For live storage review, require the original unconfigured device and
+unbound interface observations in order. Retain both kernel attributes,
+the exact bulk-only descriptor bytes and the policy event queue through
+drive discovery and readback. The transaction binds the descriptor digest
+alongside the disk sequence. Rejection, event loss, a stale sample or an
+ambiguous result prevents reuse of the observations. They neither identify
+the writer of a sysfs attribute nor exclude competing access. A privileged
+grant needs its own managed authorization before the filesystem exists.
+
+At managed acquisition both Control and the worker require a direct USB
+attachment and a sole storage function. Pin the PCI xHCI controller
+class, both root bus numbers, both pairs of default-deny attributes,
+device bus number and authorization alongside the disk sequence. Recheck
+both inventories on each use. Reject intervening hubs, shared controllers,
+automatic, partial or unreadable policy and any observed drift. No sysfs write is available.
+Current policy cannot prove confinement at insertion. A separate trusted
+boot and admission history and a kernel-enforced drain are still required.
+
+The mounted-group check also compares the private transient UDisks2
+record against the actual login and kernel mount. Use the fixed systemd
+socket with a root PID 1 peer. A separate capability-free root process
+compares only a digest against the protected file and reopens it after
+the kernel check. Both Control and the worker require the same record
+fingerprint, including inode and change time. The managed login can
+attempt equality comparisons or deny service. Neither a match nor access
+to the socket proves lifetime, grants dispatch or establishes exclusion.
+An inaccessible record or observer blocks the check. The separate device cgroup probe tests the limit of denying
+new opens when a descriptor has already been acquired.
+
+Control consumes a durable attempt before releasing the fixed request. After a lost reply,
+recovery may observe but cannot retry. Control checks the verifier's login
+and lineage against the transaction anchor before accepting its result.
+For Mount and Unmount the anchor also binds every other kernel mount and
+the decoded inventory outside the selected mount points. Two fresh,
+non-overlapping postcondition samples must agree in the same namespace.
+The original effect still binds the entire pre-dispatch tree. A recovery
+selector can neither replace this signed record nor prove ownership.
+Control derives Mount history from the same signed verification, journal
+and committed transaction used for other managed effects. It binds the
+mounted lifetime to the spent handoff and original login. The lookup
+contains only a request ID. It grants no permission. A fresh observation
+after reply loss can settle the state but cannot create that attribution.
+Unmount requires both committed live history and independent evidence of
+current ownership under uninterrupted enforcement.
+
+A configured sibling, an unrecognized block configuration or a composite
+USB removal target vetoes the corresponding proposal. PowerOff also rejects
+an occupied, missing or ambiguous companion port. The worker and adapter
+deny release without a qualified isolation profile.
+A local mount view, a quiet queue and an empty lock list cannot establish
+mount ownership or exclude other namespaces and shared power domains.

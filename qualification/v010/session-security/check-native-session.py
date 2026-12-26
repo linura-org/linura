@@ -4,14 +4,18 @@
 from __future__ import annotations
 
 import argparse
+import errno
+import fcntl
 import importlib.util
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import pwd
 import re
 import socket
+import signal
 import stat
 import struct
 import subprocess
@@ -135,11 +139,13 @@ def validate_native_compositor_entry(
         raise RuntimeError("native compositor did not enter the secure loader")
 
 
-def inspect_native_compositor_entry(pid: int, uid: int) -> dict[str, bool]:
+def inspect_native_compositor_entry(
+    pid: int, uid: int, account: str = "linura"
+) -> dict[str, bool]:
     status = properties_from_proc(Path(f"/proc/{pid}/status"))
     with Path(f"/proc/{pid}/auxv").open("rb") as source:
         auxiliary = source.read(1025)
-    gid = int(command("/usr/bin/id", "-g", "linura"))
+    gid = int(command("/usr/bin/id", "-g", account))
     with Path("/proc/sys/fs/suid_dumpable").open("rb") as source:
         group_drop_policy = source.read(3)
     validate_native_compositor_entry(status, auxiliary, uid, gid, group_drop_policy)
@@ -607,12 +613,12 @@ BACKLIGHT_SUCCESS = "linura-backlight: verified original-login empty inventory"
 BACKLIGHT_EXIT = "linura-backlight: diagnostic refused at worker-connect"
 
 
-def listen_for_login() -> socket.socket:
+def listen_for_login(account: str) -> socket.socket:
     BACKLIGHT_SOCKET.parent.mkdir(mode=0o755)
     BACKLIGHT_SOCKET.parent.chmod(0o755)
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     listener.bind(str(BACKLIGHT_SOCKET))
-    os.chown(BACKLIGHT_SOCKET, 0, pwd.getpwnam("linura").pw_gid)
+    os.chown(BACKLIGHT_SOCKET, 0, pwd.getpwnam(account).pw_gid)
     BACKLIGHT_SOCKET.chmod(0o660)
     listener.listen(1)
     listener.settimeout(5)
@@ -657,7 +663,7 @@ def backlight_events(instance: tuple[str, str]) -> str:
 
 
 def inspect_backlight_absence(
-    provision, listener: socket.socket, uid: int, session: str
+    provision, listener: socket.socket, uid: int, session: str, client: list[str]
 ) -> dict:
     images = provision.installed_backlight_entry()
     inventory = Path("/sys/class/backlight")
@@ -666,10 +672,7 @@ def inspect_backlight_absence(
         raise RuntimeError("expected a fresh guest without a physical backlight")
     subprocess.run(
         [
-            "/usr/bin/runuser",
-            "-u",
-            "linura",
-            "--",
+            *client,
             "/usr/bin/python3",
             "-I",
             "-S",
@@ -686,10 +689,7 @@ def inspect_backlight_absence(
     # timeout, or signal is never a successful refusal.
     denied = subprocess.run(
         [
-            "/usr/bin/runuser",
-            "-u",
-            "linura",
-            "--",
+            *client,
             "/usr/lib/linura/linura-backlight-probe",
         ],
         cwd="/",
@@ -790,7 +790,820 @@ def inspect_backlight_absence(
     }
 
 
-def inspect(*, backlight_absence: bool = False) -> dict[str, object]:
+def storage_daemon_invocation(sender: str, broker: tuple[str, ...]) -> str:
+    fields = properties(
+        "systemctl",
+        "show",
+        "udisks2.service",
+        "--no-pager",
+        "--property=MainPID,InvocationID,ActiveState,SubState,FragmentPath,DropInPaths,BusName,Type",
+    )
+    pid = fields.get("MainPID", "")
+    invocation = fields.get("InvocationID", "")
+    image = Path("/usr/lib/udisks2/udisksd")
+    if (
+        not re.fullmatch(r"[1-9][0-9]{0,9}", pid)
+        or not 1 < int(pid) < 2**31
+        or not re.fullmatch("[0-9a-f]{32}", invocation)
+        or invocation == "0" * 32
+        or fields.get("ActiveState") != "active"
+        or fields.get("SubState") != "running"
+        or fields.get("FragmentPath") != "/usr/lib/systemd/system/udisks2.service"
+        or fields.get("DropInPaths") != ""
+        or fields.get("Type") != "dbus"
+        or fields.get("BusName") != "org.freedesktop.UDisks2"
+        or command(*broker, "GetConnectionUnixProcessID", "s", sender) != f"u {pid}"
+        or Path(f"/proc/{pid}/exe").resolve(strict=True) != image
+    ):
+        raise RuntimeError("unverified supervised UDisks2 invocation")
+    expected = os.fsencode(image) + b"\0"
+    with Path(f"/proc/{pid}/cmdline").open("rb") as stream:
+        if stream.read(len(expected) + 1) != expected:
+            raise RuntimeError("unexpected UDisks2 launch")
+    return invocation
+
+
+def disposable_kernel_disk() -> tuple[Path, int, int]:
+    """Read only the dedicated QEMU disk. Never choose a device by enumeration order."""
+    disks = list(Path("/sys/class/block").iterdir())
+    if not 1 <= len(disks) <= 128:
+        raise RuntimeError("unsupported block inventory")
+    matches: list[Path] = []
+    for disk in disks:
+        if not re.fullmatch(r"sd[a-z]{1,3}", disk.name):
+            continue
+        physical = disk.resolve(strict=True)
+        for parent in physical.parents:
+            if not (parent / "idVendor").is_file() or not (parent / "serial").is_file():
+                continue
+            if (parent / "serial").read_text(
+                encoding="ascii"
+            ).strip() == "LINURA-S21-4":
+                matches.append(disk)
+            break
+    if len(matches) != 1:
+        raise RuntimeError("expected exactly one dedicated USB inventory disk")
+    disk = matches[0]
+    dev = (disk / "dev").read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[1-9][0-9]{0,6}:[0-9]{1,7}", dev):
+        raise RuntimeError("invalid guest disk identity")
+    major, minor = (int(n) for n in dev.split(":"))
+    number = os.makedev(major, minor)
+    node = (Path("/dev") / disk.name).lstat()
+    sequence = int((disk / "diskseq").read_text(encoding="ascii"))
+    if (
+        not stat.S_ISBLK(node.st_mode)
+        or node.st_rdev != number
+        or sequence <= 0
+        or (disk / "removable").read_text(encoding="ascii").strip() != "1"
+        or int((disk / "size").read_text(encoding="ascii")) != 131072
+    ):
+        raise RuntimeError("unexpected disposable kernel media")
+    return disk, number, sequence
+
+
+def storage_service_identity() -> tuple[str, str]:
+    broker = (
+        "/usr/bin/busctl",
+        "--system",
+        "--timeout=3s",
+        "call",
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+    )
+    owner = command(*broker, "GetNameOwner", "s", "org.freedesktop.UDisks2")
+    if not re.fullmatch(r's ":[0-9]+\.[0-9]+"', owner):
+        raise RuntimeError("unidentified native UDisks2 daemon")
+    sender = owner[3:-1]
+    if command(*broker, "GetConnectionUnixUser", "s", sender) != "u 0":
+        raise RuntimeError("unexpected UDisks2 service user")
+    return sender, storage_daemon_invocation(sender, broker)
+
+
+def storage_inventory_sample() -> dict[str, object]:
+    disk, number, sequence = disposable_kernel_disk()
+    service = "org.freedesktop.UDisks2"
+    root = "/org/freedesktop/UDisks2"
+    bus = ("/usr/bin/busctl", "--system", "--timeout=3s")
+    version = command(
+        *bus,
+        "get-property",
+        service,
+        root + "/Manager",
+        service + ".Manager",
+        "Version",
+    )
+    if not re.fullmatch(r's "[0-9]+(?:\.[0-9]+){1,3}"', version):
+        raise RuntimeError("unidentified native UDisks2 daemon")
+    sender, invocation = storage_service_identity()
+    get = (*bus, "get-property", sender)
+    block = (*get, root + "/block_devices/" + disk.name, service + ".Block")
+    target = command(*block, "Drive")
+    if not re.fullmatch(r'o "/org/freedesktop/UDisks2/drives/[a-zA-Z0-9_]+"', target):
+        raise RuntimeError("unresolved removable drive")
+    drive = (*get, target[3:-1], service + ".Drive")
+    if (
+        command(*block, "DeviceNumber") != f"t {number}"
+        or command(*block, "Size") != "t 67108864"
+        or command(*block, "Configuration") != "a(sa{sv}) 0"
+        or command(*drive, "ConnectionBus") != 's "usb"'
+        or command(*drive, "MediaAvailable") != "b true"
+        or command(*drive, "Removable") != "b true"
+        or storage_service_identity() != (sender, invocation)
+        or int((disk / "diskseq").read_text(encoding="ascii")) != sequence
+    ):
+        raise RuntimeError("UDisks2 and kernel USB inventory differ")
+    return {
+        "claim": "udisks2-disposable-inventory-only",
+        "version": version[3:-1],
+        "device_number": number,
+        "block_path": block[-2],
+        "drive_path": target[3:-1],
+        "disk_sequence": sequence,
+        "size_bytes": 67108864,
+        "provider_owner": sender,
+        "provider_invocation": invocation,
+        "kernel_usb": True,
+        "provider_agrees": True,
+        "transactions_qualified": False,
+    }
+
+
+def storage_replacement(
+    first: dict[str, object], fresh: dict[str, object], old_owner_state: str
+) -> dict[str, object]:
+    # Only the service generation may change. The same removable medium,
+    # insertion, version and device number must survive both observations.
+    expected = first | {
+        "provider_owner": fresh["provider_owner"],
+        "provider_invocation": fresh["provider_invocation"],
+    }
+    if (
+        old_owner_state != "b false"
+        or first["provider_owner"] == fresh["provider_owner"]
+        or first["provider_invocation"] == fresh["provider_invocation"]
+        or expected != fresh
+    ):
+        raise RuntimeError("UDisks2 replacement or media continuity is unproven")
+    return first | {
+        "replacement_owner": fresh["provider_owner"],
+        "replacement_invocation": fresh["provider_invocation"],
+        "old_owner_gone": True,
+    }
+
+
+STORAGE_SOCKET = Path("/run/linura-s21-storage")
+STORAGE_OBSERVER = Path("/opt/s21-storage-observer")
+BROKER = (
+    "/usr/bin/busctl",
+    "--system",
+    "--timeout=3s",
+    "call",
+    "org.freedesktop.DBus",
+    "/org/freedesktop/DBus",
+    "org.freedesktop.DBus",
+)
+
+
+def storage_listener() -> socket.socket:
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(STORAGE_SOCKET))
+    os.chown(STORAGE_SOCKET, 0, pwd.getpwnam("linura").pw_gid)
+    STORAGE_SOCKET.chmod(0o660)
+    listener.listen(1)
+    listener.settimeout(5)
+    return listener
+
+
+def storage_session(
+    pid: int, uid: int, session: str, leader: int, generation: str
+) -> None:
+    manager = (
+        "/usr/bin/busctl",
+        "--system",
+        "--timeout=3s",
+        "call",
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+    )
+    obj = command(*manager, "GetSession", "s", session)
+    image = Path(f"/proc/{pid}/exe")
+    if (
+        pid <= 1
+        or uid == 0
+        or not re.fullmatch(r'o "/org/freedesktop/login1/session/[A-Za-z0-9_]+"', obj)
+        or command(*manager, "GetSessionByPID", "u", str(pid)) != obj
+        or image.resolve(strict=True) != STORAGE_OBSERVER
+        or not image.samefile(STORAGE_OBSERVER)
+    ):
+        raise RuntimeError("unverified graphical storage observer")
+    current = properties("loginctl", "show-session", session, "--no-pager")
+    validate_session(current, uid, leader)
+    if (
+        current["Id"] != session
+        or current["TimestampMonotonic"] != generation
+        or current.get("LockedHint") != "no"
+    ):
+        raise RuntimeError("graphical storage login changed")
+
+
+def read_subject(peer: socket.socket, pid: int, uid: int) -> str:
+    n = int.from_bytes(peer.recv(1), "big")
+    if not 4 <= n <= 128:
+        raise RuntimeError("invalid native subject length")
+    data = b""
+    while len(data) < n:
+        part = peer.recv(n - len(data))
+        if not part:
+            raise RuntimeError("truncated native subject")
+        data += part
+    name = data.decode("ascii")
+    verify_subject(name, pid, uid)
+    return name
+
+
+def check_inventory_binding(
+    peer: socket.socket, sample: dict[str, object], subject: str, ns: os.stat_result
+) -> str:
+    # Rust independently discovers the one blank USB drive via ObjectManager.
+    # Compare its complete selection to the kernel and individual busctl reads.
+    digest = hashlib.sha256()
+    for part in (
+        b"linura.s21.guest.inventory.v1",
+        str(sample["provider_owner"]).encode("ascii"),
+        subject.encode("ascii"),
+        str(sample["block_path"]).encode("ascii"),
+        str(sample["drive_path"]).encode("ascii"),
+        int(str(sample["device_number"])).to_bytes(8, "big"),
+        int(str(sample["size_bytes"])).to_bytes(8, "big"),
+        ns.st_dev.to_bytes(8, "big"),
+        ns.st_ino.to_bytes(8, "big"),
+    ):
+        digest.update(len(part).to_bytes(8, "big"))
+        digest.update(part)
+    expected = digest.hexdigest().encode("ascii")
+    while expected:
+        data = peer.recv(len(expected))
+        if not data or not expected.startswith(data):
+            raise RuntimeError("native ObjectManager and guest USB evidence differ")
+        expected = expected[len(data) :]
+    return digest.hexdigest()
+
+
+def check_inventory_namespace(peer: socket.socket, pid: int, device: int) -> str:
+    # Corroborate the observer's strict disposition against the same
+    # process. Neither a read error nor a duplicate is an empty namespace.
+    with Path(f"/proc/{pid}/mountinfo").open("rb") as stream:
+        raw = stream.read(1048577)
+    if not raw.endswith(b"\n") or len(raw) > 1048576:
+        raise RuntimeError("unverified storage mount table")
+    target = f"{os.major(device)}:{os.minor(device)}".encode("ascii")
+    paths = set()
+    stacked = False
+    for line in raw.splitlines():
+        fields = line.split(b" ")
+        if len(fields) < 10 or fields[2] == target:
+            raise RuntimeError("invalid or mounted inventory disk")
+        if fields[4] in paths:
+            stacked = True
+        paths.add(fields[4])
+    if peer.recv(1) != (b"S" if stacked else b"U"):
+        raise RuntimeError("wrong strict mount namespace disposition")
+    return "stack-denied" if stacked else "unstacked"
+
+
+def verify_subject(name: str, pid: int, uid: int) -> None:
+    if (
+        uid <= 0
+        or pid <= 1
+        or not re.fullmatch(r":[0-9]+\.[0-9]+", name)
+        or command(*BROKER, "GetConnectionUnixUser", "s", name) != f"u {uid}"
+        or command(*BROKER, "GetConnectionUnixProcessID", "s", name) != f"u {pid}"
+    ):
+        raise RuntimeError("wrong storage policy subject")
+
+
+def send_owner(peer: socket.socket, sample: dict[str, object]) -> None:
+    owner = str(sample["provider_owner"]).encode("ascii")
+    if not re.fullmatch(rb":[0-9]+\.[0-9]+", owner) or not 4 <= len(owner) <= 128:
+        raise RuntimeError("invalid native service owner")
+    peer.sendall(bytes([len(owner)]) + owner)
+
+
+def challenge_lock(peer: socket.socket, expected: bytes) -> None:
+    peer.sendall(b"?")
+    for byte in expected:
+        if peer.recv(1) != bytes([byte]):
+            raise RuntimeError("incorrect disposable raw lock or access observation")
+
+
+def raw_read_only(disk: Path) -> int:
+    return os.open(
+        Path("/dev") / disk.name,
+        os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK,
+    )
+
+
+def open_disposable_node(disk: Path, number: int, first: dict[str, object]) -> int:
+    fd = raw_read_only(disk)
+    try:
+        node = os.fstat(fd)
+        if (
+            not stat.S_ISBLK(node.st_mode)
+            or node.st_rdev != number
+            or node.st_uid != 0
+            or node.st_nlink != 1
+            or int((disk / "diskseq").read_text(encoding="ascii"))
+            != first["disk_sequence"]
+        ):
+            raise RuntimeError("unverified disposable lock target")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def foreign_raw_open(
+    provision,
+    disk: Path,
+    number: int,
+    first: dict[str, object],
+    observer_ns: os.stat_result,
+) -> None:
+    # Single-threaded guest supervisor only. No mount, write, ioctl or lock.
+    # The login receives the next challenge only after this child has exited.
+    provision.require_disposable_guest()
+    if first != storage_inventory_sample():
+        raise RuntimeError("foreign access target changed")
+    pid = os.fork()
+    if pid == 0:
+        try:
+            signal.alarm(4)
+            os.unshare(os.CLONE_NEWNS)
+            if os.path.samestat(observer_ns, os.stat("/proc/self/ns/mnt")):
+                os._exit(1)
+            os.close(open_disposable_node(disk, number, first))
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+    child, status = os.waitpid(pid, 0)
+    if child != pid or status != 0:
+        raise RuntimeError("foreign raw access was not established")
+
+
+def storage_lock_cycle(
+    provision,
+    peer: socket.socket,
+    first: dict[str, object],
+    observer_ns: os.stat_result,
+) -> None:
+    # Only the unique blank QEMU USB disk already matched by serial, dev_t,
+    # insertion generation, size and daemon. Never write to the disk.
+    provision.require_disposable_guest()
+    number = int(str(first["device_number"]))
+    disk = Path(f"/sys/dev/block/{os.major(number)}:{os.minor(number)}").resolve(
+        strict=True
+    )
+    if (
+        not re.fullmatch(r"sd[a-z]{1,3}", disk.name)
+        or first != storage_inventory_sample()
+    ):
+        raise RuntimeError("guest removable target changed")
+    challenge_lock(peer, b"00")
+    fd = open_disposable_node(disk, number, first)
+    try:
+        if first != storage_inventory_sample():
+            raise RuntimeError("guest removable target changed")
+        # No advisory lock yet. The login must independently detect the
+        # raw open and remember it even after this descriptor closes.
+        challenge_lock(peer, b"0B")
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        challenge_lock(peer, b"DB")
+    finally:
+        os.close(fd)
+    challenge_lock(peer, b"0B")
+    challenge_lock(peer, b"00")
+    foreign_raw_open(provision, disk, number, first, observer_ns)
+    challenge_lock(peer, b"0B")
+    if peer.recv(1) != b"=" or first != storage_inventory_sample():
+        raise RuntimeError("storage subject changed during lock challenge")
+
+
+REFERENCE_OBSERVER = Path("/opt/s21-reference-observer")
+REFERENCE_UNIT = (
+    "/usr/bin/systemd-run",
+    "--quiet",
+    "--collect",
+    "--wait",
+    "--pipe",
+    "-p",
+    "RuntimeMaxSec=5s",
+    "-p",
+    "TimeoutStopSec=1s",
+    "-p",
+    "User=linura-s21-refs",
+    "-p",
+    "PrivateTmp=yes",
+    "-p",
+    "ProcSubset=pid",
+    "-p",
+    "PrivateDevices=yes",
+    "-p",
+    "PrivateNetwork=yes",
+    "-p",
+    "NoNewPrivileges=yes",
+    "-p",
+    "ProtectHome=yes",
+    "-p",
+    "ProtectSystem=strict",
+    "-p",
+    "ProtectControlGroups=yes",
+    "-p",
+    "ProtectKernelTunables=yes",
+    "-p",
+    "RestrictNamespaces=yes",
+    "-p",
+    "MemoryDenyWriteExecute=yes",
+    "-p",
+    "SystemCallArchitectures=native",
+    "-p",
+    "LimitCORE=0",
+    "-p",
+    "CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH",
+    "-p",
+    "AmbientCapabilities=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH",
+    "-p",
+    "SystemCallFilter=@default @basic-io open openat openat2 access faccessat faccessat2 "
+    "fstat stat lstat newfstatat statx readlink readlinkat fstatfs statfs "
+    "getdents64 pidfd_open poll ppoll fcntl rt_sigaction rt_sigprocmask sigaltstack "
+    "prlimit64 sched_getaffinity getuid geteuid getrandom",
+    "-p",
+    "SystemCallFilter=~@network-io @mount @debug ptrace process_vm_readv process_vm_writev pidfd_getfd open_by_handle_at",
+    "--",
+    str(REFERENCE_OBSERVER),
+)
+
+
+def check_reference_scope(number: int, sequence: int, expected: bytes) -> None:
+    # Observe the supervisor itself. No PID, path or device comes from a client.
+    ns = os.stat("/proc/self/ns/mnt")
+    fields = Path("/proc/self/stat").read_bytes().rsplit(b") ", 1)[1].split()
+    request = struct.pack(
+        ">6Q", os.getpid(), int(fields[19]), ns.st_dev, ns.st_ino, number, sequence
+    )
+    result = subprocess.run(
+        REFERENCE_UNIT, input=request, stdout=subprocess.PIPE, timeout=8, check=True
+    )
+    if result.stdout != expected:
+        raise RuntimeError("incorrect independent raw reference observation")
+
+
+def fresh_open_result(disk: Path, inherited: os.stat_result) -> str:
+    # Only EPERM from open itself demonstrates denial. A later metadata
+    # failure must never be reported as a successful device restriction.
+    try:
+        extra = raw_read_only(disk)
+    except PermissionError as exc:
+        if exc.errno != errno.EPERM:
+            raise
+        return "denied"
+    try:
+        if not os.path.samestat(inherited, os.fstat(extra)):
+            raise RuntimeError("fresh disposable open reached another inode")
+        return "allowed"
+    finally:
+        os.close(extra)
+
+
+def device_filter_challenge(provision) -> None:
+    # Only the disposable read-only descriptor supplied by the guarded
+    # parent. The cgroup can deny a new open but cannot revoke this one.
+    provision.require_disposable_guest()
+    _, number, sequence = disposable_kernel_disk()
+    sample: dict[str, object] = {"device_number": number, "disk_sequence": sequence}
+    disk = Path(f"/sys/dev/block/{os.major(number)}:{os.minor(number)}").resolve(
+        strict=True
+    )
+    node = os.fstat(0)
+    if (
+        not stat.S_ISBLK(node.st_mode)
+        or node.st_rdev != number
+        or node.st_nlink != 1
+        or node.st_uid != 0
+        or fcntl.fcntl(0, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY
+        or not re.fullmatch(r"sd[a-z]{1,3}", disk.name)
+        or int((disk / "diskseq").read_text(encoding="ascii"))
+        != sample["disk_sequence"]
+        or disposable_kernel_disk()[1:] != (number, sequence)
+    ):
+        raise RuntimeError("unverified inherited disposable device")
+    result = fresh_open_result(disk, node)
+    if disposable_kernel_disk()[1:] != (number, sequence):
+        raise RuntimeError("device changed during policy challenge")
+    if os.pread(0, 1, 0) != b"\x00":
+        raise RuntimeError("inherited disposable descriptor changed")
+    print(f"new-open-{result}-existing-readable")
+
+
+def queued_device_challenge(provision) -> None:
+    # The sender closed its last handle before the unit was launched.
+    # No disk FD was inherited. The queued message itself holds a reference.
+    provision.require_disposable_guest()
+    disk, number, sequence = disposable_kernel_disk()
+    node = (Path("/dev") / disk.name).lstat()
+    if fresh_open_result(disk, node) != "denied":
+        raise RuntimeError("fresh access survived the device restriction")
+    with socket.socket(fileno=0) as peer:
+        if peer.family != socket.AF_UNIX or peer.type != socket.SOCK_SEQPACKET:
+            raise RuntimeError("unexpected transfer transport")
+        peer.settimeout(2)
+        if peer.recv(2) != b"?":
+            raise RuntimeError("missing queued transfer challenge")
+        try:
+            data, fds, flags, _ = socket.recv_fds(peer, 2, 1, socket.MSG_CMSG_CLOEXEC)
+        except PermissionError as exc:
+            if exc.errno != errno.EPERM:
+                raise
+            disposition = "receive-denied"
+        else:
+            try:
+                if (
+                    data != b"R"
+                    or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)
+                    or len(fds) != 1
+                    or not os.path.samestat(node, os.fstat(fds[0]))
+                    or fcntl.fcntl(fds[0], fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY
+                ):
+                    raise RuntimeError("unverified transferred reference")
+                # Requires the pinned Arch Python (trackfd added in 3.13).
+                # Fail on older interpreters, never silently keep a duplicate.
+                options = {"trackfd": False}
+                mapping = mmap.mmap(
+                    fds[0], mmap.PAGESIZE, access=mmap.ACCESS_READ, **options
+                )
+            finally:
+                for fd in fds:
+                    os.close(fd)
+            with mapping:
+                if mapping[0] != 0:
+                    raise RuntimeError("unexpected disposable media contents")
+            disposition = "mapped-after-close"
+    if disposable_kernel_disk()[1:] != (number, sequence):
+        raise RuntimeError("device changed during transfer")
+    print(disposition)
+
+
+def queued_device_checks(provision, sample: dict[str, object]) -> list[str]:
+    provision.require_disposable_guest()
+    disk, number, sequence = disposable_kernel_disk()
+    if number != sample["device_number"] or sequence != sample["disk_sequence"]:
+        raise RuntimeError("transfer target changed")
+    result = []
+    for restricted, expected in (
+        (False, "mapped-after-close"),
+        (True, "receive-denied"),
+    ):
+        sender, receiver = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        with sender, receiver:
+            sender.settimeout(2)
+            sender.sendall(b"?")
+            fd = open_disposable_node(disk, number, sample)
+            try:
+                if socket.send_fds(sender, [b"R"], [fd]) != 1:
+                    raise RuntimeError("incomplete descriptor transfer")
+            finally:
+                os.close(fd)
+            options = [
+                "DevicePolicy=closed",
+                "NoNewPrivileges=yes",
+                "CapabilityBoundingSet=",
+                "PrivateMounts=yes",
+                "RestrictNamespaces=yes",
+                "SystemCallArchitectures=native",
+                "TimeoutStopSec=1s",
+                "RuntimeMaxSec=10s",
+            ]
+            if restricted:
+                options += [
+                    "SystemCallFilter=~recvmsg recvmmsg pidfd_getfd io_uring_setup io_uring_register io_uring_enter",
+                    "SystemCallErrorNumber=EPERM",
+                ]
+            unit = subprocess.run(
+                [
+                    "/usr/bin/systemd-run",
+                    "--quiet",
+                    "--collect",
+                    "--wait",
+                    "--pipe",
+                    *(arg for option in options for arg in ("-p", option)),
+                    "--",
+                    "/usr/bin/python3",
+                    "-I",
+                    "-S",
+                    str(ROOT / "check-native-session.py"),
+                    "--queued-device-challenge",
+                ],
+                stdin=receiver.fileno(),
+                stdout=subprocess.PIPE,
+                timeout=13,
+                check=True,
+            )
+            if unit.stdout != (expected + "\n").encode("ascii"):
+                raise RuntimeError("unexpected transfer policy disposition")
+            result.append(expected)
+        if disposable_kernel_disk()[1:] != (number, sequence):
+            raise RuntimeError("transfer generation changed")
+    return result
+
+
+def provision_reference_account(provision) -> None:
+    # DynamicUser implies RestrictSUIDSGID, which denies openat2 even
+    # for O_RDONLY. Keep the kernel path restrictions and use a dedicated
+    # locked, non-login identity in this disposable guest only.
+    provision.require_disposable_guest()
+    name = "linura-s21-refs"
+    try:
+        pwd.getpwnam(name)
+    except KeyError:
+        pass
+    else:
+        raise RuntimeError("pre-existing reference account")
+    subprocess.run(
+        ["/usr/bin/systemd-sysusers", "-"],
+        input=b"u linura-s21-refs - - / /usr/bin/nologin\n",
+        check=True,
+        timeout=5,
+    )
+    account = pwd.getpwnam(name)
+    if (
+        account.pw_uid == 0
+        or account.pw_gid == 0
+        or account.pw_shell != "/usr/bin/nologin"
+        or set(os.getgrouplist(name, account.pw_gid)) != {account.pw_gid}
+    ):
+        raise RuntimeError("unexpected reference account")
+
+
+def independent_storage_checks(provision, sample: dict[str, object]) -> str:
+    provision.require_disposable_guest()
+    digest = provision.release_image_digest(REFERENCE_OBSERVER)
+    if (
+        stat.S_IMODE(REFERENCE_OBSERVER.stat().st_mode) != 0o755
+        or sample != storage_inventory_sample()
+    ):
+        raise RuntimeError("untrusted independent observer or disk")
+    number = int(str(sample["device_number"]))
+    sequence = int(str(sample["disk_sequence"]))
+    disk = Path(f"/sys/dev/block/{os.major(number)}:{os.minor(number)}").resolve(
+        strict=True
+    )
+    if not re.fullmatch(r"sd[a-z]{1,3}", disk.name):
+        raise RuntimeError("unexpected disposable node")
+    check_reference_scope(number, sequence, b"0")
+    fd = open_disposable_node(disk, number, sample)
+    try:
+        check_reference_scope(number, sequence, b"R")
+        # Identical subject, sandbox and disk. Change only DevicePolicy.
+        for policy, expected in (
+            ("auto", b"new-open-allowed-existing-readable\n"),
+            ("closed", b"new-open-denied-existing-readable\n"),
+        ):
+            result = subprocess.run(
+                [
+                    "/usr/bin/systemd-run",
+                    "--quiet",
+                    "--collect",
+                    "--wait",
+                    "--pipe",
+                    "-p",
+                    f"DevicePolicy={policy}",
+                    "-p",
+                    "NoNewPrivileges=yes",
+                    "-p",
+                    "CapabilityBoundingSet=",
+                    "-p",
+                    "RuntimeMaxSec=10s",
+                    "-p",
+                    "TimeoutStopSec=1s",
+                    "--",
+                    "/usr/bin/python3",
+                    "-I",
+                    "-S",
+                    str(ROOT / "check-native-session.py"),
+                    "--device-filter-challenge",
+                ],
+                stdin=fd,
+                stdout=subprocess.PIPE,
+                timeout=13,
+                check=True,
+            )
+            if result.stdout != expected:
+                raise RuntimeError("unverified kernel device policy")
+    finally:
+        os.close(fd)
+    check_reference_scope(number, sequence, b"0")
+    if (
+        sample != storage_inventory_sample()
+        or provision.release_image_digest(REFERENCE_OBSERVER) != digest
+    ):
+        raise RuntimeError("independent observer or disposable node changed")
+    return digest
+
+
+def storage_observations(
+    provision,
+    listener: socket.socket,
+    uid: int,
+    session: str,
+    leader: int,
+    generation: str,
+    native_polkit,
+) -> dict[str, object]:
+    with listener:
+        peer, _ = listener.accept()
+        STORAGE_SOCKET.unlink()
+    with peer:
+        peer.settimeout(6)
+        pid, caller, _ = struct.unpack(
+            "3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        )
+        if caller != uid:
+            raise RuntimeError("foreign login attempted storage observation")
+        digest = provision.release_image_digest(STORAGE_OBSERVER)
+        if stat.S_IMODE(STORAGE_OBSERVER.stat().st_mode) != 0o755:
+            raise RuntimeError("unexpected storage observer mode")
+        storage_session(pid, uid, session, leader, generation)
+        first = storage_inventory_sample()
+        if (
+            first != storage_inventory_sample()
+            or inspect_native_polkit() != native_polkit
+        ):
+            raise RuntimeError("native inventory or authorization service changed")
+        namespace = Path(f"/proc/{pid}/ns/mnt")
+        initial_ns = namespace.stat()
+        send_owner(peer, first)
+        original = read_subject(peer, pid, uid)
+        first_binding = check_inventory_binding(peer, first, original, initial_ns)
+        disposition = check_inventory_namespace(
+            peer, pid, int(str(first["device_number"]))
+        )
+        storage_lock_cycle(provision, peer, first, initial_ns)
+        provision.require_disposable_guest()
+        command("systemctl", "restart", "udisks2.service")
+        fresh = storage_inventory_sample()
+        gone = command(*BROKER, "NameHasOwner", "s", str(first["provider_owner"]))
+        result = storage_replacement(first, fresh, gone)
+        send_owner(peer, fresh)
+        replacement = read_subject(peer, pid, uid)
+        second_binding = check_inventory_binding(peer, fresh, replacement, initial_ns)
+        if disposition != check_inventory_namespace(
+            peer, pid, int(str(fresh["device_number"]))
+        ):
+            raise RuntimeError("changed inventory mount namespace disposition")
+        verify_subject(original, pid, uid)
+        storage_session(pid, uid, session, leader, generation)
+        if (
+            original == replacement
+            or first_binding == second_binding
+            or not os.path.samestat(initial_ns, namespace.stat())
+            or fresh != storage_inventory_sample()
+            or inspect_native_polkit() != native_polkit
+            or provision.release_image_digest(STORAGE_OBSERVER) != digest
+        ):
+            raise RuntimeError("unstable replacement or authorization service")
+        peer.sendall(b"+")
+        if peer.recv(1) != b"+" or peer.recv(1) != b"":
+            raise RuntimeError("incomplete storage observer shutdown")
+        provision_reference_account(provision)
+        transfer = queued_device_checks(provision, fresh)
+        reference_digest = independent_storage_checks(provision, fresh)
+        # No raw provider path or namespace identifier enters the artifact.
+        del result["block_path"], result["drive_path"]
+        return result | {
+            "inventory_bindings": [first_binding, second_binding],
+            "strict_mount_view": disposition,
+            "observer_sha256": digest,
+            "reference_sha256": reference_digest,
+            "usb_defaults": "automatic",
+            "queued_transfer": transfer,
+            "reference_cycle": ["absent", "held-before-start", "absent"],
+            "device_policy": ["allowed", "denied-existing-readable"],
+            "subject": original,
+            "replacement_subject": replacement,
+            "login_uid": uid,
+            "login_session": session,
+            "login_generation": generation,
+            "raw_lock_cycle": ["clear", "busy", "clear"],
+            "raw_open_cycle": ["quiet", "unlocked-open", "locked", "closed-veto"],
+            "foreign_open_cycle": ["quiet", "closed-veto"],
+            "base_policies_observed": True,
+            "pinned_replacement_refused": True,
+        }
+
+
+def disposable_provision():
     spec = importlib.util.spec_from_file_location(
         "s17_guest_provision", ROOT / "provision-native-session.py"
     )
@@ -799,20 +1612,54 @@ def inspect(*, backlight_absence: bool = False) -> dict[str, object]:
     provision = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(provision)
     provision.require_disposable_guest()
-    uid_text = command("id", "-u", "linura")
+    return provision
+
+
+def inspect(
+    *,
+    backlight_absence: bool = False,
+    storage_inventory: bool = False,
+    s21_storage: bool = False,
+) -> dict[str, object]:
+    provision = disposable_provision()
+    if s21_storage and (backlight_absence or storage_inventory):
+        raise RuntimeError("managed storage requires its own login")
+    account = provision.STORAGE_LOGIN if s21_storage else "linura"
+    uid_text = command("id", "-u", account)
     if re.fullmatch(r"[1-9][0-9]{3,9}", uid_text) is None:
         raise RuntimeError("qualification owner UID is unsupported")
     uid = int(uid_text)
     if uid >= 2**32:
         raise RuntimeError("qualification UID exceeds the native contract")
+    if s21_storage and provision.check_storage_profile() != uid:
+        raise RuntimeError("managed storage account changed")
+    provider = storage_service_identity() if s21_storage else None
+    # Keep even the read-only CLI clients inside the managed UID's slice.
+    client = (
+        [
+            "systemd-run",
+            "--quiet",
+            "--collect",
+            "--wait",
+            "--pipe",
+            f"--slice=user-{uid}.slice",
+            f"--uid={uid}",
+            "--",
+        ]
+        if s21_storage
+        else ["runuser", "-u", account, "--"]
+    )
     # Recreate first-login ordering. Do not manually enable/start the owner's
     # watcher: its installed root user@ dependency is the production mechanism.
-    subprocess.run(["loginctl", "disable-linger", "linura"], check=True, timeout=15)
+    subprocess.run(["loginctl", "disable-linger", account], check=True, timeout=15)
     subprocess.run(
         ["systemctl", "restart", f"user@{uid}.service"], check=True, timeout=30
     )
     wait_for_automatic_watcher(uid)
-    listener = listen_for_login() if backlight_absence else None
+    if storage_inventory and not backlight_absence:
+        raise RuntimeError("storage observer requires original graphical login")
+    storage_peer = storage_listener() if storage_inventory else None
+    listener = listen_for_login(account) if backlight_absence or s21_storage else None
     subprocess.run(
         ["systemctl", "start", "linura-s17-session.service"], check=True, timeout=30
     )
@@ -833,7 +1680,7 @@ def inspect(*, backlight_absence: bool = False) -> dict[str, object]:
             f"({compositor_leader_failure(leader)})"
         )
     native_display_candidate = provision.inspect_display_candidate(leader)
-    native_secure_entry = inspect_native_compositor_entry(leader, uid)
+    native_secure_entry = inspect_native_compositor_entry(leader, uid, account)
     deadline = time.monotonic() + 20
     facts: dict[str, str] | None = None
     while time.monotonic() < deadline:
@@ -867,7 +1714,7 @@ def inspect(*, backlight_absence: bool = False) -> dict[str, object]:
     lock = ""
     while time.monotonic() < deadline:
         query = subprocess.run(
-            ["runuser", "-u", "linura", "--", "/usr/bin/linuractl", "own-session-lock"],
+            [*client, "/usr/bin/linuractl", "own-session-lock"],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
@@ -930,9 +1777,7 @@ def inspect(*, backlight_absence: bool = False) -> dict[str, object]:
     # Execute the real public no-model discovery client against the exact built
     # compositor. This is a read-only bootstrap assertion, not S21 execution,
     # restoration, hotplug, physical visibility or secure-coverage acceptance.
-    discovery = command(
-        "runuser", "-u", "linura", "--", "/usr/bin/linuractl", "own-display-snapshot"
-    )
+    discovery = command(*client, "/usr/bin/linuractl", "own-display-snapshot")
     validate_display_discovery(
         discovery,
         lock.removeprefix("resource="),
@@ -941,17 +1786,13 @@ def inspect(*, backlight_absence: bool = False) -> dict[str, object]:
     )
     backlight = None
     if listener is not None:
-        backlight = inspect_backlight_absence(provision, listener, uid, facts["Id"])
+        worker_client = [f"/usr/bin/{client[0]}", *client[1:]]
+        backlight = inspect_backlight_absence(
+            provision, listener, uid, facts["Id"], worker_client
+        )
         if inspect_native_polkit() != native_polkit:
             raise RuntimeError("Polkit changed during backlight qualification")
-        fresh_discovery = command(
-            "runuser",
-            "-u",
-            "linura",
-            "--",
-            "/usr/bin/linuractl",
-            "own-display-snapshot",
-        )
+        fresh_discovery = command(*client, "/usr/bin/linuractl", "own-display-snapshot")
         validate_display_discovery(
             fresh_discovery,
             lock.removeprefix("resource="),
@@ -983,8 +1824,34 @@ def inspect(*, backlight_absence: bool = False) -> dict[str, object]:
         or provision.S21_AUTHORITY_MARKER.is_symlink()
     ):
         report["s21_runtime_binding"] = inspect_s21_runtime(provision, boot, uid)
+    if s21_storage:
+        scope = f"0::/user.slice/user-{uid}.slice/session-{facts['Id']}.scope"
+        if (
+            Path(f"/proc/{leader}/cgroup").read_text(encoding="ascii").strip() != scope
+            or provision.check_storage_profile() != uid
+            or storage_service_identity() != provider
+        ):
+            raise RuntimeError("managed storage lost session confinement")
+        report["storage_bootstrap"] = {
+            "record_observer_sha256": provision.attest_record_observer(),
+            "provider_sha256": provision.storage_provider().attest(provision),
+            "graphical_uid": uid,
+            "provider_calls_denied": True,
+            "admission_qualified": False,
+        }
     if backlight is not None:
         report["backlight_absence"] = backlight
+    if storage_peer is not None:
+        provision.require_disposable_guest()
+        report["storage_inventory"] = storage_observations(
+            provision,
+            storage_peer,
+            uid,
+            facts["Id"],
+            leader,
+            facts["TimestampMonotonic"],
+            native_polkit,
+        )
     return report
 
 
@@ -1069,4 +1936,29 @@ def properties_from_proc(path: Path) -> dict[str, str]:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--backlight-absence", action="store_true")
-    print(json.dumps(inspect(**vars(parser.parse_args())), indent=2, sort_keys=True))
+    parser.add_argument("--storage-inventory", action="store_true")
+    parser.add_argument("--s21-storage", action="store_true")
+    challenges = parser.add_mutually_exclusive_group()
+    challenges.add_argument("--device-filter-challenge", action="store_true")
+    challenges.add_argument("--queued-device-challenge", action="store_true")
+    args = parser.parse_args()
+    if args.device_filter_challenge or args.queued_device_challenge:
+        if args.backlight_absence or args.storage_inventory or args.s21_storage:
+            parser.error("device policy challenge must run independently")
+        guest = disposable_provision()
+        if args.queued_device_challenge:
+            queued_device_challenge(guest)
+        else:
+            device_filter_challenge(guest)
+    else:
+        print(
+            json.dumps(
+                inspect(
+                    backlight_absence=args.backlight_absence,
+                    storage_inventory=args.storage_inventory,
+                    s21_storage=args.s21_storage,
+                ),
+                indent=2,
+                sort_keys=True,
+            )
+        )

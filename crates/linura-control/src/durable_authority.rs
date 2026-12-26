@@ -1,3 +1,4 @@
+mod storage_mount;
 use std::fmt::{Display, Formatter};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -44,12 +45,14 @@ pub struct DispatchPermit {
     binding_digest: ContentDigest,
     authority_use_digest: ContentDigest,
     backlight: Option<Box<crate::backlight_contract::BacklightReservation>>,
+    storage: Option<Box<crate::storage_contract::StorageReservation>>,
 }
 
 impl DispatchPermit {
     fn from_commit(
         commit: HandoffCommit,
         backlight: Option<Box<crate::backlight_contract::BacklightReservation>>,
+        storage: Option<Box<crate::storage_contract::StorageReservation>>,
     ) -> Self {
         Self {
             transaction_id: commit.transaction_id,
@@ -58,7 +61,12 @@ impl DispatchPermit {
             binding_digest: commit.binding_digest,
             authority_use_digest: commit.authority_use_digest,
             backlight,
+            storage,
         }
+    }
+
+    pub(crate) fn storage(&self) -> Option<&crate::storage_contract::StorageReservation> {
+        self.storage.as_deref()
     }
 
     pub(crate) fn backlight(&self) -> Option<&crate::backlight_contract::BacklightReservation> {
@@ -137,11 +145,11 @@ impl FreshRecoveryApproval {
     }
 }
 
-enum RecoveryApproval {
+enum RecoveryApproval<'a> {
     Existing(Option<ApprovalEvidenceId>),
     OnDemand(FreshRecoveryApproval),
-    ObserveOnly,
-    InconclusiveBacklight,
+    ObserveOnly(Option<storage_mount::AcknowledgedMount<'a>>),
+    InconclusiveDevice,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -180,6 +188,13 @@ pub struct DurableAuthorityCandidate {
 }
 
 impl DurableAuthorityCandidate {
+    pub(crate) fn refreshes_storage(&self, before: &Self) -> bool {
+        self.observation.sequence > before.observation.sequence
+            && self.observation.observed_at_unix_ms >= before.observation.observed_at_unix_ms
+            && self.precondition_digest == before.precondition_digest
+            && self.observation.attributes == before.observation.attributes
+    }
+
     pub(crate) fn refreshes_backlight(&self, before: &Self) -> bool {
         self.observation.sequence > before.observation.sequence
             && self.observation.observed_at_unix_ms >= before.observation.observed_at_unix_ms
@@ -644,6 +659,10 @@ where
         actor: Actor,
         request: PlanDesiredStateRequest,
     ) -> Result<DurableAuthorityCandidate, DurableAuthorityError> {
+        // Storage can enter only through the dedicated managed operation registry.
+        if crate::operation_registry::storage_provider(request.provider.as_str()) {
+            return Err(DurableAuthorityError::CandidateBlocked);
+        }
         self.candidate_inner(previews, principal, actor, request, None, None)
     }
 
@@ -687,11 +706,23 @@ where
         request: PlanDesiredStateRequest,
     ) -> Result<(linura_planner::ReconciliationPlan, ObservationEnvelope), DurableAuthorityError>
     {
-        if request.provider.as_str() != crate::backlight_contract::PROVIDER {
+        if request.provider.as_str() != crate::backlight_contract::PROVIDER
+            && !crate::operation_registry::storage_provider(request.provider.as_str())
+        {
             return Ok(previews.authority_candidate(principal, actor, request)?);
         }
         let started = self.authority_now_unix_ms()?;
-        let (plan, observation) = previews.authority_candidate(principal, actor, request)?;
+        let (plan, observation) =
+            previews.authority_candidate(principal.clone(), actor, request)?;
+        if crate::operation_registry::storage_provider(plan.provider.as_str()) {
+            let scope = crate::storage_contract::StorageScope::read(&plan, &observation)
+                .ok_or(DurableAuthorityError::AuthorityChanged)?;
+            if principal.as_str() != format!("unix:uid:{}", scope.epoch.uid())
+                || self.authority_now_unix_ms()? > observation_expires_at_unix_ms(&observation)?
+            {
+                return Err(DurableAuthorityError::AuthorityChanged);
+            }
+        }
         if observation.observed_at_unix_ms < started {
             return Err(DurableAuthorityError::AuthorityChanged);
         }
@@ -1014,14 +1045,39 @@ where
             } else {
                 None
             };
+        let storage = if crate::operation_registry::storage_provider(
+            prepared.candidate.plan.provider.as_str(),
+        ) {
+            let proposal = crate::storage_contract::review_plan(&prepared.candidate.plan)
+                .ok_or(DurableAuthorityError::AuthorityChanged)?;
+            let scope = crate::storage_contract::StorageScope::read(
+                &prepared.candidate.plan,
+                &prepared.candidate.observation,
+            )
+            .ok_or(DurableAuthorityError::AuthorityChanged)?;
+            if proposal.operation().risk_floor() != current.trusted_risk()
+                || principal.as_str() != format!("unix:uid:{}", scope.epoch.uid())
+                || now_unix_ms >= expires_at_unix_ms
+            {
+                return Err(DurableAuthorityError::AuthorityChanged);
+            }
+            Some(Box::new(crate::storage_contract::StorageReservation {
+                proposal,
+                scope,
+                issued: now_unix_ms,
+                expires: expires_at_unix_ms,
+            }))
+        } else {
+            None
+        };
         // A store error can mean loss of the acknowledgement after durable
         // reservation. Burn this local attempt before crossing that boundary.
-        if backlight.is_some() {
+        if backlight.is_some() || storage.is_some() {
             prepared.handed_off = true;
         }
         let commit = self.transactions.handoff(&handoff)?;
         prepared.handed_off = true;
-        if backlight.is_some() {
+        if backlight.is_some() || storage.is_some() {
             let spent = TransactionSnapshot {
                 state: TransactionState::Indeterminate,
                 state_version: durable
@@ -1042,7 +1098,7 @@ where
                 return Err(DurableAuthorityError::AuthorityChanged);
             }
         }
-        Ok(DispatchPermit::from_commit(commit, backlight))
+        Ok(DispatchPermit::from_commit(commit, backlight, storage))
     }
 
     /// Fail closed across a process restart before the ambiguity boundary.
@@ -1128,21 +1184,23 @@ where
             principal,
             actor,
             request,
-            RecoveryApproval::ObserveOnly,
+            RecoveryApproval::ObserveOnly(None),
             Some(risk_floor),
         )
     }
 
     /// Persist disagreement with independent readback even if the current
     /// control observation happens to match. Never upgrade it to verification.
-    pub(crate) fn record_backlight_disagreement(
+    pub(crate) fn record_device_disagreement(
         &mut self,
         previews: &mut PlanPreviewControl,
         principal: AuthenticatedPrincipal,
         actor: Actor,
         request: PlanDesiredStateRequest,
     ) -> Result<(), DurableAuthorityError> {
-        if request.provider.as_str() != crate::backlight_contract::PROVIDER {
+        if request.provider.as_str() != crate::backlight_contract::PROVIDER
+            && !crate::operation_registry::storage_provider(request.provider.as_str())
+        {
             return Err(DurableAuthorityError::AuthorityChanged);
         }
         match self.recover_indeterminate_inner(
@@ -1150,7 +1208,7 @@ where
             principal,
             actor,
             request,
-            RecoveryApproval::InconclusiveBacklight,
+            RecoveryApproval::InconclusiveDevice,
             None,
         )? {
             DurableRecoveryOutcome::StillIndeterminate(_) => Ok(()),
@@ -1388,7 +1446,7 @@ where
         principal: AuthenticatedPrincipal,
         actor: Actor,
         request: PlanDesiredStateRequest,
-        approval: RecoveryApproval,
+        mut approval: RecoveryApproval<'_>,
         risk_floor: Option<TrustedRiskFloor>,
     ) -> Result<DurableRecoveryOutcome, DurableAuthorityError> {
         let principal_id = PrincipalId::new(principal.as_str().to_owned())
@@ -1414,10 +1472,12 @@ where
         {
             return Err(DurableAuthorityError::AuthorityChanged);
         }
-        if (protective_recovery || backlight_recovery)
+        let device_recovery = backlight_recovery
+            || crate::operation_registry::storage_provider(request.provider.as_str());
+        if (protective_recovery || device_recovery)
             && !matches!(
                 &approval,
-                RecoveryApproval::ObserveOnly | RecoveryApproval::InconclusiveBacklight
+                RecoveryApproval::ObserveOnly(_) | RecoveryApproval::InconclusiveDevice
             )
         {
             return Err(DurableAuthorityError::AuthorityChanged);
@@ -1432,7 +1492,7 @@ where
             .map_err(|error| DurableAuthorityError::Preview(error.to_string()))?;
         let observation_digest = digest_observation(&observation)?;
 
-        if backlight_recovery {
+        if device_recovery {
             let mismatch = match self
                 .require_backlight_enrollment(&observation)
                 .and_then(|()| digest_plan_precondition(&plan, &observation))
@@ -1444,7 +1504,7 @@ where
                 Err(DurableAuthorityError::AuthorityChanged) => true,
                 Err(error) => return Err(error),
             };
-            if mismatch || matches!(approval, RecoveryApproval::InconclusiveBacklight) {
+            if mismatch || matches!(approval, RecoveryApproval::InconclusiveDevice) {
                 // A fresh but unsafe read consumes the direct handoff tail.
                 // A subsequent matching value must not erase the disagreement.
                 self.indeterminate_handoff_digest(&anchor.snapshot)?;
@@ -1456,7 +1516,7 @@ where
                 // A later matching value cannot erase an intervening
                 // ambiguous observation. Only a direct, authenticated
                 // handoff -> verification transition retains that lineage.
-                let backlight_spend = if backlight_recovery {
+                let device_spend = if device_recovery {
                     let digest = self
                         .transactions
                         .indeterminate_handoff_digest(&anchor.snapshot)?;
@@ -1470,12 +1530,28 @@ where
                 observation
                     .require_current(self.authority_now_unix_ms()?)
                     .map_err(|error| DurableAuthorityError::Preview(error.to_string()))?;
+                let (desired_state_digest, graph_digest, mut provenance_digest) =
+                    verified_commit_digests(&anchor, &plan, &observation_digest)?;
+                if crate::operation_registry::storage_provider(plan.provider.as_str()) {
+                    let scope = crate::storage_contract::StorageScope::read(&plan, &observation)
+                        .ok_or(DurableAuthorityError::AuthorityChanged)?;
+                    let RecoveryApproval::ObserveOnly(ref mut live) = approval else {
+                        return Err(DurableAuthorityError::AuthorityChanged);
+                    };
+                    if let Some(sealed) = storage_mount::verify_and_index(
+                        live.as_mut(),
+                        &anchor,
+                        &graph_digest,
+                        device_spend.as_ref(),
+                        &scope,
+                    )? {
+                        provenance_digest = sealed;
+                    }
+                }
                 let authorized_at_unix_ms = self.authority_now_unix_ms()?;
                 observation
                     .require_current(authorized_at_unix_ms)
                     .map_err(|error| DurableAuthorityError::Preview(error.to_string()))?;
-                let (desired_state_digest, graph_digest, provenance_digest) =
-                    verified_commit_digests(&anchor, &plan, &observation_digest)?;
                 let recovery = self.authority_signer.authorize_recovery(
                     &anchor.snapshot,
                     RecoveryResolution::IntendedStateVerified {
@@ -1490,7 +1566,7 @@ where
                 let outcome = self.transactions.recover(&recovery)?;
                 match outcome {
                     RecoveryOutcome::Verified(snapshot) => {
-                        if let Some(spend) = backlight_spend {
+                        if let Some(spend) = device_spend {
                             let expected = TransactionSnapshot {
                                 state: TransactionState::Verified,
                                 state_version: spend
@@ -1553,7 +1629,7 @@ where
                     };
                 }
 
-                if matches!(&approval, RecoveryApproval::ObserveOnly) {
+                if matches!(&approval, RecoveryApproval::ObserveOnly(_)) {
                     return self.retain_ambiguity(
                         &anchor.snapshot,
                         &observation,
@@ -1609,7 +1685,7 @@ where
                     protective: None,
                 };
                 let approval_evidence_id = match &approval {
-                    RecoveryApproval::ObserveOnly | RecoveryApproval::InconclusiveBacklight => {
+                    RecoveryApproval::ObserveOnly(_) | RecoveryApproval::InconclusiveDevice => {
                         return Err(DurableAuthorityError::AuthorityChanged);
                     }
                     RecoveryApproval::Existing(existing) => existing.clone(),
@@ -1741,7 +1817,7 @@ where
         Ok(anchor.snapshot)
     }
 
-    pub(crate) fn backlight_precondition(
+    pub(crate) fn device_precondition(
         &self,
         principal: &AuthenticatedPrincipal,
         request: &PlanDesiredStateRequest,
@@ -1756,7 +1832,7 @@ where
         Ok(anchor.precondition_digest)
     }
 
-    pub(crate) fn check_backlight_scope(
+    pub(crate) fn check_device_scope(
         &mut self,
         principal: &AuthenticatedPrincipal,
         request: &PlanDesiredStateRequest,
@@ -1768,9 +1844,20 @@ where
         let anchor = self
             .transactions
             .recovery_anchor(&snapshot.transaction_id)?;
+        let spend = self.verified_handoff_digest(&snapshot)?;
+        if crate::operation_registry::storage_provider(plan.provider.as_str())
+            && crate::ProposedStorageEffect::parse(&plan.resource)
+                .ok_or(DurableAuthorityError::AuthorityChanged)?
+                .operation()
+                == crate::StorageOperation::Mount
+        {
+            let scope = crate::storage_contract::StorageScope::read(plan, observation)
+                .ok_or(DurableAuthorityError::AuthorityChanged)?;
+            self.check_mounted_lifetime(&anchor, &spend, &scope)?;
+        }
         if anchor.snapshot != snapshot
             || anchor.precondition_digest != digest_plan_precondition(plan, observation)?
-            || self.verified_handoff_digest(&snapshot)?.1 == ContentDigest::zero()
+            || spend.1 == ContentDigest::zero()
             || self.authority_now_unix_ms()? > observation_expires_at_unix_ms(observation)?
         {
             return Err(DurableAuthorityError::AuthorityChanged);
@@ -2345,6 +2432,23 @@ fn backlight_precondition_material(
     Ok((digest.finish()?, safety.original))
 }
 
+pub(crate) fn storage_precondition(
+    resource: &linura_core::ResourceId,
+    epoch: &linura_core::SessionEpoch,
+    lineage: &ContentDigest,
+) -> Result<ContentDigest, DurableAuthorityError> {
+    let mut digest = CanonicalHasher::new("linura.control.storage-precondition.v1")?;
+    digest.text(resource.as_str())?;
+    digest.text(
+        epoch
+            .resource_id()
+            .map_err(|_| DurableAuthorityError::AuthorityChanged)?
+            .as_str(),
+    )?;
+    digest.text(lineage.as_str())?;
+    digest.finish()
+}
+
 fn digest_plan_precondition(
     plan: &linura_planner::ReconciliationPlan,
     observation: &ObservationEnvelope,
@@ -2354,6 +2458,11 @@ fn digest_plan_precondition(
         return Ok(crate::retained_request::backlight_commitment(
             &facts, original,
         ));
+    }
+    if crate::operation_registry::storage_provider(plan.provider.as_str()) {
+        let scope = crate::storage_contract::StorageScope::read(plan, observation)
+            .ok_or(DurableAuthorityError::AuthorityChanged)?;
+        return storage_precondition(&plan.resource, &scope.epoch, &scope.lineage);
     }
     let mut digest = CanonicalHasher::new("linura.control.plan-precondition.v1")?;
     digest.text(plan.provider.as_str())?;
@@ -2544,8 +2653,10 @@ fn observation_expires_at_unix_ms(
         .checked_add(observation.valid_for_ms)
         .ok_or(DurableAuthorityError::ClockUnavailable)?;
     // The transaction store accepts the last millisecond inclusively.
-    // Backlight calibration and independent recovery end exclusively.
-    if observation.provider.as_str() == crate::backlight_contract::PROVIDER {
+    // Hardware and storage samples expire exclusively.
+    if observation.provider.as_str() == crate::backlight_contract::PROVIDER
+        || crate::operation_registry::storage_provider(observation.provider.as_str())
+    {
         return end
             .checked_sub(1)
             .filter(|last| *last >= observation.observed_at_unix_ms)

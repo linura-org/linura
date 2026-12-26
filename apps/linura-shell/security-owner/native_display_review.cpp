@@ -94,6 +94,56 @@ nativeDisplayReviewPages(const NativeApprovalScope &scope, const NativeDisplaySn
 {
     if (!scope.isDisplay() || !scope.valid())
         return std::nullopt;
+    if (scope.purpose == ApprovalPurpose::ReviewStorage) {
+        const auto review = scope.deviceReview();
+        if (!review || snapshot.generation != review->topology || snapshot.heads.empty())
+            return std::nullopt;
+        const auto &op = review->operation;
+        if (op == QLatin1String("probe")) {
+            std::vector<NativeDisplayReviewPage> pages;
+            pages.push_back({QStringLiteral("Inspect a quarantined USB device"),
+                             QStringLiteral("UID %1, session %2 on %3. Loading a driver exposes "
+                                            "the kernel to untrusted media. Escape cancels.")
+                                 .arg(scope.lock.uid)
+                                 .arg(scope.lock.session, review->seat)});
+            if (!appendReason(scope, pages))
+                return std::nullopt;
+            pages.push_back({QStringLiteral("USB insertion generation"), review->generation});
+            pages.push_back(
+                {QStringLiteral("Allow one confined probe?"),
+                 QStringLiteral(
+                     "USB bus %1, port %2. Only identify this device. "
+                     "Mount, unmount, eject and power off each require separate approval.")
+                     .arg(review->drive, review->block)});
+            return pages;
+        }
+        const auto consequence =
+            op == QLatin1String("mount")
+                ? QStringLiteral("Mount this filesystem and expose its contents to the session.")
+            : op == QLatin1String("unmount")
+                ? QStringLiteral("Unmount this filesystem. Applications may lose access to files.")
+            : op == QLatin1String("eject")
+                ? QStringLiteral("Eject the medium. All volumes on it will become unavailable.")
+                : QStringLiteral(
+                      "Power off the drive. All volumes sharing its power domain will disconnect.");
+        std::vector<NativeDisplayReviewPage> pages;
+        pages.push_back({QStringLiteral("Review removable storage"),
+                         QStringLiteral("UID %1, session %2 on %3. %4 Escape cancels.")
+                             .arg(scope.lock.uid)
+                             .arg(scope.lock.session, review->seat, consequence)});
+        if (!appendReason(scope, pages))
+            return std::nullopt;
+        pages.push_back({QStringLiteral("Removable drive"), review->drive});
+        if (review->block != QLatin1String("-"))
+            pages.push_back({QStringLiteral("Filesystem device"), review->block});
+        pages.push_back({QStringLiteral("Media generation"), review->generation});
+        pages.push_back(
+            {QStringLiteral("Approve one operation?"),
+             QStringLiteral("Allow %1 on %2 once. %3")
+                 .arg(op, review->block == QLatin1String("-") ? review->drive : review->block,
+                      consequence)});
+        return pages;
+    }
     if (scope.purpose == ApprovalPurpose::SetBacklight)
         return backlightPages(scope, snapshot);
     const auto intent = nativeDisplayApprovalIntent(scope);

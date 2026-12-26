@@ -18,6 +18,56 @@ pub const MANAGED_SYSTEMD_CHANGE_KEY: &str = "active_state";
 pub(crate) const MANAGED_SYSTEMD_RISK_FLOOR_RULE_ID: &str =
     "operation-registry.managed-systemd-active-state.risk-floor";
 
+/// Fixed S21-4 *candidate* bindings. ADR 0056 requires all four operations
+/// to have independently qualified original-user execution and verification.
+/// They must NEVER be returned by the active trusted runtime registry until
+/// that full boundary is implemented and accepted.
+pub const STORAGE_PROVIDER: &str = "udisks2";
+pub const STORAGE_OBSERVATION_CAPABILITY: &str = "storage.removable.observe";
+pub(crate) const ADMISSION_PROVIDER: &str = "linux-usb-admission";
+pub(crate) const ADMISSION_CAPABILITY: &str = "storage.quarantine.observe";
+pub(crate) fn storage_provider(name: &str) -> bool {
+    matches!(name, STORAGE_PROVIDER | ADMISSION_PROVIDER)
+}
+
+pub(crate) const STORAGE_CANDIDATE_ROUTES: [(&str, &str, &str, &str, RiskClass); 5] = [
+    (
+        "operation:storage.filesystem.mount",
+        "storage:filesystem:mount:",
+        "mounted",
+        "true",
+        RiskClass::SecuritySensitive,
+    ),
+    (
+        "operation:storage.filesystem.unmount",
+        "storage:filesystem:unmount:",
+        "mounted",
+        "false",
+        RiskClass::Destructive,
+    ),
+    (
+        "operation:storage.drive.eject",
+        "storage:drive:eject:",
+        "ejected",
+        "true",
+        RiskClass::Destructive,
+    ),
+    (
+        "operation:storage.drive.power-off",
+        "storage:drive:power-off:",
+        "powered_off",
+        "true",
+        RiskClass::Destructive,
+    ),
+    (
+        "operation:storage.device.admit",
+        "storage:device:admit:",
+        "probe_ready",
+        "true",
+        RiskClass::SecuritySensitive,
+    ),
+];
+
 pub const TRANSIENT_AUDIO_VOLUME_OPERATION_ID: &str = "operation:audio.output.set-session-volume";
 pub const MANAGED_SESSION_LOCK_OPERATION_ID: &str = "operation:session.lock.set-secure";
 pub const MANAGED_DISPLAY_LAYOUT_OPERATION_ID: &str = "operation:display.layout.apply";
@@ -237,7 +287,34 @@ pub(crate) fn trusted_builtin_operation_registry()
             )?),
         )?)?;
     }
+    // Construct/check fixed S21-4 semantics without exposing storage through
+    // any live Control operation lookup, plan, executor or privileged surface.
+    // Enabling these descriptors requires the independently reviewed and
+    // qualified Authority1 subject, native executor and verifier (ADR 0056).
+    let _inactive_storage_candidates = storage_candidate_descriptors()?;
     Ok(registry)
+}
+
+/// Validates S21-4 operation schema, **not** runtime readiness or permission.
+/// Intentionally private and excluded from the active trusted registry.
+fn storage_candidate_descriptors() -> Result<Vec<OperationDescriptor>, TrustedOperationRegistryError>
+{
+    let mut descriptors = Vec::with_capacity(STORAGE_CANDIDATE_ROUTES.len());
+    for op in crate::StorageOperation::ALL {
+        let (operation, prefix, change_key, _, risk) = STORAGE_CANDIDATE_ROUTES[op.index()];
+        descriptors.push(OperationDescriptor::try_new(
+            OperationId::new(operation)?,
+            OperationClass::ManagedExternalEffect,
+            Some(risk),
+            Some(OperationEffectBinding::try_new(
+                ProviderId::new(op.provider())?,
+                CapabilityId::new(op.capability())?,
+                prefix,
+                vec![change_key.into()],
+            )?),
+        )?);
+    }
+    Ok(descriptors)
 }
 
 fn managed_session_lock_descriptor() -> Result<OperationDescriptor, TrustedOperationRegistryError> {
@@ -291,6 +368,73 @@ fn transient_audio_volume_descriptor() -> Result<OperationDescriptor, TrustedOpe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inactive_storage_routes_have_distinct_fixed_risks_and_cannot_execute() {
+        let registry =
+            trusted_builtin_operation_registry().unwrap_or_else(|error| unreachable!("{error}"));
+        let proposals =
+            storage_candidate_descriptors().unwrap_or_else(|error| unreachable!("{error}"));
+        assert_eq!(registry.len(), 13);
+        assert_eq!(proposals.len(), 5);
+        for (index, (operation, prefix, key, _desired, risk)) in
+            STORAGE_CANDIDATE_ROUTES.into_iter().enumerate()
+        {
+            let descriptor = &proposals[index];
+            assert_eq!(descriptor.id().as_str(), operation);
+            assert_eq!(descriptor.class(), OperationClass::ManagedExternalEffect);
+            assert_eq!(descriptor.risk_floor(), Some(risk));
+            assert!(
+                registry
+                    .descriptor(
+                        &OperationId::new(operation)
+                            .unwrap_or_else(|error| unreachable!("{error}"))
+                    )
+                    .is_none(),
+                "an unqualified storage operation must not be registered"
+            );
+            let binding = descriptor
+                .effect_binding()
+                .unwrap_or_else(|| unreachable!("candidate missing an effect binding"));
+            let (provider, capability) = if index == 4 {
+                (ADMISSION_PROVIDER, ADMISSION_CAPABILITY)
+            } else {
+                (STORAGE_PROVIDER, STORAGE_OBSERVATION_CAPABILITY)
+            };
+            assert_eq!(binding.provider().as_str(), provider);
+            assert_eq!(binding.observation_capability().as_str(), capability);
+            assert_eq!(binding.resource_prefix(), prefix);
+            assert_eq!(
+                binding
+                    .change_keys()
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                vec![key]
+            );
+            assert!(binding.matches_resource(&format!("{prefix}exact-fixture")));
+            for (other, other_prefix, _, _, _) in STORAGE_CANDIDATE_ROUTES {
+                assert_eq!(
+                    binding.matches_resource(&format!("{other_prefix}exact-fixture")),
+                    operation == other,
+                    "cross-action resource must never match"
+                );
+            }
+            assert!(!binding.matches_resource("session:lock:exact-fixture"));
+            assert!(!binding.matches_resource("systemd:unit:linura-managed-a.service"));
+        }
+        assert_eq!(
+            proposals[0].risk_floor(),
+            Some(RiskClass::SecuritySensitive)
+        );
+        assert_eq!(
+            proposals[4].risk_floor(),
+            Some(RiskClass::SecuritySensitive)
+        );
+        for descriptor in &proposals[1..4] {
+            assert_eq!(descriptor.risk_floor(), Some(RiskClass::Destructive));
+        }
+    }
 
     #[test]
     fn terminal_display_registration_has_separate_managed_purpose_and_exact_binding() {

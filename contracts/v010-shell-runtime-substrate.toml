@@ -39,6 +39,7 @@ runtime_packages = [
   "wayland",
   "wayland-protocols",
   "polkit",
+  "udisks2",
   "at-spi2-core",
   "libcap",
   "libxkbcommon",

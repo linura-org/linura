@@ -1,0 +1,20 @@
+# Opt-in USB quarantine for managed images with independent input and recovery.
+# usbcore must have denied device authorization before initramfs or udev started.
+# No helper, authorization, driver probe or live device revocation.
+ACTION!="add|change", GOTO="linura_storage_end"
+SUBSYSTEM!="usb|block|scsi_generic|bsg|hidraw", GOTO="linura_storage_end"
+SUBSYSTEMS=="pci", ATTRS{class}=="0x0c0330", GOTO="linura_storage_xhci"
+GOTO="linura_storage_end"
+LABEL="linura_storage_xhci"
+IMPORT{cmdline}!="linura.storage_guard", GOTO="linura_storage_end"
+ENV{linura.storage_guard}!="quarantine-v1", GOTO="linura_storage_end"
+IMPORT{cmdline}!="usbcore.authorized_default", GOTO="linura_storage_end"
+ENV{usbcore.authorized_default}!="0", GOTO="linura_storage_end"
+
+# Never switch an automatically admitting bus into managed operation.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", KERNEL=="usb[0-9]*", ATTR{authorized_default}=="0", ATTR{interface_authorized_default}="0"
+
+# Keep raw aliases away from desktop ACL assignment and suppress automount hints.
+ENV{DEVNAME}=="?*", OWNER:="root", GROUP:="root", MODE:="0000", TAG-="uaccess"
+SUBSYSTEM=="block", ENV{UDISKS_AUTO}="0"
+LABEL="linura_storage_end"

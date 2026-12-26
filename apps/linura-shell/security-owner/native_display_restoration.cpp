@@ -167,7 +167,7 @@ bool NativeDisplayRestorationIntent::nativeOptions(const NativeDisplaySnapshot &
 }
 std::optional<NativeDisplayIntent> nativeDisplayApprovalIntent(const NativeApprovalScope &scope)
 {
-    if (!scope.display || !scope.isDisplay() || scope.purpose == ApprovalPurpose::SetBacklight)
+    if (!scope.display || !scope.isDisplay() || scope.isDeviceReview())
         return std::nullopt;
     if (scope.purpose == ApprovalPurpose::AdoptKeptDisplay) {
         const auto kept = NativeDisplayKeptAdoptionIntent::parse(scope.display->material);

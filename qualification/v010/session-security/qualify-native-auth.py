@@ -423,6 +423,8 @@ FAILURE_MARKERS = (
             "approval-arm",
             "approval-consume",
             "owner-lookup",
+            "endpoint-introspection",
+            "bus-enumeration",
             "properties",
             "credentials",
             "unit-lookup",

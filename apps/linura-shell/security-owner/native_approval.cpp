@@ -97,23 +97,23 @@ bool NativeApproval::beginDisplay(const NativeApprovalScope &scope,
                                   quint64 remainingMs)
 {
     const auto time = now();
-    const quint64 maximum = (scope.purpose == ApprovalPurpose::ApplyDisplay ||
-                             scope.purpose == ApprovalPurpose::SetBacklight ||
-                             scope.purpose == ApprovalPurpose::RestoreOriginalDisplay ||
-                             scope.purpose == ApprovalPurpose::FinalizeOriginalDisplay ||
-                             scope.purpose == ApprovalPurpose::ReleaseOrdinaryDisplay ||
-                             scope.purpose == ApprovalPurpose::RetireKeptPredecessor ||
-                             scope.purpose == ApprovalPurpose::AdoptKeptDisplay)
-                                ? ConversationMs
-                                : 15'000;
+    const quint64 maximum =
+        (scope.purpose == ApprovalPurpose::ApplyDisplay || scope.isDeviceReview() ||
+         scope.purpose == ApprovalPurpose::RestoreOriginalDisplay ||
+         scope.purpose == ApprovalPurpose::FinalizeOriginalDisplay ||
+         scope.purpose == ApprovalPurpose::ReleaseOrdinaryDisplay ||
+         scope.purpose == ApprovalPurpose::RetireKeptPredecessor ||
+         scope.purpose == ApprovalPurpose::AdoptKeptDisplay)
+            ? ConversationMs
+            : 15'000;
     if (!time || state_ != State::Idle || !scope.isDisplay() || !scope.valid() ||
         scope.lock != identity_ || remainingMs == 0 || remainingMs > maximum ||
         presentation.phase != NativeDisplayPromptStatus::Phase::Ready ||
         presentation.topology == 0 || presentation.epoch == 0 ||
         presentation.epoch == std::numeric_limits<quint64>::max())
         return false;
-    if (scope.purpose == ApprovalPurpose::SetBacklight) {
-        const auto review = NativeBacklightReview::parse(scope.display->material, scope.lock);
+    if (scope.isDeviceReview()) {
+        const auto review = scope.deviceReview();
         if (!review || review->topology != presentation.topology)
             return false;
     } else {

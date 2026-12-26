@@ -1,0 +1,23 @@
+[Unit]
+Description=Independently enrolled S21 quarantine boot
+ConditionPathExists=/dev/kvm
+
+[Service]
+Type=exec
+User=linura-s21-qualification
+SupplementaryGroups=kvm
+ExecStart=/usr/bin/python3 -I -S /usr/lib/linura-s21-qualification/storage_deployment.py
+RuntimeMaxSec=420
+TimeoutStopSec=10
+KillMode=control-group
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/linura-s21-qualification/epoch
+RestrictAddressFamilies=AF_UNIX
+LimitCORE=0

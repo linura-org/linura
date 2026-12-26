@@ -236,6 +236,15 @@ pub fn serve_backlight_identity_once() -> Result<(), OriginalUserBacklightError>
     let request = linura_linux_session::BacklightWorkerRequest::accept()
         .map_err(OriginalUserBacklightError::Entry)?;
     deadline.remaining()?;
+    if request.storage_review() || request.storage_dispatch() {
+        crate::original_user_storage::serve(
+            request,
+            std::time::Instant::now() + deadline.remaining()?,
+        )
+        .map_err(|_| OriginalUserBacklightError::StaleSubject)?;
+        deadline.remaining()?;
+        return Ok(());
+    }
     if request.requires_empty_inventory() {
         return confirm_absence(request, &deadline);
     }

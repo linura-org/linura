@@ -25,6 +25,16 @@ DESTINATIONS = {
 }
 
 
+STORAGE_DESTINATIONS = {
+    "provider": Path("/opt/linura-s21-provider"),
+    "worker": Path("/opt/linura-s21-backlight"),
+    "source": DESTINATIONS["source"],
+    "candidate": DESTINATIONS["candidate"],
+    # The storage snapshot reboots after staging. Never use guest tmpfs.
+    "release": Path("/opt/linura-s21-storage-binaries"),
+}
+
+
 def expected_digest() -> str:
     if (
         os.geteuid() != 0
@@ -56,7 +66,10 @@ def expected_digest() -> str:
     return raw[:-1].decode("ascii")
 
 
-def extract_bundle(bundle: tarfile.TarFile, root: Path) -> None:
+def extract_bundle(
+    bundle: tarfile.TarFile, root: Path, *, storage: bool = False
+) -> None:
+    destinations = STORAGE_DESTINATIONS if storage else DESTINATIONS
     """Accept only regular nodes with bounded relative canonical names."""
     seen = set()
     content_bytes = 0
@@ -68,7 +81,7 @@ def extract_bundle(bundle: tarfile.TarFile, root: Path) -> None:
             or not 0 < len(name) <= 1024
             or path.is_absolute()
             or not path.parts
-            or path.parts[0] not in DESTINATIONS
+            or path.parts[0] not in destinations
             or "." in path.parts
             or ".." in path.parts
             or path.as_posix() != name.rstrip("/")
@@ -88,13 +101,14 @@ def extract_bundle(bundle: tarfile.TarFile, root: Path) -> None:
         member.uname = member.gname = "root"
         member.mode &= 0o755
         bundle.extract(member, root, filter="data")
-    if set(entry.name for entry in root.iterdir()) != set(DESTINATIONS):
+    if set(entry.name for entry in root.iterdir()) != set(destinations):
         raise RuntimeError("S21 staging bundle is incomplete")
 
 
-def stage() -> None:
+def stage(*, storage: bool = False) -> None:
     pin = expected_digest()
-    for path in DESTINATIONS.values():
+    destinations = STORAGE_DESTINATIONS if storage else DESTINATIONS
+    for path in destinations.values():
         try:
             path.lstat()
         except FileNotFoundError:
@@ -118,9 +132,9 @@ def stage() -> None:
                 )
             archive.seek(0)
             with tarfile.open(fileobj=archive, mode="r:") as bundle:
-                extract_bundle(bundle, root)
-        for name, path in DESTINATIONS.items():
-            if name != "release":
+                extract_bundle(bundle, root, storage=storage)
+        for name, path in destinations.items():
+            if storage or name != "release":
                 (root / name).rename(path)
                 continue
             # Debian/Arch guests may mount /tmp on tmpfs. Create a private
@@ -136,7 +150,9 @@ def stage() -> None:
 
 if __name__ == "__main__":
     try:
-        stage()
+        if sys.argv[1:] not in ([], ["--storage"]):
+            raise RuntimeError("unknown staging profile")
+        stage(storage=bool(sys.argv[1:]))
     except (
         OSError,
         ValueError,

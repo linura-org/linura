@@ -13,6 +13,11 @@ on:
         description: Exact source SHA to qualify; defaults to selected ref
         required: false
         type: string
+      s21_storage_bootstrap:
+        description: Check managed storage provisioning on a separate KVM snapshot with USB admission disabled
+        required: false
+        default: false
+        type: boolean
       s21_kernel_hotplug:
         description: Run the standalone S21 kernel connector diagnostic in a disposable KVM guest
         required: false
@@ -466,6 +471,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --workspace --release --locked --target "$RELEASE_TARGET" --target-dir "$LINURA_CARGO_TARGET"
+          cargo build --locked --release --target "$RELEASE_TARGET" --target-dir "$LINURA_CARGO_TARGET" -p linura-authorityd --example s21-storage-observer --example s21-reference-observer
           linurad_binary="$LINURA_CARGO_TARGET/$RELEASE_TARGET/release/linurad"
           test -x "$linurad_binary"
           linurad_sha256="$(sha256sum "$linurad_binary" | awk '{print $1}')"
@@ -642,7 +648,7 @@ jobs:
           printf 'NATIVE_INPUT_SOCKET=%s\n' "$native_input_socket" >> "$GITHUB_ENV"
           # Persistence applies ONLY to the fresh private copy made above, never
           # the cacheable prepared substrate. Power-off recovery reboots this copy.
-          bash qualification/v010/shell-runtime/start-vm.sh --persistent             --mode automated             --display none             --acceleration "$VM_ACCELERATION"             --image "$VM_IMAGE"             --seed "$SEED_IMAGE"             --memory 6144             --cpus 4             --nic-mac "$QUALIFICATION_NIC_MAC"             --ssh-port 2223 --qmp-socket "$native_input_socket"             >"$VM_LOG" 2>&1 &
+          bash qualification/v010/shell-runtime/start-vm.sh --persistent             --mode automated             --display none             --acceleration "$VM_ACCELERATION"             --image "$VM_IMAGE"             --seed "$SEED_IMAGE"             --memory 6144             --cpus 4             --nic-mac "$QUALIFICATION_NIC_MAC"             --ssh-port 2223 --storage-inventory --qmp-socket "$native_input_socket"             >"$VM_LOG" 2>&1 &
           printf 'VM_PID=%s\n' "$!" >> "$GITHUB_ENV"
 
       - name: Wait for Arch guest and verify prepared runtime substrate
@@ -963,6 +969,20 @@ jobs:
               "sudo -n install -o root -g root -m 0600 /dev/null '/opt/linura-s21-candidate/$name' && sudo -n tee '/opt/linura-s21-candidate/$name' >/dev/null" \
               < "$LINURA_WORK_DIR/s21-candidate/$name"
           done
+          binary="$LINURA_CARGO_TARGET/$RELEASE_TARGET/release/examples/s21-storage-observer"
+          [[ -x "$binary" && ! -L "$binary" ]]
+          digest="$(sha256sum "$binary" | awk '{print $1}')"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  s21-storage-observer\n' "$digest" > "$ARTIFACT_DIR/s21-storage-observer.sha256"
+          ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 \
+            'test ! -e /opt/s21-storage-observer && test ! -L /opt/s21-storage-observer && sudo -n install -o root -g root -m 0600 /dev/null /opt/s21-storage-observer && sudo -n tee /opt/s21-storage-observer >/dev/null && sudo -n chmod 0755 /opt/s21-storage-observer' < "$binary"
+          binary="$LINURA_CARGO_TARGET/$RELEASE_TARGET/release/examples/s21-reference-observer"
+          [[ -x "$binary" && ! -L "$binary" ]]
+          digest="$(sha256sum "$binary" | awk '{print $1}')"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  s21-reference-observer\n' "$digest" > "$ARTIFACT_DIR/s21-reference-observer.sha256"
+          ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 \
+            'test ! -e /opt/s21-reference-observer && test ! -L /opt/s21-reference-observer && sudo -n install -o root -g root -m 0600 /dev/null /opt/s21-reference-observer && sudo -n tee /opt/s21-reference-observer >/dev/null && sudo -n chmod 0755 /opt/s21-reference-observer' < "$binary"
           : > "$ARTIFACT_DIR/s21-backlight-images.sha256"
           for name in linura-backlight-worker linura-backlight-probe; do
             binary="$LINURA_CARGO_TARGET/$RELEASE_TARGET/release/$name"
@@ -998,7 +1018,7 @@ jobs:
             2>&1 | tee "$ARTIFACT_DIR/s17-native-provision.log"
           set +e
           ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 \
-            'sudo -n timeout 100 python3 /opt/linura-source/qualification/v010/session-security/check-native-session.py --backlight-absence' \
+            'sudo -n timeout 100 python3 /opt/linura-source/qualification/v010/session-security/check-native-session.py --backlight-absence --storage-inventory' \
             > "$ARTIFACT_DIR/s17-native-bootstrap.json" 2> "$ARTIFACT_DIR/s17-native-bootstrap.stderr"
           native_status=$?
           ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 \
@@ -1024,6 +1044,36 @@ jobs:
               with (release / name).open("rb") as stream:
                   expected[name] = hashlib.file_digest(stream, "sha256").hexdigest()
           observed = json.loads(report.read_bytes())["backlight_absence"]
+          storage = json.loads(report.read_bytes())["storage_inventory"]
+          with (release / "examples/s21-storage-observer").open("rb") as stream:
+              storage_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+          with (release / "examples/s21-reference-observer").open("rb") as stream:
+              reference_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+          if (storage["claim"] != "udisks2-disposable-inventory-only"
+              or storage["observer_sha256"] != storage_digest
+              or storage["reference_sha256"] != reference_digest
+              or reference_digest == storage_digest
+              or storage["reference_cycle"] != ["absent", "held-before-start", "absent"]
+              or storage["device_policy"] != ["allowed", "denied-existing-readable"]
+              or storage["usb_defaults"] != "automatic"
+              or storage["queued_transfer"] != ["mapped-after-close", "receive-denied"]
+              or len(storage["inventory_bindings"]) != 2
+              or storage["inventory_bindings"][0] == storage["inventory_bindings"][1]
+              or storage["strict_mount_view"] not in ("stack-denied", "unstacked")
+              or storage["base_policies_observed"] is not True
+              or storage["pinned_replacement_refused"] is not True
+              or storage["raw_lock_cycle"] != ["clear", "busy", "clear"]
+              or storage["raw_open_cycle"] != ["quiet", "unlocked-open", "locked", "closed-veto"]
+              or storage["foreign_open_cycle"] != ["quiet", "closed-veto"]
+              or storage["subject"] == storage["replacement_subject"]
+              or storage["size_bytes"] != 67108864
+              or storage["kernel_usb"] is not True
+              or storage["provider_agrees"] is not True
+              or storage["old_owner_gone"] is not True
+              or storage["provider_owner"] == storage["replacement_owner"]
+              or storage["provider_invocation"] == storage["replacement_invocation"]
+              or storage["transactions_qualified"] is not False):
+              raise SystemExit("unverified removable storage inventory")
           if (set(observed) != {"claim", "images", "outside_login_refused", "foreign_peer_refused", "unsafe_entry_refused", "brightness_qualified",
                                "authority_pid", "authority_invocation", "worker_exit_refused",
                                "replacement_pid", "replacement_invocation",
@@ -1224,6 +1274,8 @@ jobs:
           workstation_recording_metadata = artifacts / "workstation-runtime.metadata.json"
           workstation_recording_sha256 = artifacts / "workstation-runtime.sha256"
           required_files = (
+              artifacts / "s21-storage-observer.sha256",
+              artifacts / "s21-reference-observer.sha256",
               artifacts / "s21-backlight-images.sha256",
               artifacts / "s21-backlight-events.jsonl",
               artifacts / "s17-native-bootstrap.json",
@@ -1396,6 +1448,7 @@ jobs:
               "wayland",
               "wayland-protocols",
               "polkit",
+              "udisks2",
               "at-spi2-core",
               "libcap",
               "libxkbcommon",
@@ -1515,7 +1568,7 @@ jobs:
               bash qualification/v010/shell-runtime/start-vm.sh --persistent \
                 --mode automated --display none --acceleration "$VM_ACCELERATION" --image "$VM_IMAGE" --seed "$SEED_IMAGE" \
                 --memory 6144 --cpus 4 --nic-mac "$QUALIFICATION_NIC_MAC" \
-                --ssh-port 2223 --qmp-socket "$NATIVE_INPUT_SOCKET" \
+                --ssh-port 2223 --storage-inventory --qmp-socket "$NATIVE_INPUT_SOCKET" \
                 > "$ARTIFACT_DIR/s17-power-off-recovery-qemu.log" 2>&1 &
               VM_PID=$!
               printf 'VM_PID=%s\n' "$VM_PID" >> "$GITHUB_ENV"
@@ -1580,6 +1633,12 @@ jobs:
             kill "$VM_PID" 2>/dev/null || true
             wait "$VM_PID" 2>/dev/null || true
           fi
+
+      - name: Check isolated S21 storage bootstrap on KVM
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.s21_storage_bootstrap }}
+        run: |
+          set -euo pipefail
+          python3 -I -S qualification/v010/session-security/qualify-s21-storage.py
 
       - name: Collect QEMU diagnostics
         if: ${{ always() && steps.toolchain_data.outcome == 'success' }}

@@ -76,22 +76,33 @@ pub(super) fn submit_inventory(
     submit_once(worker, window, inventory_request(receipt), check).map(|(digest, _)| digest)
 }
 
-fn submit_once(
+pub(super) fn submit_once(
     worker: &Peer,
     window: &Window,
     request: String,
     revalidate: impl FnOnce() -> Result<(), String>,
+) -> Result<(ComponentDigest, u64), String> {
+    submit_interlocked(worker, window, request, revalidate, |()| Ok(()))
+}
+
+pub(super) fn submit_interlocked<T>(
+    worker: &Peer,
+    window: &Window,
+    request: String,
+    revalidate: impl FnOnce() -> Result<T, String>,
+    interlock: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<(ComponentDigest, u64), String> {
     worker.require_waiting(window)?;
     worker.send(window, &request)?;
     let prepared = worker.receive(window)?;
     let (_, raw) = prepared.rsplit_once(' ').ok_or_else(unavailable)?;
     require(prepared == ready(&request, digest(raw)?))?;
-    revalidate()?;
+    let pending = revalidate()?;
     worker.require_waiting(window)?;
     let release = spend(&prepared);
     let earliest = unix_ms()?;
     worker.send(window, &release)?;
+    interlock(pending)?;
     let reply = worker.receive(window)?;
     let at = result(&reply, &release, earliest, unix_ms()?)?;
     worker.require_waiting(window)?;
@@ -138,7 +149,7 @@ pub(super) fn accept_inventory(
     })
 }
 
-fn accept_once(
+pub(super) fn accept_once(
     control: &Peer,
     window: &Window,
     request: &str,

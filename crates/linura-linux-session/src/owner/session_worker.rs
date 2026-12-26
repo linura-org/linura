@@ -80,6 +80,16 @@ impl Window {
         require(!remaining.is_zero())?;
         Ok(remaining)
     }
+    pub(super) fn cutoff(&self) -> Result<(u64, u64), String> {
+        let boot = boot_ms()?;
+        let wall = unix_ms()?;
+        let left = self.remaining()?.as_millis() as u64;
+        require(left > 0)?;
+        Ok((
+            boot.checked_add(left).ok_or_else(unavailable)?,
+            wall.checked_add(left).ok_or_else(unavailable)?,
+        ))
+    }
     pub(super) fn readable(&self, fd: &OwnedFd) -> Result<(), String> {
         let mut fds = [PollFd::new(fd, PollFlags::IN)];
         let timeout = Timespec::try_from(self.remaining()?).map_err(|_| unavailable())?;
@@ -188,7 +198,7 @@ impl Peer {
     }
 }
 
-fn packet(fd: &OwnedFd) -> Result<(String, UCred), String> {
+pub(super) fn packet(fd: &OwnedFd) -> Result<(String, UCred), String> {
     let mut data = [0; MAX_PACKET];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmCredentials(1))];
     let mut ancillary = RecvAncillaryBuffer::new(&mut space);
@@ -266,13 +276,18 @@ mod tests {
         assert!(Window::new(Instant::now()).is_err());
         let window = ok(Window::new(Instant::now() + Duration::from_millis(20)));
         assert!(window.readable(&reader).is_err());
+        assert!(window.cutoff().is_err());
         let window = ok(Window::new(Instant::now() + Duration::from_secs(30)));
         assert!(
             window
                 .remaining()
                 .is_ok_and(|d| d <= Duration::from_secs(2))
         );
+        ok(window.restrict(window.wall + 1000));
+        let (boot, wall) = ok(window.cutoff());
+        assert!(boot <= window.boot + 1000 && wall <= window.wall + 1000);
         window.last.set((window.boot, u64::MAX));
+        assert!(window.cutoff().is_err());
         assert!(window.remaining().is_err());
         window.last.set((u64::MAX, window.wall));
         assert!(window.remaining().is_err());

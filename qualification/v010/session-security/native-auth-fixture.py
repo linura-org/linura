@@ -377,6 +377,8 @@ DISPLAY_STAGES = (
     "control-original-layout-coordinator",
     "control-original-layout-coverage",
     "control-original-layout-deadline",
+    "control-original-layout-witness-timeout",
+    "control-original-layout-group-timeout",
     "control-original-layout-display",
     "control-original-layout-invalid",
     "control-original-layout-lock",

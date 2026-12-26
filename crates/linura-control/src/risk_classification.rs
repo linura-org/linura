@@ -349,6 +349,34 @@ pub(crate) fn classify_plan_risk(plan: &ReconciliationPlan) -> RiskClassificatio
         }
         .classify(plan);
     }
+    if crate::operation_registry::storage_provider(plan.provider.as_str()) {
+        use crate::StorageOperation;
+        const REVISION: &str = "risk-policy:v0.10:storage:1";
+        let Some(proposal) = crate::ProposedStorageEffect::parse(&plan.resource) else {
+            return RiskClassification::Unclassified {
+                revision: REVISION,
+                reason: "missing exact removable storage generation".into(),
+            };
+        };
+        let op = proposal.operation();
+        return RiskPolicy {
+            revision: REVISION,
+            rules: vec![RiskRule {
+                id: op.floor_rule(),
+                provider: op.provider(),
+                capability: op.capability(),
+                resource_prefix: op.resource_prefix(),
+                change_keys: match op {
+                    StorageOperation::Mount | StorageOperation::Unmount => &["mounted"],
+                    StorageOperation::Admit => &["probe_ready"],
+                    StorageOperation::Eject => &["ejected"],
+                    StorageOperation::PowerOff => &["powered_off"],
+                },
+                risk: op.risk_floor(),
+            }],
+        }
+        .classify(plan);
+    }
     if plan.provider.as_str() == crate::backlight_contract::PROVIDER {
         if linura_core::BacklightResourceId::from_resource(&plan.resource).is_err() {
             return RiskClassification::Unclassified {

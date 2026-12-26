@@ -572,7 +572,13 @@ int main()
         c.begin(nullptr, LINURA_PROTECTED_DISPLAY_MANAGER_V1_PURPOSE_SET_BACKLIGHT);
         assert(c.denied == 0 && h.counts.begin == 1 && h.counts.purpose.load() == 8);
     }
-    for (const auto other : {5U, 7U, 9U}) {
+    {
+        Harness h;
+        Client c(h.descriptor);
+        c.begin(nullptr, LINURA_PROTECTED_DISPLAY_MANAGER_V1_PURPOSE_REVIEW_STORAGE);
+        assert(c.denied == 0 && h.counts.begin == 1 && h.counts.purpose.load() == 10);
+    }
+    for (const auto other : {5U, 7U, 9U, 11U}) {
         Harness h;
         Client c(h.descriptor);
         c.begin(nullptr, other);

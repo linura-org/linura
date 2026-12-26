@@ -259,7 +259,7 @@ pub fn authorize_kept_predecessor_retirement(
     ))
 }
 
-fn complete_native(
+pub(crate) fn complete_native(
     channel: &NativeSessionChannel,
     request: &NativeDisplayApprovalRequest,
 ) -> Result<(), String> {

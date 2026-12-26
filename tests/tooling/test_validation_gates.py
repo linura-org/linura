@@ -5830,6 +5830,18 @@ class ValidationGateTests(unittest.TestCase):
                 )
         path.write_text(original)
 
+    def test_s21_storage_bootstrap_cannot_replace_the_native_guest(self):
+        self.change(
+            ".github/workflows/v010-shell-runtime-qualification.yml",
+            "python3 -I -S qualification/v010/session-security/qualify-s21-storage.py",
+            "true",
+        )
+        errors = gates.check(self.root)
+        self.assertIn(
+            "S21 managed storage bootstrap requires its isolated opt-in KVM route",
+            errors,
+        )
+
     def test_s21_kernel_diagnostic_cannot_skip_level_a_runtime(self):
         path = self.root / ".github/workflows/v010-shell-runtime-qualification.yml"
         original = path.read_text()

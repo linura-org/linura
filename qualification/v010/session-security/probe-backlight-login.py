@@ -162,7 +162,16 @@ def main() -> None:
         peer.sendall(b"+")
         if peer.recv(2) != b"R":
             raise RuntimeError("no supervised replacement authority")
-        peer.sendall(b"+" if without_worker() and fresh_worker() else b"-")
+        if not without_worker() or not fresh_worker():
+            peer.sendall(b"-")
+            return
+        peer.sendall(b"+")
+    # Keep the original PAM session. The root observer checks the installed
+    # image, process and actual bus credentials before accepting any sample.
+    if os.path.exists("/run/linura-s21-storage"):
+        image = "/opt/s21-storage-observer"
+        os.chdir("/")
+        os.execve(image, [image], {})
 
 
 if __name__ == "__main__":

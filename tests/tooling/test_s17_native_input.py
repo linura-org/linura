@@ -79,6 +79,56 @@ class QmpServer:
 
 
 class NativeInputTests(unittest.TestCase):
+    def test_storage_hotplug_requires_a_fixed_sequence_on_the_pinned_peer(self):
+        guest = Mock(pid=os.getpid())
+        guest.poll.return_value = None
+        with tempfile.TemporaryDirectory() as root:
+            for pinned, lost in ((False, False), (True, False), (True, True)):
+                server = QmpServer(Path(root))
+                try:
+                    with native_input.NativeInput(
+                        server.path, expected_pid=guest.pid if pinned else None
+                    ) as controller:
+                        with self.assertRaises(RuntimeError):
+                            controller._request("device_add")
+                        if pinned and not lost:
+                            for _ in range(4):
+                                controller.advance_storage(guest)
+                            requests = server.requests[2:]
+                            self.assertEqual(
+                                [r["execute"] for r in requests],
+                                ["device_add", "device_del"] * 2,
+                            )
+                            self.assertEqual(
+                                requests[0]["arguments"],
+                                dict(
+                                    driver="usb-storage",
+                                    id="linura-s21-probe",
+                                    bus="linura-s21-storage-usb.0",
+                                    port="1",
+                                    drive="linura-s21-ext4",
+                                    serial="LINURA-S21-4",
+                                    removable=True,
+                                ),
+                            )
+                            self.assertEqual(
+                                requests[1]["arguments"], dict(id="linura-s21-probe")
+                            )
+                        elif lost:
+                            server.reply = lambda req: (
+                                b'{"id":3,"return":{"unknown":true}}\n'
+                            )
+                            with self.assertRaises(RuntimeError):
+                                controller.advance_storage(guest)
+                        with self.assertRaises(RuntimeError):
+                            controller.advance_storage(guest)
+                        self.assertEqual(
+                            len(server.requests), (3 if lost else 6) if pinned else 2
+                        )
+                finally:
+                    server.close()
+                    server.path.unlink()
+
     def test_s21_reset_requires_pinned_vm_and_exact_host_event(self):
         for kind in (False, 0, True):
 
@@ -401,6 +451,47 @@ class NativeInputTests(unittest.TestCase):
             self.assertEqual(active.returncode, 0, active.stderr)
             self.assertIn(f"unix:{private},server=on,wait=off", active.stdout)
             self.assertIn("usb-tablet,bus=linura-s17-input-usb.0", active.stdout)
+            self.assertNotIn("usb-storage", active.stdout)
+            self.assertNotIn("linura-s21-storage-usb", active.stdout)
+            self.assertNotEqual(launch("--storage-inventory").returncode, 0)
+            probe = launch("--storage-inventory", "--qmp-socket", str(private))
+            self.assertEqual(probe.returncode, 0, probe.stderr)
+            self.assertIn(
+                "driver=null-co,node-name=linura-s21-blank,size=67108864,read-zeroes=on",
+                probe.stdout,
+            )
+            self.assertIn("usb-tablet,bus=linura-s17-input-usb.0", probe.stdout)
+            self.assertNotIn("usb-storage,bus=linura-s17-input-usb", probe.stdout)
+            self.assertEqual(
+                probe.stdout.count("qemu-xhci,id=linura-s21-storage-usb"), 1
+            )
+            self.assertIn(
+                "usb-storage,bus=linura-s21-storage-usb.0,drive=linura-s21-blank,serial=LINURA-S21-4,removable=on",
+                probe.stdout,
+            )
+            formatter = root / "mkfs.ext4"
+            formatter.write_text(
+                '#!/bin/bash\n[[ "$*" == "-q -L LINURA261 /proc/self/fd/"* && '
+                '$(stat -Lc "%s" "$4") == 67108864 ]]\n',
+                encoding="ascii",
+            )
+            formatter.chmod(0o700)
+            managed = launch("--managed-storage", "--qmp-socket", str(private))
+            self.assertEqual(managed.returncode, 0, managed.stderr)
+            self.assertIn("virtio-tablet-pci", managed.stdout)
+            self.assertNotIn("usb-tablet", managed.stdout)
+            self.assertNotIn("usb-storage,", managed.stdout)
+            self.assertIn("node-name=linura-s21-ext4,read-only=on", managed.stdout)
+            self.assertFalse(list(root.glob("s21-probe.*")))
+            self.assertNotEqual(launch("--managed-storage").returncode, 0)
+            for other in ("--storage-inventory", "--persistent"):
+                self.assertNotEqual(
+                    launch(
+                        "--managed-storage", other, "--qmp-socket", str(private)
+                    ).returncode,
+                    0,
+                )
+
             for value in (
                 "tcp:127.0.0.1:9000",
                 "relative.sock",

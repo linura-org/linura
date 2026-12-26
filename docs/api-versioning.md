@@ -93,6 +93,30 @@ The v0.6 method `ConvergeSystemdActiveState` is deliberately narrower than the i
 
 Any later widening to new mutation domains requires an explicit architecture/contract decision and must not be smuggled into generation 1 merely because an internal executor gains a new method.
 
+S21-4 introduces Experimental, read-only Linux storage observations.
+The adapter pairs each scoped drive with its acquisition window and
+namespace. Consumers borrow its session, inventory, physical group and
+mount tree. Mount paths are available through `KernelMountView::mount_points`.
+Raw mount options, process handles and mutable snapshot fields stay private.
+The read-only raw device watch accepts a device number and deadline. It
+reports a detected open, a quiet sample or unavailable evidence. A quiet
+sample grants no authority. The guest record requires both the advisory
+lock sequence and the separate open sequence.
+The Experimental process reference probe accepts process and mount
+namespace identity plus the disk generation. It reports a raw reference,
+absence in that subject or an unavailable observation. Neither a quiet
+probe nor mount-record corroboration grants a lease. Guest evidence binds
+both observer images, the pre-existing descriptor cycle and the separate
+device cgroup result. The USB defaults probe returns the currently observed
+policy of both root hubs on a dedicated PCI xHCI controller or an error.
+Mixed defaults, extra attachments and incomplete inventories fail closed.
+Managed acquisition additionally requires the opt-in boot profile and
+the raw-node quarantine checks. The public defaults probe remains
+read-only and has no admission or release semantics.
+
+The inventory report requires the automatic-policy control and both queued
+transfer outcomes. No storage method is added to Authority1 or Control1.
+
 S21-5 adds three Experimental methods to Authority1. The input-free
 `GetOwnNativeIdleStatus` returns the login epoch, seat, logind hint and
 monotonic change time in microseconds. The input-free
@@ -688,3 +712,42 @@ the live registry and sealed managed route remain disabled. Backlight durable
 recovery permits only observe-only resolution; approval-based reprepare is
 rejected without resetting the consumed attempt. No existing persisted format,
 registered operation, public D-Bus shape or Stable contract changes.
+
+## S21-4 storage review
+
+The Experimental private protocols distinguish inspection from single-use
+storage dispatch. Protected storage confirmation uses owner purpose 17 and
+compositor purpose 10. Compositor value 9 remains reserved. The worker,
+owner and compositor must agree on the operation, target and review digest.
+Storage review and release digests now include the independently observed
+UDisks2 invocation. The private worker and Control must update together.
+Private storage dispatch v2 requires a mount result bound to the single-use
+acknowledgement. Both peers reject a different transcript. The Experimental
+session adapter returns an opaque comparison value alongside the dispatch
+time for Mount. No path crosses that channel or enters the journal.
+A satisfied Mount sample includes the exact mounted generation as a typed
+Unmount resource. Its digest binds the UDisks2 invocation. Unmount uses
+the generation suffix as its operation ID. The private journal adds a
+write-once mounted-generation lookup. Signed Mount provenance separates
+live acknowledgement from observation-only recovery. Older experimental
+records lacking this link cannot supply it. No storage operation is live
+and the persistence schema is unchanged.
+
+The Experimental verifier must supply the recovered login and lineage
+for comparison with the existing signed precondition. A live-only verifier
+cannot settle a restart. The Experimental filesystem readback adapter
+binds the unchanged mount tree and inventory in the v2 login commitment.
+The Experimental block observation includes byte extents, write protection
+and the recognized direct filesystem type. The v2 generation digests bind
+these facts. The full precondition also binds the unique kernel mount ID
+when mounted. Recovery compares that ID across the two fresh reads.
+The device group now binds a private digest of raw node identities.
+The Experimental lock observer distinguishes filesystem and raw node
+conflicts. An empty sample conveys no permission. Older digests cannot
+prove that scope. Recovery has no execution port.
+The Experimental read-only inventory namespace reports device presence
+and stacked mounts for the observer itself. It cannot supply a managed
+mount view. The guest evidence requires both inventory bindings and the
+strict mount disposition.
+No public D-Bus method, registered operation, persisted format or Stable
+contract changes.

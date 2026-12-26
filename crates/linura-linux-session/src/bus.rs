@@ -310,6 +310,8 @@ fn native_failure_label(category: &str, method: &str) -> String {
         "ArmApproval" => "approval-arm",
         "ConsumeApproval" => "approval-consume",
         "GetNameOwner" => "owner-lookup",
+        "Introspect" => "endpoint-introspection",
+        "ListNames" => "bus-enumeration",
         "Get" | "GetAll" => "properties",
         "GetConnectionCredentials" | "GetConnectionUnixUser" | "GetConnectionUnixProcessID" => {
             "credentials"
@@ -348,7 +350,8 @@ impl NativeSessionRole {
 #[derive(Clone)]
 pub struct NativeSessionChannel {
     pub(crate) connection: Connection,
-    pub(crate) role: NativeSessionRole,
+    // A login worker owns no service name and has no service role.
+    pub(crate) role: Option<NativeSessionRole>,
 }
 
 impl Debug for NativeSessionChannel {
@@ -364,7 +367,7 @@ impl NativeSessionChannel {
     pub fn connect(role: NativeSessionRole) -> Result<Self, String> {
         Ok(Self {
             connection: connect_native_bus(Some(role))?,
-            role,
+            role: Some(role),
         })
     }
 
@@ -373,7 +376,7 @@ impl NativeSessionChannel {
     pub fn publish_display_protection(&self) -> Result<(), String> {
         // The name does not exist yet. Do not use require_role here: its
         // independent bus-owner check is meaningful only after publication.
-        if self.role != NativeSessionRole::DisplayProtection {
+        if self.role != Some(NativeSessionRole::DisplayProtection) {
             return Err("native channel has the wrong service role".into());
         }
         zbus::block_on(self.connection.request_name(DISPLAY_PROTECTION_SERVICE))
@@ -397,7 +400,7 @@ impl NativeSessionChannel {
         expected: NativeSessionRole,
         started: Instant,
     ) -> Result<(), String> {
-        if self.role != expected {
+        if self.role != Some(expected) {
             return Err("native channel has the wrong service role".into());
         }
         let owner: String = self
@@ -685,12 +688,17 @@ impl NativeSessionChannel {
                     .call_method(Some(owner), path, Some(interface), method, body)
                     .await
             };
-            result.map_err(|error| {
-                NativeCallError::from_peer(&error, self.role, owner, path, interface, method)
+            result.map_err(|error| match self.role {
+                Some(role) => {
+                    NativeCallError::from_peer(&error, role, owner, path, interface, method)
+                }
+                None => NativeCallError::other("original-user native query failed"),
             })
         })
         .await?;
-        let maximum = reply_limit(self.role, path, interface, method);
+        let maximum = self.role.map_or(MAX_REPLY_BYTES, |role| {
+            reply_limit(role, path, interface, method)
+        });
         if reply.body().len() > maximum {
             return Err(NativeCallError::other(
                 "native session reply exceeded its size bound",
@@ -750,7 +758,7 @@ impl NativeSessionChannel {
         let deadline = batch_deadline(started)?;
         let expected = match local {
             None => None,
-            Some(required) if self.role == required => Some(
+            Some(required) if self.role == Some(required) => Some(
                 self.connection
                     .unique_name()
                     .ok_or("native service connection is unnamed")?
@@ -1853,7 +1861,8 @@ mod diagnostic_tests {
     fn call_diagnostics_only_expose_fixed_classes_and_stages() -> Result<(), zbus::Error> {
         for (method, stage) in [
             ("ObserveLock", "lock-observation"),
-            ("Introspect", "mechanism"),
+            ("Introspect", "endpoint-introspection"),
+            ("ListNames", "bus-enumeration"),
             ("private-wire-marker", "mechanism"),
         ] {
             let failure = NativeCallError::other(native_failure_label("deadline", method));

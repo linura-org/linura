@@ -482,6 +482,7 @@ matrix() {
         )
         for operation in (
             "set-backlight",
+            "manage-removable-storage",
             "apply-display-layout",
             "restore-original-display-layout",
             "finalize-original-display-restoration",

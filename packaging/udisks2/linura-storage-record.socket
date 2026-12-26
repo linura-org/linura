@@ -1,0 +1,14 @@
+[Unit]
+Description=Linura managed storage record comparison
+ConditionKernelCommandLine=linura.storage_guard=quarantine-v1
+ConditionKernelCommandLine=usbcore.authorized_default=0
+
+[Socket]
+ListenSequentialPacket=/run/linura-storage-record.sock
+SocketUser=linura-authority
+SocketGroup=linura-storage
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+Backlog=4
+RemoveOnStop=yes

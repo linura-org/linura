@@ -865,12 +865,25 @@ class LayoutCaseTests(unittest.TestCase):
                 "authority," + category + ",native",
             )
 
+    def test_discovery_timeout_does_not_expose_bus_names(self):
+        native = progress.LAYOUT["sibling"]("qualify-native-auth")
+        for stage in ("endpoint-introspection", "bus-enumeration"):
+            wire = f"native session call failed: class=deadline; stage={stage} private-wire-marker".encode(
+                "ascii"
+            )
+            self.assertEqual(
+                native.failure_categories(wire),
+                f"native-call,native-call-deadline,native-stage-{stage},timeout,native",
+            )
+
     def test_layout_diagnostics_accept_only_exact_stage_names(self) -> None:
         fixture = Namespace(**progress.LAYOUT).sibling("native-auth-fixture")
         for label in (
             "control-original-layout-coordinator",
             "control-original-layout-coverage",
             "control-original-layout-deadline",
+            "control-original-layout-witness-timeout",
+            "control-original-layout-group-timeout",
             "control-original-layout-display",
             "control-original-layout-invalid",
             "control-original-layout-lock",
@@ -3910,6 +3923,37 @@ os._exit(0)
                     else:
                         with self.assertRaises(RuntimeError):
                             stage.extract_bundle(archive, Path(target))
+
+        for storage, worker in ((False, True), (True, False), (True, True)):
+            with tempfile.TemporaryDirectory() as target:
+                wire = io.BytesIO()
+                with tarfile.open(fileobj=wire, mode="w") as archive:
+                    for name in stage.STORAGE_DESTINATIONS:
+                        if name == "worker" and not worker:
+                            continue
+                        member = tarfile.TarInfo(name)
+                        member.type = tarfile.DIRTYPE
+                        member.mode = 0o755
+                        archive.addfile(member)
+                wire.seek(0)
+                with tarfile.open(fileobj=wire, mode="r:") as archive:
+                    if storage and worker:
+                        stage.extract_bundle(archive, Path(target), storage=True)
+                        self.assertEqual(
+                            {child.name for child in Path(target).iterdir()},
+                            {"source", "release", "candidate", "provider", "worker"},
+                        )
+                        self.assertEqual(
+                            stage.STORAGE_DESTINATIONS["release"],
+                            Path("/opt/linura-s21-storage-binaries"),
+                        )
+                        self.assertEqual(
+                            stage.STORAGE_DESTINATIONS["worker"],
+                            Path("/opt/linura-s21-backlight"),
+                        )
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            stage.extract_bundle(archive, Path(target), storage=storage)
 
     def test_two_head_intent_preserves_baseline_and_uses_a_distinct_native_mode(self):
         spec = importlib.util.spec_from_file_location(

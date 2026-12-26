@@ -9,6 +9,7 @@ The existing shell-runtime cases keep their own fixture and must still pass.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import importlib.util
 import json
@@ -507,10 +508,10 @@ BACKLIGHT_LIB = Path("/usr/lib/linura")
 BACKLIGHT_NAMES = ("linura-backlight-worker", "linura-backlight-probe")
 
 
-def backlight_digest(image: Path) -> str:
+def release_image_digest(image: Path) -> str:
     require_root_file(image)
     if not 0 < image.stat().st_size <= 134217728:
-        raise RuntimeError("backlight image exceeds package bound")
+        raise RuntimeError("release image exceeds package bound")
     with image.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
@@ -523,7 +524,7 @@ def staged_backlight_digest(name: str) -> str:
     if not re.fullmatch(rb"[0-9a-f]{64}\n", raw):
         raise RuntimeError("invalid backlight package binding")
     expected = raw[:-1].decode("ascii")
-    if expected == "0" * 64 or backlight_digest(BACKLIGHT_STAGE / name) != expected:
+    if expected == "0" * 64 or release_image_digest(BACKLIGHT_STAGE / name) != expected:
         raise RuntimeError("backlight release image differs from runner")
     return expected
 
@@ -533,7 +534,7 @@ def installed_backlight_entry() -> dict[str, str]:
     for name in BACKLIGHT_NAMES:
         image = BACKLIGHT_LIB / name
         expected = staged_backlight_digest(name)
-        if backlight_digest(image) != expected:
+        if release_image_digest(image) != expected:
             raise RuntimeError("installed backlight release differs from runner")
         metadata = image.stat()
         worker = name == "linura-backlight-worker"
@@ -561,7 +562,7 @@ def install_backlight_entry() -> None:
         with (BACKLIGHT_STAGE / name).open("rb") as src, dest.open("xb") as target:
             shutil.copyfileobj(src, target)
         dest.chmod(0o755)
-        if backlight_digest(dest) != expected:
+        if release_image_digest(dest) != expected:
             raise RuntimeError("backlight staging copy changed")
     manifest = BACKLIGHT_LIB / "linura-backlight-worker.sha256"
     with manifest.open("x", encoding="ascii") as output:
@@ -580,14 +581,723 @@ def install_backlight_entry() -> None:
         stream.write(f"\nexec-once = /usr/bin/python3 -I -S {helper}\n")
 
 
-def provision(*, s21_display: bool = False, backlight_absence: bool = False) -> None:
+STORAGE_LOGIN = "linura-storage"
+STORAGE_UNIT = "linura-s17-session.service"
+STORAGE_POLICY = """DevicePolicy=closed
+DeviceAllow=
+DeviceAllow=char-drm rw
+DeviceAllow=char-input r
+IPAddressDeny=any
+"""
+STORAGE_BUS = """<busconfig>
+  <policy context="mandatory">
+    <deny send_destination="org.freedesktop.UDisks2" send_type="method_call"/>
+  </policy>
+</busconfig>
+"""
+STORAGE_RULE = Path("/usr/lib/udev/rules.d/72-linura-storage-guard.rules")
+
+
+def storage_boot_entries(config: str, fragment: str) -> str:
+    if fragment != "usbcore.authorized_default=0 linura.storage_guard=quarantine-v1":
+        raise RuntimeError("unexpected storage quarantine argument fragment")
+    lines = config.splitlines()
+    count = 0
+    for index, line in enumerate(lines):
+        fields = line.split()
+        if not fields or not fields[0].startswith("linux"):
+            continue
+        if (
+            fields[:2] != ["linux", "/boot/vmlinuz-linux"]
+            or not any(field.startswith("root=UUID=") for field in fields)
+            or any(
+                key in line
+                for key in ("usbcore.", "linura.", "--", "\\", "$", ";", "#")
+            )
+        ):
+            raise RuntimeError("unsupported or already provisioned guest boot entry")
+        lines[index] = f"{line} {fragment}"
+        count += 1
+    if count != 2:
+        raise RuntimeError("unexpected pinned guest boot layout")
+    return "\n".join(lines) + "\n"
+
+
+def require_storage_snapshot() -> None:
     require_disposable_guest()
+    require_root_file(SOURCE_SHA_FILE)
+    marker = SOURCE_SHA_FILE.with_name("s21-storage-snapshot")
+    require_root_file(marker)
+    if (
+        not re.fullmatch(rb"[0-9a-f]{40}\n", marker.read_bytes())
+        or marker.read_bytes() != SOURCE_SHA_FILE.read_bytes()
+    ):
+        raise RuntimeError("dedicated storage snapshot source is unbound")
+
+
+def storage_provider():
+    require_storage_snapshot()
+    file = SOURCE_ROOT / "qualification/v010/session-security/storage-provider.py"
+    require_root_file(file)
+    spec = importlib.util.spec_from_file_location("storage_provider", file)
+    if not spec or not spec.loader:
+        raise RuntimeError("missing guarded provider installer")
+    provider = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(provider)
+    return provider
+
+
+FENCE = SOURCE_ROOT / "packaging/udisks2/90-linura-storage.conf"
+DEVTMPFS = FENCE.with_name("91-linura-devtmpfs.conf")
+SELECTOR = Path("/opt/s21-storage-observer")
+FENCED_SLICES = ("-.slice", "system.slice", "user.slice")
+
+
+def slice_property(unit: str, name: str) -> str:
+    return command("systemctl", "show", "--property=" + name, "--value", "--", unit)
+
+
+def fence_files(unit: str):
+    directory = Path("/etc/systemd/system") / (unit + ".d")
+    for source in (FENCE, DEVTMPFS) if unit == "-.slice" else (FENCE,):
+        yield source, directory / source.name
+
+
+def stage_storage_fence() -> None:
+    require_storage_snapshot()
+    for unit in FENCED_SLICES:
+        if slice_property(unit, "DevicePolicy") != "auto" or slice_property(
+            unit, "DeviceAllow"
+        ):
+            raise RuntimeError("storage profile requires unmodified slice policies")
+        for source, target in fence_files(unit):
+            require_root_file(source)
+            target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            with target.open("xb") as output:
+                output.write(source.read_bytes())
+            target.chmod(0o644)
+            require_root_file(target)
+
+
+def require_raw_denial(device: Path) -> None:
+    # Challenge an actual USB device even as privileged root. A missing
+    # device, a DAC denial or the wrong node cannot count as a device ACL.
+    address = (device / "dev").read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"189:[0-9]{1,5}", address):
+        raise RuntimeError("unexpected USB character identity")
+    bus = int((device / "busnum").read_text(encoding="ascii"))
+    number = int((device / "devnum").read_text(encoding="ascii"))
+    if (
+        not 1 <= bus <= 999
+        or not 1 <= number <= 127
+        or address != f"189:{(bus - 1) * 128 + number - 1}"
+    ):
+        raise RuntimeError("invalid USB coordinates")
+    node = Path(f"/dev/bus/usb/{bus:03}/{number:03}")
+    metadata = node.lstat()
+    if (
+        not stat.S_ISCHR(metadata.st_mode)
+        or metadata.st_rdev != os.makedev(189, int(address.split(":")[1]))
+        or metadata.st_uid
+        or metadata.st_gid
+        or stat.S_IMODE(metadata.st_mode)
+    ):
+        raise RuntimeError("unexpected USB device node")
+    for mode in (os.O_RDONLY, os.O_WRONLY, os.O_RDWR):
+        try:
+            fd = os.open(node, mode | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError as error:
+            if error.errno != errno.EPERM:
+                raise
+        else:
+            os.close(fd)
+            raise RuntimeError("privileged raw USB access escaped confinement")
+    if (device / "dev").read_text(
+        encoding="ascii"
+    ).strip() != address or not os.path.samestat(metadata, node.lstat()):
+        raise RuntimeError("USB attachment changed during access checks")
+
+
+def require_storage_fence() -> None:
+    for unit in FENCED_SLICES:
+        paths = []
+        for source, target in fence_files(unit):
+            require_root_file(source)
+            require_root_file(target)
+            if source.read_bytes() != target.read_bytes():
+                raise RuntimeError("device policy replacement")
+            paths.append(str(target))
+        if (
+            slice_property(unit, "DevicePolicy") != "closed"
+            or paths != slice_property(unit, "DropInPaths").split()
+        ):
+            raise RuntimeError("device policy inactive")
+    if command(
+        "systemctl",
+        "list-units",
+        "--state=failed",
+        "--plain",
+        "--no-legend",
+        "--no-pager",
+        "systemd-vconsole-setup.service",
+        "systemd-rfkill.socket",
+        "proc-sys-fs-binfmt_misc.automount",
+        "efi.automount",
+    ):
+        raise RuntimeError("device policy broke guest startup")
+    # Keep the positive control and denied aliases in the very same
+    # directory and process. Never open a duplicate node for device I/O.
+    with tempfile.TemporaryDirectory(dir="/dev", prefix="linura-s21-") as name:
+        directory = Path(name)
+        os.mknod(directory / "null", stat.S_IFCHR | 0o600, os.makedev(1, 3))
+        for kind, major in (
+            (stat.S_IFCHR, 189),
+            (stat.S_IFCHR, 21),
+            (stat.S_IFBLK, 8),
+            (stat.S_IFBLK, 65),
+            (stat.S_IFBLK, 128),
+        ):
+            try:
+                os.mknod(directory / "alias", kind | 0o600, os.makedev(major, 0))
+            except OSError as error:
+                if error.errno != errno.EPERM:
+                    raise
+            else:
+                raise RuntimeError("privileged device alias escaped confinement")
+
+
+def stage_storage_boot() -> None:
+    """One-time trusted installation before any controlled hotplug or login."""
+    require_storage_snapshot()
+    if any(Path("/sys/bus/usb/devices").glob("[0-9]*-[1-9]*")):
+        raise RuntimeError("cannot enroll a guest with connected USB devices")
+    overlay = SOURCE_ROOT / "packaging/arch/archiso/airootfs"
+    fragment = overlay / "usr/lib/linura/storage/quarantine.cmdline"
+    grub = Path("/boot/grub/grub.cfg")
+    for path in (grub, fragment):
+        require_root_file(path)
+    updated = storage_boot_entries(
+        grub.read_text(encoding="utf-8"),
+        fragment.read_text(encoding="ascii").removesuffix("\n"),
+    )
+    for dest in (
+        STORAGE_RULE,
+        Path("/etc/mkinitcpio.conf.d/72-linura-storage-guard.conf"),
+    ):
+        source = overlay / dest.relative_to("/")
+        require_root_file(source)
+        dest.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        with dest.open("xb") as output:
+            output.write(source.read_bytes())
+        dest.chmod(0o644)
+        require_root_file(dest)
+    run_bounded_process_group(["/usr/bin/mkinitcpio", "-P"], timeout=600)
+    listing = subprocess.check_output(
+        ["/usr/bin/lsinitcpio", "/boot/initramfs-linux.img"], timeout=90, text=True
+    ).splitlines()
+    if listing.count(str(STORAGE_RULE.relative_to("/"))) != 1:
+        raise RuntimeError("initramfs is missing the exact storage rule path")
+    stage_storage_fence()
+    temporary = grub.with_suffix(".linura")
+    with temporary.open("x", encoding="utf-8") as output:
+        output.write(updated)
+        output.flush()
+        os.fsync(output.fileno())
+    temporary.chmod(stat.S_IMODE(grub.stat().st_mode))
+    command("/usr/bin/grub-script-check", str(temporary))
+    os.replace(temporary, grub)
+    os.sync()
+
+
+def check_storage_command_line(arguments: str) -> None:
+    for key, value in (
+        ("usbcore.authorized_default", "0"),
+        ("linura.storage_guard", "quarantine-v1"),
+    ):
+        matches = [
+            arg
+            for arg in arguments.split()
+            if arg.partition("=")[0].replace("-", "_") == key
+        ]
+        if matches != [f"{key}={value}"]:
+            raise RuntimeError("missing or ambiguous storage boot policy")
+
+
+def require_empty_storage_bus() -> None:
+    if managed_attachment() is not None:
+        raise RuntimeError("managed storage requires two empty root hubs")
+
+
+def managed_attachment() -> Path | None:
+    require_storage_snapshot()
+    require_storage_fence()
+    check_storage_command_line(Path("/proc/cmdline").read_text(encoding="ascii"))
+    rule = (
+        SOURCE_ROOT / "packaging/arch/archiso/airootfs" / STORAGE_RULE.relative_to("/")
+    )
+    for path in (rule, STORAGE_RULE):
+        require_root_file(path)
+    if rule.read_bytes() != STORAGE_RULE.read_bytes():
+        raise RuntimeError("storage quarantine rule differs from source")
+    if Path("/sys/module/usbcore/parameters/authorized_default").read_bytes() != b"0\n":
+        raise RuntimeError("automatic USB admission is enabled")
+    devices = Path("/sys/bus/usb/devices")
+    hubs = list(devices.glob("usb[0-9]*"))
+    expected = {name for hub in hubs for name in (hub.name, hub.name[3:] + "-0:1.0")}
+    actual = {entry.name for entry in devices.iterdir()}
+    extra = actual - expected
+    if len(hubs) != 2 or not expected <= actual or len(extra) > 1:
+        raise RuntimeError("unexpected USB device or active interface")
+    controllers = {hub.resolve(strict=True).parent for hub in hubs}
+    if (
+        len(controllers) != 1
+        or (controllers.pop() / "class").read_bytes() != b"0x0c0330\n"
+    ):
+        raise RuntimeError("unexpected storage controller")
+    for hub in hubs:
+        require_raw_denial(hub)
+        for field in ("authorized_default", "interface_authorized_default"):
+            if (hub / field).read_bytes() != b"0\n":
+                raise RuntimeError("controller permits automatic USB admission")
+
+    if not extra:
+        return None
+    device = devices / extra.pop()
+    if (
+        not re.fullmatch(r"[1-9][0-9]{0,2}-1", device.name)
+        or device.resolve(strict=True).parent
+        != (devices / ("usb" + device.name.split("-")[0])).resolve(strict=True)
+        or (device / "authorized").read_bytes() != b"0\n"
+        or (device / "bConfigurationValue").read_bytes()
+        or (device / "bNumInterfaces").read_bytes()
+    ):
+        raise RuntimeError("unexpected USB configuration")
+    require_raw_denial(device)
+    return device
+
+
+def storage_login_uid() -> int:
+    import pwd
+
+    login = pwd.getpwnam(STORAGE_LOGIN)
+    admin = pwd.getpwnam("linura")
+    if (
+        not 1000 <= login.pw_uid < 60000
+        or login.pw_uid == admin.pw_uid
+        or login.pw_gid in (0, admin.pw_gid)
+        or login.pw_dir != "/home/linura-storage"
+        or os.getgrouplist(STORAGE_LOGIN, login.pw_gid) != [login.pw_gid]
+        or command("passwd", "-S", STORAGE_LOGIN).split()[:2] != [STORAGE_LOGIN, "L"]
+    ):
+        raise RuntimeError("graphical storage login is not isolated from provisioning")
+
+    # On the pinned Arch sudo, a complete privilege listing returns zero
+    # even for the explicit no-rights response. A command query returns one.
+    def listing(user: str, *argv: str) -> tuple[int, bytes, bytes]:
+        result = subprocess.run(
+            ["/usr/bin/sudo", "-n", "-l", "-U", user, *argv],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=5,
+            env={"PATH": "/usr/bin", "LC_ALL": "C"},
+        )
+        return result.returncode, result.stdout, result.stderr
+
+    denied = b"User linura-storage is not allowed to run sudo on linura-v010-shell.\n"
+    if (
+        listing(STORAGE_LOGIN) != (0, denied, b"")
+        or listing(STORAGE_LOGIN, "/usr/bin/true") != (1, b"", b"")
+        or listing("linura", "/usr/bin/true") != (0, b"/usr/bin/true\n", b"")
+    ):
+        raise RuntimeError("graphical login sudo exclusion unavailable")
+    return login.pw_uid
+
+
+def reload_system_bus() -> None:
+    # Wait for the bus's policy reload acknowledgement before any native
+    # startup RPC. An asynchronous service reload can race the new allow rule.
+    subprocess.run(
+        [
+            "/usr/bin/dbus-send",
+            "--system",
+            "--print-reply",
+            "--reply-timeout=5000",
+            "--type=method_call",
+            "--dest=org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.ReloadConfig",
+        ],
+        check=True,
+        timeout=10,
+        stdout=subprocess.DEVNULL,
+    )
+
+
+def require_provider_denial(*, provider: bool) -> None:
+    command("systemctl", "start", "udisks2.service")
+    owner = command(
+        "busctl",
+        "--system",
+        "call",
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetNameOwner",
+        "s",
+        "org.freedesktop.UDisks2",
+    )
+    if not re.fullmatch(r's ":1\.[0-9]+"', owner):
+        raise RuntimeError("ambiguous UDisks2 bus owner")
+    for destination in ("org.freedesktop.UDisks2", owner[3:-1]):
+        result = subprocess.run(
+            [
+                "dbus-send",
+                "--system",
+                "--print-reply",
+                "--reply-timeout=3000",
+                f"--dest={destination}",
+                "/org/freedesktop/UDisks2",
+                "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
+            ],
+            capture_output=True,
+            timeout=5,
+            stdin=subprocess.DEVNULL,
+        )
+        if (
+            result.returncode != 1
+            or result.stdout
+            or not result.stderr.startswith(
+                b"Error org.freedesktop.DBus.Error.AccessDenied:"
+            )
+        ):
+            raise RuntimeError("unmediated UDisks2 call is not blocked")
+        if provider and result.stderr != (
+            b"Error org.freedesktop.DBus.Error.AccessDenied: Managed storage method unavailable\n"
+        ):
+            raise RuntimeError("guarded provider did not explicitly refuse the call")
+
+
+def install_storage_profile() -> None:
+    require_empty_storage_bus()
+    # Check the receiver itself before the additional mandatory bus rule.
+    # No media, login, allow rule or policy relaxation is involved.
+    require_provider_denial(provider=True)
+    storage_provider().attest(sys.modules[__name__])
+    require_empty_storage_bus()
+    fixture = (
+        SOURCE_ROOT / "qualification/v010/session-security/fixtures" / STORAGE_UNIT
+    )
+    require_root_file(fixture)
+    destination = Path("/etc/systemd/system") / STORAGE_UNIT
+    with destination.open("xb") as output:
+        output.write(fixture.read_bytes())
+    destination.chmod(0o644)
+    require_root_file(destination)
+    # Trusted provisioning is complete before the first process of this
+    # fresh UID. The transport account must never own the graphical seat.
+    if Path("/home/linura-storage").exists():
+        raise RuntimeError("storage login home already exists")
+    command("/usr/bin/useradd", "-m", "-U", "-s", "/usr/bin/bash", STORAGE_LOGIN)
+    install_storage_filters()
+
+
+RECORD_IMAGE = "linura-storage-record"
+RECORD_SOCKET = RECORD_IMAGE + ".socket"
+REVIEW_SOCKET = "linura-storage-quarantine.socket"
+OBSERVER_UNITS = (
+    RECORD_SOCKET,
+    RECORD_IMAGE + "@.service",
+    REVIEW_SOCKET,
+    "linura-storage-quarantine@.service",
+)
+
+
+def record_files(binaries: Path):
+    yield binaries / SELECTOR.name, SELECTOR, 0o755
+    yield binaries / RECORD_IMAGE, Path("/usr/lib/linura") / RECORD_IMAGE, 0o755
+    for name in OBSERVER_UNITS:
+        yield (
+            SOURCE_ROOT / "packaging/udisks2" / name,
+            Path("/etc/systemd/system") / name,
+            0o644,
+        )
+
+
+def install_record_observer(binaries: Path) -> None:
+    require_disposable_guest()
+    require_empty_storage_bus()
+    for source, target, mode in record_files(binaries):
+        expected = release_image_digest(source)
+        with source.open("rb") as src, target.open("xb") as dest:
+            shutil.copyfileobj(src, dest)
+        target.chmod(mode)
+        if release_image_digest(target) != expected:
+            raise RuntimeError("record observer installation changed")
+    command(
+        "systemd-analyze",
+        "verify",
+        *("/etc/systemd/system/" + name for name in OBSERVER_UNITS),
+    )
+
+
+def attest_record_observer() -> str:
+    import pwd
+
+    binaries = Path("/opt/linura-s21-storage-binaries")
+    for source, target, mode in record_files(binaries):
+        if (
+            release_image_digest(source) != release_image_digest(target)
+            or stat.S_IMODE(target.stat().st_mode) != mode
+        ):
+            raise RuntimeError("record observer replacement")
+    authority = pwd.getpwnam("linura-authority")
+    for unit, mode, gid in (
+        (RECORD_SOCKET, 0o660, pwd.getpwnam(STORAGE_LOGIN).pw_gid),
+        (REVIEW_SOCKET, 0o600, authority.pw_gid),
+    ):
+        node = Path("/run/" + unit.removesuffix(".socket") + ".sock").lstat()
+        if (
+            not stat.S_ISSOCK(node.st_mode)
+            or stat.S_IMODE(node.st_mode) != mode
+            or node.st_uid != authority.pw_uid
+            or node.st_gid != gid
+            or command("systemctl", "is-active", unit) != "active"
+            or command("systemctl", "show", unit, "--property=DropInPaths", "--value")
+        ):
+            raise RuntimeError("untrusted storage observation socket")
+    return release_image_digest(binaries / RECORD_IMAGE)
+
+
+def inspect_quarantine(present: bool) -> dict:
+    require_storage_snapshot()
+    uid = storage_login_uid()
+    # QMP acknowledges a host transition before guest enumeration completes.
+    # Wait for the expected edge only. Never retry a failed attestation.
+    deadline = time.monotonic() + 5
+    while (
+        any(
+            re.fullmatch(r"[1-9][0-9]{0,2}-1", node.name)
+            for node in Path("/sys/bus/usb/devices").iterdir()
+        )
+        != present
+    ):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("missing USB hotplug transition")
+        time.sleep(0.05)
+    command("udevadm", "settle", "--timeout=5")
+    device = managed_attachment()
+    if present != (device is not None) or any(
+        p.name.startswith("sd") for p in Path("/sys/class/block").iterdir()
+    ):
+        raise RuntimeError("unexpected storage exposure")
+    require_provider_denial(provider=False)
+    provider = storage_provider().attest(sys.modules[__name__])
+    record = attest_record_observer()
+    selector = release_image_digest(SELECTOR)
+    generation = None
+    if device is not None:
+        # Run the same kernel adapter as Control, under the graphical UID's
+        # existing device filter. No capability, session grant or USB write.
+        generation = command(
+            "systemd-run",
+            "--quiet",
+            "--collect",
+            "--wait",
+            "--pipe",
+            f"--slice=user-{uid}.slice",
+            f"--uid={uid}",
+            "--",
+            str(SELECTOR),
+            "--quarantine",
+            device.name.split("-")[0],
+        )
+        # A separate client under Control's account cannot see the USB nodes.
+        # It must obtain the same generation through PID 1's private socket.
+        if generation != command(
+            "systemd-run",
+            "--quiet",
+            "--collect",
+            "--wait",
+            "--pipe",
+            "--uid=linura-authority",
+            "--property=PrivateDevices=yes",
+            "--property=NoNewPrivileges=yes",
+            "--property=ProtectSystem=strict",
+            "--property=ProtectHome=yes",
+            "--property=InaccessiblePaths=/var/lib/linura-authority",
+            "--property=CapabilityBoundingSet=",
+            "--property=RestrictAddressFamilies=AF_UNIX",
+            "--",
+            str(SELECTOR),
+            "--review-quarantine",
+            device.name.split("-")[0],
+        ):
+            raise RuntimeError("private observer disagrees with graphical UID")
+    if managed_attachment() != device or any(
+        p.name.startswith("sd") for p in Path("/sys/class/block").iterdir()
+    ):
+        raise RuntimeError("storage exposure changed during observation")
+    return dict(
+        boot=BOOT_ID.read_text().strip(),
+        provider=provider,
+        record=record,
+        uid=uid,
+        selector=selector,
+        generation=generation,
+        port=device.name if device else None,
+    )
+
+
+def witness_storage_boot() -> None:
+    """Only the signed image's PID 1 unit uses this output-only transport."""
+    require_storage_snapshot()
+    # PID 1 opens the guest's second virtual UART. Never share a console
+    # or accept a journal line forwarded by another process.
+    import pwd
+
+    uart = Path("/dev/ttyS1").lstat()
+    stdout = os.fstat(1)
+    if (
+        not stat.S_ISCHR(uart.st_mode)
+        or uart.st_uid != 0
+        or uart.st_mode & 0o007
+        or uart.st_rdev != os.makedev(4, 65)
+        or (uart.st_dev, uart.st_ino) != (stdout.st_dev, stdout.st_ino)
+        or uart.st_gid == pwd.getpwnam(STORAGE_LOGIN).pw_gid
+    ):
+        raise RuntimeError("untrusted storage witness output")
+    challenges = [
+        arg.removeprefix("linura.challenge=")
+        for arg in Path("/proc/cmdline").read_text("ascii").split()
+        if arg.startswith("linura.challenge=")
+    ]
+    if len(challenges) != 1 or not re.fullmatch("[a-f0-9]{64}", challenges[0]):
+        raise RuntimeError("missing storage boot challenge")
+    source = SOURCE_SHA_FILE.read_text("ascii").strip()
+    command("udevadm", "settle", "--timeout=5")
+    check_storage_profile()
+    for step in range(5):
+        root = Path("/").stat().st_dev
+        if (
+            root != Path("/dev/vda").stat().st_rdev
+            or Path("/sys/block/vda/ro").read_bytes() != b"1\n"
+            or any(
+                path.stat().st_dev != root or not os.statvfs(path).f_flag & os.ST_RDONLY
+                for path in (
+                    Path("/"),
+                    SOURCE_ROOT,
+                    STORAGE_RULE,
+                    AUTHORITY,
+                    SELECTOR,
+                    Path("/etc/dbus-1/system.d/linura-storage.conf"),
+                )
+            )
+        ):
+            raise RuntimeError("writable or substituted storage deployment")
+        installed_backlight_entry()
+        report = inspect_quarantine(bool(step % 2))
+        report.update(challenge=challenges[0], source=source, step=step)
+        print("S21-QUARANTINE", json.dumps(report, separators=(",", ":")), flush=True)
+
+
+def install_storage_filters() -> None:
+    require_empty_storage_bus()
+    uid = storage_login_uid()
+    for path, contents in (
+        (
+            Path("/etc/ssh/sshd_config.d/00-linura-storage.conf"),
+            "AllowUsers linura\nDenyUsers linura-storage\nAuthenticationMethods publickey\nDisableForwarding yes\n",
+        ),
+        (Path("/etc/dbus-1/system.d/linura-storage.conf"), STORAGE_BUS),
+        (
+            Path(f"/etc/systemd/system/user-{uid}.slice.d/90-storage.conf"),
+            "[Slice]\n" + STORAGE_POLICY,
+        ),
+        (
+            Path(f"/etc/systemd/system/{STORAGE_UNIT}.d/90-storage.conf"),
+            f"[Service]\nUser={STORAGE_LOGIN}\n"
+            + STORAGE_POLICY
+            + "DeviceAllow=/dev/tty1 rw\n",
+        ),
+    ):
+        path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        with path.open("x", encoding="ascii") as output:
+            output.write(contents)
+        path.chmod(0o644)
+        require_root_file(path)
+    command("sshd", "-t")
+    command("systemctl", "reload", "sshd.service")
+    command("systemctl", "daemon-reload")
+    reload_system_bus()
+    check_storage_profile()
+
+
+def check_storage_profile() -> int:
+    require_empty_storage_bus()
+    uid = storage_login_uid()
+    if (
+        command("systemctl", "show", "-p", "User", "--value", STORAGE_UNIT)
+        != STORAGE_LOGIN
+    ):
+        raise RuntimeError("storage session is using the provisioning account")
+    # Positive control outside the target cgroup, then the identical root
+    # open beneath its slice. DAC, a missing device or a failed process
+    # cannot stand in for EPERM from an effective device restriction.
+    probe = """import errno, os, stat
+path = '/dev/vda'
+if not stat.S_ISBLK(os.stat(path).st_mode):
+    raise RuntimeError('missing qualification boot device')
+try:
+    os.close(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+except OSError as error:
+    if error.errno != errno.EPERM:
+        raise
+    print('denied')
+else:
+    print('opened')
+"""
+    args = ["/usr/bin/python3", "-I", "-S", "-c", probe]
+    if (
+        command(*args) != "opened"
+        or command(
+            "systemd-run",
+            "--quiet",
+            "--collect",
+            "--wait",
+            "--pipe",
+            f"--slice=user-{uid}.slice",
+            *args,
+        )
+        != "denied"
+    ):
+        raise RuntimeError("storage device filter is ineffective")
+    # No allow path yet. Challenge both ways of addressing the supervised
+    # provider while no medium is present, including its unique bus name.
+    require_provider_denial(provider=False)
+    require_empty_storage_bus()
+    return uid
+
+
+def provision(
+    *,
+    s21_display: bool = False,
+    backlight_absence: bool = False,
+    s21_storage: bool = False,
+) -> None:
+    require_disposable_guest()
+    if s21_storage:
+        if s21_display or backlight_absence:
+            raise RuntimeError("storage requires a dedicated guest")
+        check_storage_profile()
     candidate, candidate_metadata = display_candidate()
     # Reuse the actual image asset graph instead of a looser qualification-only
     # runtime. Build outputs are installed afresh; never cached as substrate.
     image = load_image_module()
+    binaries = Path("/opt/linura-s21-storage-binaries") if s21_storage else BINARY_ROOT
     for name in image.BINARIES:
-        path = BINARY_ROOT / name
+        path = binaries / name
+        if s21_storage:
+            require_root_file(path)
         metadata = path.lstat()
         if (
             not stat.S_ISREG(metadata.st_mode)
@@ -599,7 +1309,7 @@ def provision(*, s21_display: bool = False, backlight_absence: bool = False) -> 
         prefix="linura-s17-install-", dir="/run"
     ) as directory:
         profile = Path(directory)
-        image.install_binaries(profile, BINARY_ROOT)
+        image.install_binaries(profile, binaries)
         shutil.copytree(profile / "airootfs", "/", dirs_exist_ok=True, symlinks=True)
     subprocess.run(
         ["systemd-sysusers", "/usr/lib/sysusers.d/linura-authority.conf"],
@@ -608,7 +1318,8 @@ def provision(*, s21_display: bool = False, backlight_absence: bool = False) -> 
     )
     build_root = Path(
         tempfile.mkdtemp(
-            prefix="linura-s17-native-build-", dir="/run" if s21_display else "/tmp"
+            prefix="linura-s17-native-build-",
+            dir="/run" if s21_display or s21_storage else "/tmp",
         )
     )
     try:
@@ -732,27 +1443,18 @@ def provision(*, s21_display: bool = False, backlight_absence: bool = False) -> 
             Path("/etc/systemd/system"),
             (fixtures / "linura-s17-session.service").read_bytes(),
         )
-    elif backlight_absence:
+    elif backlight_absence or s21_storage:
         install_backlight_entry()
+    if s21_storage:
+        install_record_observer(binaries)
+
     subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=15)
-    # Wait for the bus's policy reload acknowledgement before any native
-    # startup RPC. An asynchronous service reload can race the new allow rule.
-    subprocess.run(
-        [
-            "/usr/bin/dbus-send",
-            "--system",
-            "--print-reply",
-            "--reply-timeout=5000",
-            "--type=method_call",
-            "--dest=org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus.ReloadConfig",
-        ],
-        check=True,
-        timeout=10,
-        stdout=subprocess.DEVNULL,
-    )
+    reload_system_bus()
     subprocess.run(["systemctl", "restart", "polkit.service"], check=True, timeout=15)
+    if s21_storage:
+        command("systemctl", "start", RECORD_SOCKET, REVIEW_SOCKET)
+        attest_record_observer()
+        check_storage_profile()
     if s21_display:
         try:
             start_stock_observer(candidate_metadata["source_sha"])
@@ -776,6 +1478,13 @@ def provision(*, s21_display: bool = False, backlight_absence: bool = False) -> 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--witness-storage-boot", action="store_true")
+    mode.add_argument("--review-storage-attachment", action="store_true")
+    mode.add_argument("--check-storage-empty", action="store_true")
+    mode.add_argument("--prepare-storage-login", action="store_true")
+    mode.add_argument("--stage-storage-provider", action="store_true")
+    mode.add_argument("--stage-storage-boot", action="store_true")
+    mode.add_argument("--s21-storage", action="store_true")
     mode.add_argument("--backlight-absence", action="store_true")
     mode.add_argument(
         "--s21-display",
@@ -783,7 +1492,24 @@ def main() -> None:
         help="use the staged exact-source S21 authority in this disposable guest",
     )
     arguments = parser.parse_args()
-    provision(**vars(arguments))
+    options = vars(arguments)
+    if options.pop("witness_storage_boot"):
+        witness_storage_boot()
+        return
+    review = options.pop("review_storage_attachment")
+    if options.pop("check_storage_empty") or review:
+        print(json.dumps(inspect_quarantine(review)))
+        return
+    if options.pop("stage_storage_provider"):
+        storage_provider().install(sys.modules[__name__])
+        return
+    if options.pop("stage_storage_boot"):
+        stage_storage_boot()
+        return
+    if options.pop("prepare_storage_login"):
+        install_storage_profile()
+        return
+    provision(**options)
 
 
 if __name__ == "__main__":

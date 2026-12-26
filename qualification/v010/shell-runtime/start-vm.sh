@@ -15,6 +15,8 @@ vnc_display=0
 run_id="${LINURA_RUN_ID:-}"
 source_root="${LINURA_SOURCE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 qmp_socket=""
+storage_inventory=0
+managed_storage=0
 display_bus_socket=""
 host_key_serial=0
 
@@ -75,6 +77,14 @@ while [[ $# -gt 0 ]]; do
         --vnc-display)
             vnc_display="$2"
             shift 2
+            ;;
+        --storage-inventory)
+            storage_inventory=1
+            shift
+            ;;
+        --managed-storage)
+            managed_storage=1
+            shift
             ;;
         --qmp-socket)
             qmp_socket="$2"
@@ -191,6 +201,13 @@ esac
 
 snapshot_args=(-snapshot)
 qmp_args=()
+if [[ "$managed_storage" -eq 1 ]]; then
+    [[ "$mode" == automated && "$storage_inventory" -eq 0 &&
+        "$persistent" -eq 0 && -n "$qmp_socket" ]] || {
+        echo "managed storage requires a separate snapshot and private QMP" >&2
+        exit 2
+    }
+fi
 if [[ -n "$qmp_socket" ]]; then
     # Optional qualification input transport, never TCP or an existing socket.
     # Restrict QEMU's control channel to the invoking runner's private directory.
@@ -206,9 +223,27 @@ if [[ -n "$qmp_socket" ]]; then
         exit 2
     }
     umask 077
-    qmp_args=(-qmp "unix:$qmp_socket,server=on,wait=off"
-        -device qemu-xhci,id=linura-s17-input-usb
-        -device usb-tablet,bus=linura-s17-input-usb.0)
+    qmp_args=(-qmp "unix:$qmp_socket,server=on,wait=off")
+    if [[ "$managed_storage" -eq 1 ]]; then
+        # Both root hubs must be empty until provisioning and enforcement
+        # complete. The input path must survive global USB quarantine.
+        qmp_args+=(-device virtio-tablet-pci -device qemu-xhci,id=linura-s21-storage-usb)
+    else
+        qmp_args+=(-device qemu-xhci,id=linura-s17-input-usb
+            -device usb-tablet,bus=linura-s17-input-usb.0)
+    fi
+fi
+if [[ "$storage_inventory" -eq 1 ]]; then
+    [[ "$mode" == automated && -n "$qmp_socket" ]] || {
+        echo "the disposable storage probe requires the automated guest and private QMP" >&2
+        exit 2
+    }
+    # Fixed zero-filled media with no host path. This exercises discovery,
+    # never persistence, filesystem writes or a physical power transition.
+    # Give storage its own virtual controller, separate from session input.
+    qmp_args+=(-device qemu-xhci,id=linura-s21-storage-usb
+        -blockdev driver=null-co,node-name=linura-s21-blank,size=67108864,read-zeroes=on
+        -device usb-storage,bus=linura-s21-storage-usb.0,drive=linura-s21-blank,serial=LINURA-S21-4,removable=on)
 fi
 if [[ "$persistent" -eq 1 ]]; then
     snapshot_args=()
@@ -239,7 +274,14 @@ if ((host_key_serial)); then
     serial_args=(-serial "file:$serial")
 fi
 
-exec "$qemu" \
+launcher=("$qemu")
+if [[ "$managed_storage" -eq 1 ]]; then
+    # Keep the medium out of QEMU's writable snapshot layer. Only the
+    # backend exists until trusted provisioning explicitly attaches it.
+    launcher=(python3 -I -S "$(dirname "${BASH_SOURCE[0]}")/storage-medium.py" "$qemu")
+fi
+
+exec "${launcher[@]}" \
     -machine "q35,accel=$acceleration" \
     -cpu max \
     -m "$memory" \

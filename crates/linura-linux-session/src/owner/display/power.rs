@@ -159,7 +159,7 @@ impl NativeSessionChannel {
         started: Instant,
         before_properties: bool,
     ) -> Result<(), String> {
-        if self.role != NativeSessionRole::DisplayProtection || !unique_name(owner) {
+        if self.role != Some(NativeSessionRole::DisplayProtection) || !unique_name(owner) {
             return Err(unavailable());
         }
         let protection = if before_properties {
@@ -174,7 +174,12 @@ impl NativeSessionChannel {
         };
         let deadline = crate::bus::batch_deadline(started)?;
         let requests = protection
-            .map(|_| ("GetNameOwner", self.role.service()))
+            .map(|_| {
+                (
+                    "GetNameOwner",
+                    NativeSessionRole::DisplayProtection.service(),
+                )
+            })
             .into_iter()
             .chain([
                 ("GetNameOwner", "org.freedesktop.login1"),

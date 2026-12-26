@@ -12,7 +12,7 @@
 struct wl_display;
 
 namespace Linura::SecurityOwner {
-struct NativeBacklightReview;
+struct NativeDeviceReview;
 struct NativeDisplayRestorationIntent;
 class NativeDisplayKeptAdoptionIntent;
 struct NativeKeptPredecessorReview;
@@ -128,8 +128,8 @@ class NativeWaylandLock final : public NativeManagedLockBackend
     // canonical/purpose-bound authentication first. S17 state is independent.
     [[nodiscard]] bool showProtectedDisplay(const NativeDisplayPromptScope &,
                                             const NativeDisplayIntent &);
-    [[nodiscard]] bool showProtectedBacklight(const NativeDisplayPromptScope &,
-                                              const NativeBacklightReview &);
+    [[nodiscard]] bool showProtectedDevice(const NativeDisplayPromptScope &,
+                                           const NativeDeviceReview &);
     [[nodiscard]] std::optional<NativeDisplayPromptStatus>
     protectedDisplayStatus(NativeDisplayWait *wait = nullptr);
     [[nodiscard]] std::optional<quint64>
@@ -210,8 +210,7 @@ class NativeWaylandLock final : public NativeManagedLockBackend
 
   private:
     [[nodiscard]] bool showProtectedReview(const NativeDisplayPromptScope &,
-                                           const NativeDisplayIntent *,
-                                           const NativeBacklightReview *);
+                                           const NativeDisplayIntent *, const NativeDeviceReview *);
     [[nodiscard]] bool holdsConsumedFinalization(const NativeDisplayCorrelation &bound,
                                                  NativeDisplayWait *wait);
     [[nodiscard]] bool recoverLockSurfaces() override;

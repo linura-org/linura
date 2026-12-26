@@ -45,6 +45,18 @@ requires = ["physical-device-identification", "verified-minimum", "independent-r
 enabled = false
 
 [[candidate_operation]]
+id = "operation:storage.device.admit"
+provider = "linux-usb-admission"
+observation = "storage.quarantine.observe"
+class = "managed-external-effect"
+risk_floor = "security-sensitive"
+resource = "quarantined-usb-insertion-generation"
+requested_keys = ["probe_ready"]
+source = "S21-4"
+requires = ["boot-quarantine", "continuous-confinement", "independent-reobserve"]
+enabled = false
+
+[[candidate_operation]]
 id = "operation:storage.filesystem.mount"
 provider = "udisks2"
 observation = "storage.removable.observe"
