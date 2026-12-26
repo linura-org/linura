@@ -3,6 +3,12 @@ use std::fmt::{Debug, Display, Formatter};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod backlight;
+#[cfg(any(test, feature = "s21-backlight-storage-fixture"))]
+mod backlight_fixture;
+#[cfg(feature = "s21-backlight-storage-fixture")]
+pub use backlight_fixture::qualify_backlight_storage;
+
 mod display;
 pub(crate) use display::CheckedKeptPredecessorPlan;
 pub use display::{
@@ -115,6 +121,8 @@ const MAX_POST_DISPATCH_VERIFY_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ManagedApprovalBinding {
+    backlight_scope: Option<Box<linura_core::BacklightDisplayScope>>,
+    backlight_levels: Option<(u32, u32, u32)>,
     plan_id: String,
     request_digest: String,
     observation_digest: String,
@@ -145,6 +153,8 @@ impl From<ApprovalClass> for ManagedApprovalClass {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ManagedApprovalChallenge {
+    backlight_scope: Option<Box<linura_core::BacklightDisplayScope>>,
+    backlight_levels: Option<(u32, u32, u32)>,
     principal: PrincipalId,
     request_id: RequestId,
     plan_id: PlanId,
@@ -170,6 +180,8 @@ impl ManagedApprovalChallenge {
         digests: (&str, &str, &str),
     ) -> Result<Self, String> {
         Ok(Self {
+            backlight_scope: None,
+            backlight_levels: None,
             principal,
             plan_id: PlanId::new(request.as_str()).map_err(|e| e.to_string())?,
             request_id: request,
@@ -206,7 +218,20 @@ impl ManagedApprovalChallenge {
                 "registered effect review has an unexpected approval purpose".into(),
             ));
         }
+        let (backlight_levels, backlight_scope) = if backlight::is_request(request) {
+            let safety = candidate.backlight_safety().ok_or_else(|| {
+                ManagedLifecycleError::ApprovalBoundary("missing reviewed backlight safety".into())
+            })?;
+            (
+                Some((safety.original, safety.minimum, safety.maximum)),
+                Some(Box::new(safety.owner)),
+            )
+        } else {
+            (None, None)
+        };
         Ok(Self {
+            backlight_levels,
+            backlight_scope,
             principal,
             request_id: request.request_id.clone(),
             plan_id: candidate.plan_id().clone(),
@@ -236,6 +261,8 @@ impl ManagedApprovalChallenge {
         let (change_key, desired_value) = managed_desired_attribute(request)?;
         let approval_class = required_approval_for_request(request)?;
         Ok(Self {
+            backlight_scope: None,
+            backlight_levels: None,
             principal,
             request_id: request.request_id.clone(),
             plan_id,
@@ -252,11 +279,26 @@ impl ManagedApprovalChallenge {
 
     fn binding(&self) -> ManagedApprovalBinding {
         ManagedApprovalBinding {
+            backlight_levels: self.backlight_levels,
+            backlight_scope: self.backlight_scope.clone(),
             plan_id: self.plan_id.as_str().to_owned(),
             request_digest: self.request_digest.clone(),
             observation_digest: self.observation_digest.clone(),
             review_digest: self.review_digest.clone(),
         }
+    }
+
+    /// Exact unlocked owner, login and topology shown at review.
+    #[must_use]
+    pub fn backlight_scope(&self) -> Option<&linura_core::BacklightDisplayScope> {
+        self.backlight_scope.as_deref()
+    }
+
+    /// Native original level, qualified visibility floor and maximum from
+    /// the reviewed observation. No client input supplies these values.
+    #[must_use]
+    pub const fn backlight_levels(&self) -> Option<(u32, u32, u32)> {
+        self.backlight_levels
     }
 
     #[must_use]
@@ -367,6 +409,18 @@ impl ManagedApprovalAuthorizer for TrustedHumanApproval {
         &self,
         challenge: &ManagedApprovalChallenge,
     ) -> Result<TrustedHumanApproval, String> {
+        // A backlight review requires a new protected interaction. Neither
+        // a principal-only embedding token nor an earlier response can act
+        // as the authorizer, including across operation boundaries.
+        if challenge.backlight_scope.is_some()
+            || challenge.backlight_levels.is_some()
+            || challenge.change_key() == crate::backlight_contract::NATIVE_CHANGE_KEY
+            || self.binding.as_ref().is_some_and(|binding| {
+                binding.backlight_scope.is_some() || binding.backlight_levels.is_some()
+            })
+        {
+            return Err("backlight requires a fresh protected approval".into());
+        }
         if self.principal != *challenge.principal() {
             return Err(
                 "trusted local approval principal does not match candidate principal".into(),
@@ -387,6 +441,47 @@ pub struct AuthorizedEffect {
 }
 
 impl AuthorizedEffect {
+    /// Recompute the scope from the independently pinned live panel and
+    /// display before opening the worker exchange. No caller-provided digest.
+    #[must_use]
+    pub fn matches_backlight_scope(
+        &self,
+        display: &crate::BacklightDisplayReview,
+        kernel: ComponentDigest,
+        sender: &str,
+    ) -> bool {
+        self.permit.backlight().is_some_and(|reservation| {
+            reservation.owner() == display.scope()
+                && reservation.scope() == &display.scope_digest(kernel, sender)
+        })
+    }
+
+    /// Compare the live qualification record to the one committed to the
+    /// dispatch reservation, including its independent recovery channel.
+    #[must_use]
+    pub fn matches_backlight_enrollment(
+        &self,
+        enrollment: &crate::backlight_contract::BacklightEnrollment,
+    ) -> bool {
+        self.permit
+            .backlight()
+            .is_some_and(|reserved| reserved.enrollment() == &enrollment.digest())
+    }
+
+    /// Bounds retained from the reviewed observation. Never accept an
+    /// independently supplied safety minimum at the dispatch boundary.
+    #[must_use]
+    pub fn backlight_bounds(&self) -> Option<(u32, u32)> {
+        Some(self.permit.backlight()?.bounds())
+    }
+
+    /// Only the reserved backlight change has a matching original level
+    /// and signed authority window. This timestamp conveys no permission.
+    #[must_use]
+    pub fn backlight_expiry_for(&self, original: u32, now: u64) -> Option<u64> {
+        self.permit.backlight()?.expiry_for(original, now)
+    }
+
     #[must_use]
     pub fn effect(&self) -> &EffectDescriptor {
         &self.effect
@@ -417,6 +512,16 @@ pub trait AuthorizedEffectExecutor: Debug + Send {
 
 pub trait IndependentManagedVerifier: Debug + Send {
     fn verify_effect(&mut self, effect: &EffectDescriptor) -> Result<VerificationOutcome, String>;
+
+    /// Restart-only observation. Only a backlight verifier can compare
+    /// the authenticated original with a new native acquisition.
+    fn verify_recovered_backlight(
+        &mut self,
+        _effect: &EffectDescriptor,
+        _original: u32,
+    ) -> Result<VerificationOutcome, String> {
+        Err("backlight recovery observation unavailable".into())
+    }
 
     /// Control owns bounded post-dispatch settling. Implementations may request
     /// more than one fresh independent observation for asynchronous native APIs;
@@ -518,7 +623,9 @@ pub fn managed_request_id(
     request: &PlanDesiredStateRequest,
 ) -> Result<RequestId, ManagedLifecycleError> {
     validate_operation_id(operation_id)?;
-    let prefix = if request.provider.as_str() == MANAGED_SESSION_LOCK_PROVIDER {
+    let prefix = if backlight::is_request(request) {
+        backlight::PREFIX
+    } else if request.provider.as_str() == MANAGED_SESSION_LOCK_PROVIDER {
         SESSION_REQUEST_PREFIX
     } else if is_session_transition(request) {
         TRANSITION_REQUEST_PREFIX
@@ -649,10 +756,7 @@ where
             .public_receipt()
     }
 
-    /// Read historical structured intent only after authenticating both the
-    /// journal record and its exact transaction anchor. This method observes
-    /// no current state, creates no approval and cannot dispatch or reprepare.
-    pub fn retained_session_request(
+    fn load_anchored_request(
         &self,
         principal: &AuthenticatedPrincipal,
         request_id: &RequestId,
@@ -661,7 +765,7 @@ where
             .map_err(|error| ManagedLifecycleError::Contract(error.to_string()))?;
         let journal = self.request_journal.as_ref().ok_or_else(|| {
             ManagedLifecycleError::Authority(
-                "S17 requires a durable approved structured request journal".into(),
+                "recovery requires a durable approved structured request journal".into(),
             )
         })?;
         let record = journal
@@ -673,6 +777,19 @@ where
             ));
         }
         let request = crate::retained_request::decode(&record)?;
+        self.authority.assert_request_matches(principal, &request)?;
+        Ok(request)
+    }
+
+    /// Read historical structured intent only after authenticating both the
+    /// journal record and its exact transaction anchor. This method observes
+    /// no current state, creates no approval and cannot dispatch or reprepare.
+    pub fn retained_session_request(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        request_id: &RequestId,
+    ) -> Result<PlanDesiredStateRequest, ManagedLifecycleError> {
+        let request = self.load_anchored_request(principal, request_id)?;
         validate_public_request(&request)?;
         let protective =
             crate::protective_lock_execution::retained_protective_request(principal, &request);
@@ -696,7 +813,6 @@ where
                 "retained request is not owned by this session principal".into(),
             ));
         }
-        self.authority.assert_request_matches(principal, &request)?;
         Ok(request)
     }
 
@@ -782,6 +898,19 @@ where
         verifier: &mut V,
     ) -> Result<ManagedMutationReceipt, ManagedLifecycleError> {
         let request = self.retained_session_request(&principal, request_id)?;
+        let effect = effect_from_request(&request)?;
+        self.recover_observed_request(principal, actor, request, effect, verifier)
+    }
+
+    fn recover_observed_request<V: IndependentManagedVerifier>(
+        &mut self,
+        principal: AuthenticatedPrincipal,
+        actor: Actor,
+        request: PlanDesiredStateRequest,
+        effect: EffectDescriptor,
+        verifier: &mut V,
+    ) -> Result<ManagedMutationReceipt, ManagedLifecycleError> {
+        let request_id = &request.request_id;
         let principal_id = PrincipalId::new(principal.as_str().to_owned())
             .map_err(|error| ManagedLifecycleError::Contract(error.to_string()))?;
         let transaction_id = TransactionId::for_namespace(&principal_id, request_id);
@@ -798,11 +927,42 @@ where
                 "retained request is terminal; no replay is permitted".into(),
             ));
         }
-        let effect = effect_from_request(&request)?;
-        let verification = verifier
-            .verify_effect(&effect)
-            .map_err(ManagedLifecycleError::Verification)?;
+
+        let verification = if backlight::is_request(&request) {
+            let committed = self
+                .authority
+                .backlight_precondition(&principal, &request)?;
+            let digest = crate::durable_authority::digest_request(&request)?;
+            let key = crate::retained_request::backlight_key(&digest)?;
+            let baseline = self
+                .request_journal
+                .as_ref()
+                .ok_or_else(|| {
+                    ManagedLifecycleError::Authority("missing backlight journal".into())
+                })?
+                .load(&principal_id, &key)
+                .map_err(|error| ManagedLifecycleError::Authority(error.to_string()))?;
+            let original = crate::retained_request::backlight_original(
+                &baseline,
+                &principal_id,
+                &digest,
+                &committed,
+            )?;
+            verifier.verify_recovered_backlight(&effect, original)
+        } else {
+            verifier.verify_effect(&effect)
+        }
+        .map_err(ManagedLifecycleError::Verification)?;
         if verification.disposition != VerificationDisposition::Satisfied {
+            if backlight::is_request(&request) && snapshot.state == TransactionState::Indeterminate
+            {
+                self.authority.record_backlight_disagreement(
+                    &mut self.previews,
+                    principal,
+                    actor,
+                    request,
+                )?;
+            }
             return Err(ManagedLifecycleError::Indeterminate(
                 "independent observation did not prove the retained request; no replay was attempted".into()));
         }
@@ -819,6 +979,9 @@ where
                 }
             }
             TransactionState::Verified => {
+                if backlight::is_request(&request) {
+                    self.reconcile(&principal, &actor, &request, &effect, verifier)?;
+                }
                 let verified = self
                     .authority
                     .resume_verified(&principal, &transaction_id)?;
@@ -838,7 +1001,9 @@ where
         self.request_journal
             .as_ref()
             .ok_or_else(|| {
-                ManagedLifecycleError::Authority("S17 journal disappeared during recovery".into())
+                ManagedLifecycleError::Authority(
+                    "request journal disappeared during recovery".into(),
+                )
             })?
             .integrity_check()
             .map_err(|error| ManagedLifecycleError::Authority(error.to_string()))?;
@@ -1063,7 +1228,13 @@ where
         E: AuthorizedEffectExecutor,
         V: IndependentManagedVerifier,
     {
-        validate_public_request(&request)?;
+        let backlight = backlight::is_request(&request);
+        let effect = if backlight {
+            self.backlight_effect(&principal, &request)?
+        } else {
+            validate_public_request(&request)?;
+            effect_from_request(&request)?
+        };
         if let Some(context) = &protective {
             context
                 .require_request(&principal, &actor, &request)
@@ -1081,10 +1252,19 @@ where
         let principal_id = PrincipalId::new(principal.as_str().to_owned())
             .map_err(|error| ManagedLifecycleError::Contract(error.to_string()))?;
         let transaction_id = TransactionId::for_namespace(&principal_id, &request.request_id);
-        let effect = effect_from_request(&request)?;
 
         match self.authority.snapshot(&transaction_id) {
             Ok(_) => {
+                if backlight {
+                    self.authority
+                        .assert_request_matches(&principal, &request)?;
+                    return self.recover_backlight_without_replay(
+                        principal,
+                        actor,
+                        &request.request_id,
+                        verifier,
+                    );
+                }
                 if protective.is_some() {
                     return self.recover_session_request_without_replay(
                         principal,
@@ -1184,6 +1364,7 @@ where
             (candidate, None)
         };
         if request.provider.as_str() == MANAGED_SESSION_LOCK_PROVIDER
+            || backlight
             || is_session_transition(&request)
         {
             let retained = crate::retained_request::encode(principal_id, &request)?;
@@ -1192,11 +1373,24 @@ where
                     "retained request digest drift".into(),
                 ));
             }
-            self.request_journal
-                .as_mut()
-                .ok_or_else(|| {
-                    ManagedLifecycleError::Authority("S17 request journal is unavailable".into())
-                })?
+            let journal = self.request_journal.as_mut().ok_or_else(|| {
+                ManagedLifecycleError::Authority("approved request journal is unavailable".into())
+            })?;
+            if backlight {
+                let baseline = candidate.backlight_baseline(retained.principal().clone())?;
+                journal
+                    .retain(&baseline)
+                    .map_err(|error| ManagedLifecycleError::Authority(error.to_string()))?;
+                let stored = journal
+                    .load(baseline.principal(), baseline.request_id())
+                    .map_err(|error| ManagedLifecycleError::Authority(error.to_string()))?;
+                if stored != baseline {
+                    return Err(ManagedLifecycleError::Authority(
+                        "backlight baseline readback mismatch".into(),
+                    ));
+                }
+            }
+            journal
                 .retain(&retained)
                 .map_err(|error| ManagedLifecycleError::Authority(error.to_string()))?;
         }
@@ -1259,6 +1453,14 @@ where
         }
 
         let verification = verify_after_dispatch(verifier, &effect)?;
+        if backlight && verification.disposition != VerificationDisposition::Satisfied {
+            self.authority.record_backlight_disagreement(
+                &mut self.previews,
+                principal.clone(),
+                actor.clone(),
+                request.clone(),
+            )?;
+        }
         match verification.disposition {
             VerificationDisposition::Satisfied => advance(&mut progress, MutationStage::Verify)?,
             VerificationDisposition::NotSatisfied => {
@@ -1272,6 +1474,7 @@ where
         }
 
         let recovery = if request.provider.as_str() == MANAGED_SESSION_LOCK_PROVIDER
+            || backlight
             || is_session_transition(&request)
         {
             self.authority.recover_indeterminate_without_replay(
@@ -1315,6 +1518,9 @@ where
         let committed = self.authority.commit_verified(&principal, verified)?;
         advance(&mut progress, MutationStage::Commit)?;
         self.authority.integrity_check()?;
+        if backlight {
+            self.audit_backlight_journal()?;
+        }
         advance(&mut progress, MutationStage::Audit)?;
         self.reconcile(&principal, &actor, &request, &effect, verifier)?;
         advance(&mut progress, MutationStage::Reconcile)?;
@@ -1756,11 +1962,14 @@ where
             && approved_challenge.plan_id == refreshed_challenge.plan_id
             && approved_challenge.request_digest == refreshed_challenge.request_digest
             && approved_challenge.resource == refreshed_challenge.resource
+            && approved_challenge.backlight_levels == refreshed_challenge.backlight_levels
+            && approved_challenge.backlight_scope == refreshed_challenge.backlight_scope
             && approved_challenge.change_key == refreshed_challenge.change_key
             && approved_challenge.approval_class == refreshed_challenge.approval_class
             && approved_challenge.desired_value == refreshed_challenge.desired_value
             && approved_challenge.reason == refreshed_challenge.reason
             && review_semantics_unchanged(approved.review(), refreshed.review())
+            && (!backlight::is_request(&request) || refreshed.refreshes_backlight(approved))
             && effect_from_candidate(&refreshed)? == *effect;
         if !semantics_unchanged {
             return Err(ManagedLifecycleError::ApprovalBoundary(
@@ -1775,7 +1984,12 @@ where
         &self,
         request: &PlanDesiredStateRequest,
     ) -> Result<TrustedRiskFloor, ManagedLifecycleError> {
-        let _ = effect_from_request(request)?;
+        if backlight::is_request(request) {
+            self.require_backlight_registration()?;
+            backlight::project(request)?;
+        } else {
+            effect_from_request(request)?;
+        }
         let (registered_id, floor_rule) = registered_route(
             request.provider.as_str(),
             request.observation_capability.as_str(),
@@ -1878,6 +2092,16 @@ where
                     actor.clone(),
                     request.clone(),
                 )
+            } else if backlight::is_request(request) {
+                let (plan, observation) = self.authority.current_candidate(
+                    &mut self.previews,
+                    principal.clone(),
+                    actor.clone(),
+                    request.clone(),
+                )?;
+                self.authority
+                    .check_backlight_scope(principal, request, &plan, &observation)?;
+                Ok((plan, observation))
             } else {
                 self.previews
                     .authority_candidate(principal.clone(), actor.clone(), request.clone())
@@ -2052,6 +2276,15 @@ fn registered_route(
     capability: &str,
     resource: &ResourceId,
 ) -> Result<(&'static str, &'static str), ManagedLifecycleError> {
+    if provider == crate::backlight_contract::PROVIDER
+        && capability == crate::backlight_contract::OBSERVATION
+        && linura_core::BacklightResourceId::from_resource(resource).is_ok()
+    {
+        return Ok((
+            crate::backlight_contract::OPERATION_ID,
+            "operation-registry.backlight.security-sensitive",
+        ));
+    }
     if provider == linura_observation::DISPLAY_RECOVERY_PROVIDER
         && capability == crate::operation_registry::DISPLAY_PREDECESSOR_RETIREMENT_CAPABILITY
     {
@@ -2143,7 +2376,11 @@ fn registered_route(
 fn managed_desired_attribute(
     request: &PlanDesiredStateRequest,
 ) -> Result<(String, String), ManagedLifecycleError> {
-    let _ = effect_from_request(request)?;
+    if backlight::is_request(request) {
+        backlight::project(request)?;
+    } else {
+        effect_from_request(request)?;
+    }
     let (key, value) = request
         .desired_state
         .first_key_value()
@@ -2166,6 +2403,9 @@ fn required_approval_for_request(
         });
     }
     match (request.provider.as_str(), key.as_str(), value.as_str()) {
+        (crate::backlight_contract::PROVIDER, crate::backlight_contract::NATIVE_CHANGE_KEY, _) => {
+            Ok(ApprovalClass::Administrator)
+        }
         (
             linura_observation::DISPLAY_RECOVERY_PROVIDER,
             "restore_original"
@@ -2218,6 +2458,9 @@ fn effect_from_candidate(
         return Err(ManagedLifecycleError::UnsupportedEffect(
             "trusted plan is outside the single systemd active-state capability".into(),
         ));
+    }
+    if subject.provider().as_str() == crate::backlight_contract::PROVIDER {
+        return backlight::reviewed(candidate);
     }
     let change = &subject.changes()[0];
     let expected_key = if subject.provider().as_str()
@@ -2464,6 +2707,16 @@ fn authorized_effect(
     effect: EffectDescriptor,
     permit: DispatchPermit,
 ) -> Result<AuthorizedEffect, ManagedLifecycleError> {
+    // ExecutionBinding correlates the supplied effect. For a backlight
+    // reservation, first compare it to the plan that actually won the CAS.
+    if !match permit.backlight() {
+        Some(reservation) => reservation.matches(&effect),
+        None => effect.provider.as_str() != crate::backlight_contract::PROVIDER,
+    } {
+        return Err(ManagedLifecycleError::UnsupportedEffect(
+            "effect differs from the reserved backlight plan".into(),
+        ));
+    }
     let binding = ExecutionBinding::new(
         permit.transaction_id().as_str(),
         permit.generation(),
@@ -2503,7 +2756,9 @@ fn validate_operation_id(operation_id: &str) -> Result<(), ManagedLifecycleError
 fn validate_request_identity(
     request: &PlanDesiredStateRequest,
 ) -> Result<(), ManagedLifecycleError> {
-    let prefix = if request.provider.as_str() == MANAGED_SESSION_LOCK_PROVIDER {
+    let prefix = if backlight::is_request(request) {
+        backlight::PREFIX
+    } else if request.provider.as_str() == MANAGED_SESSION_LOCK_PROVIDER {
         SESSION_REQUEST_PREFIX
     } else if is_session_transition(request) {
         TRANSITION_REQUEST_PREFIX
@@ -2698,7 +2953,9 @@ fn receipt(context: ReceiptContext<'_>) -> ManagedMutationReceipt {
     } = context;
     let transition = effect.provider.as_str() == MANAGED_SESSION_TRANSITION_PROVIDER
         && effect.operation == "execute-session-transition";
-    let change_key = if transition {
+    let change_key = if effect.provider.as_str() == crate::backlight_contract::PROVIDER {
+        crate::backlight_contract::NATIVE_CHANGE_KEY
+    } else if transition {
         "completed"
     } else if effect.provider.as_str() == MANAGED_SESSION_LOCK_PROVIDER {
         "secure"
@@ -2908,6 +3165,32 @@ mod tests {
         request.request_id = managed_request_id("test-operation", &request)
             .unwrap_or_else(|error| unreachable!("{error}"));
         request
+    }
+
+    #[test]
+    fn proposed_backlight_cannot_enter_the_live_managed_effect_factory() {
+        let mut request = request("systemd:unit:linura-managed-example.service", "active");
+        request.provider = ProviderId::new(crate::backlight_contract::PROVIDER)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        request.observation_capability = CapabilityId::new(crate::backlight_contract::OBSERVATION)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        request.resource = ResourceId::new(
+            "backlight:physical:abcd1234-1234-4567-89ab-0123456789ab:1000:c2:42:98765432-1234-4567-89ab-0123456789ab"
+        ).unwrap_or_else(|e| unreachable!("{e}"));
+        request.desired_state = BTreeMap::from([("native_value".into(), "50".into())]);
+        assert!(matches!(
+            effect_from_request(&request),
+            Err(ManagedLifecycleError::UnsupportedEffect(_))
+        ));
+        assert!(matches!(
+            effect_from_parts(
+                request.provider,
+                request.observation_capability.as_str(),
+                request.resource,
+                &request.desired_state
+            ),
+            Err(ManagedLifecycleError::UnsupportedEffect(_))
+        ));
     }
 
     #[test]

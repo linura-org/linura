@@ -652,7 +652,7 @@ int main(int argc, char **argv)
         if (xml.name() == QLatin1String("annotation"))
             annotations++;
     }
-    assert(!xml.hasError() && methods == 50 && signals == 1 && annotations == 3);
+    assert(!xml.hasError() && methods == 51 && signals == 1 && annotations == 3);
     assert(introspection.contains(QStringLiteral("DispatchPreparedSuccessorDisplay")));
     for (const char *method :
          {"ArmDisplayApproval", "DisplayApprovalReady", "ConsumeDisplayApproval",
@@ -682,6 +682,7 @@ int main(int argc, char **argv)
     assert(introspection.contains(QStringLiteral("RetireKeptPredecessor")));
     assert(introspection.contains(QStringLiteral("ObserveNativeDisplayCurrent")));
     assert(introspection.contains(QStringLiteral("RetainedVerifiedRelease")));
+    assert(introspection.contains(QStringLiteral("ObserveBacklightOwner")));
     assert(introspection.contains(QStringLiteral("(sssssssu)")) &&
            introspection.contains(QStringLiteral("(sbt)")));
     NativeEndpoint::registerWireTypes();
@@ -712,6 +713,8 @@ int main(int argc, char **argv)
                QMetaType::fromType<NativeDisplayAttemptQueryWire>())) == "(sssst)");
     assert(QByteArray(QDBusMetaType::typeToSignature(
                QMetaType::fromType<NativeDisplayAttemptObservationWire>())) == "(sssttub)");
+    assert(QByteArray(QDBusMetaType::typeToSignature(
+               QMetaType::fromType<NativeBacklightOwnerWire>())) == "(stssttb)");
     NativeApprovalWire scope{QStringLiteral("session:lock:abcd1234-1234-4567-89ab-0123456789ab:"
                                             "1000:2:42:98765432-1234-4567-89ab-0123456789ab:1"),
                              QStringLiteral("unix:uid:1000"),
@@ -745,6 +748,21 @@ int main(int argc, char **argv)
     const auto displayTopology =
         QStringLiteral("display:topology:abcd1234-1234-4567-89ab-0123456789ab:1000:2:42:seat0:"
                        "33333333-3333-4333-8333-333333333333:3");
+    auto backlight = scope;
+    backlight.purpose = 16;
+    backlight.request = backlight.plan = QStringLiteral("request:v010:backlight:runtime-component");
+    const auto backlightMaterial =
+        QStringLiteral("LNBL-REVIEW:1\nbacklight:physical:abcd1234-1234-4567-89ab-0123456789ab:"
+                       "1000:2:42:44444444-4444-4444-8444-444444444444\n") +
+        displayTopology + QStringLiteral("\n7\n70\n50\n10\n100");
+    assert(!backlight.scope());
+    assert(backlight.displayScope(backlightMaterial, QStringLiteral("Reduce glare"), 1000, 1000));
+    assert(!displayApproval.displayScope(backlightMaterial, QStringLiteral("Reduce glare"), 1000,
+                                         1000));
+    assert(!backlight.displayScope(backlightMaterial + QLatin1Char('\n'),
+                                   QStringLiteral("Reduce glare"), 1000, 1000));
+    assert(!backlight.displayScope(QString(NativeBacklightReview::MaxBytes + 1, QLatin1Char('a')),
+                                   QStringLiteral("Reduce glare"), 1000, 1000));
     const auto baseline = QStringLiteral("LNDL:1;") + displayTopology +
                           QStringLiteral(";1:2:enabled:1920:1080:60000:1000:0:0:0:-;");
     const auto desired = QStringLiteral("LNDL:1;") + displayTopology +
@@ -887,6 +905,33 @@ int main(int argc, char **argv)
            attemptDecoded.transaction == attemptObserved.transaction &&
            attemptDecoded.deadlineUnixMs == 25000 && attemptDecoded.sampledBootMs == 12345 &&
            attemptDecoded.phase == 2 && attemptDecoded.secure);
+    // A different user, generation, forged format, future/expired sample
+    // and zero timestamp cannot represent a fresh protected worker proof.
+    assert(NativeBacklightOwnerSample::displayIdle(nullptr, false, false));
+    assert(!NativeBacklightOwnerSample::displayIdle(nullptr, true, false));
+    assert(!NativeBacklightOwnerSample::displayIdle(nullptr, false, true));
+    assert(!NativeBacklightOwnerSample::displayIdle(nullptr, true, true));
+    NativeBacklightOwnerWire worker{
+        scope.resource, 12345, displayObserved.compositor, displayObserved.seat, 7, 42, true};
+    const auto workerWire =
+        qdbus_cast<NativeBacklightOwnerWire>(roundTrip(QVariant::fromValue(worker)));
+    assert(workerWire.sessionLock == worker.sessionLock && workerWire.sampledBootMs == 12345);
+    assert(workerWire.freshAtBootMs(12345) && workerWire.freshAtBootMs(14344));
+    assert(!workerWire.freshAtBootMs(14345) && !workerWire.freshAtBootMs(12344));
+    assert(workerWire.compositor == displayObserved.compositor &&
+           workerWire.seat == displayObserved.seat && workerWire.topologyGeneration == 7 &&
+           workerWire.securityEpoch == 42 && workerWire.secure);
+    worker.securityEpoch = 0;
+    assert(!worker.freshAtBootMs(12345));
+    worker = workerWire;
+    worker.topologyGeneration = 0;
+    assert(!worker.freshAtBootMs(12345));
+    worker = workerWire;
+    worker.sampledBootMs = 0;
+    assert(!worker.freshAtBootMs(12345));
+    worker = workerWire;
+    worker.sessionLock = QStringLiteral("session:lock:untrusted");
+    assert(!worker.freshAtBootMs(12345));
 
     const auto suffix = scope.resource.mid(qsizetype(sizeof("session:lock:") - 1));
     for (const auto &action : {"suspend", "reboot", "power-off", "logout"}) {

@@ -132,3 +132,23 @@ fn polkit_launch_cannot_substitute_image_argv_pid_or_finished_generation() {
     service.insert("MainPID".into(), owned(43_u32));
     assert!(bind(&unit, &service).is_err());
 }
+
+#[test]
+fn backlight_requires_the_pinned_noninteractive_challenge() -> zbus::Result<()> {
+    let call = zbus::Message::method_call("/org/linura/Test", "Probe")?.build(&())?;
+    for (authorized, challenge) in [(false, true), (false, false), (true, false), (true, true)] {
+        let reply = zbus::Message::method_return(&call.header())?
+            .sender(":1.57")?
+            .build(&((authorized, challenge, HashMap::<String, String>::new()),))?;
+        assert_eq!(
+            require_challenge_reply(&reply, ":1.57").is_ok(),
+            !authorized && challenge
+        );
+        assert!(require_challenge_reply(&reply, ":1.58").is_err());
+    }
+    let wrong = zbus::Message::method_return(&call.header())?
+        .sender(":1.57")?
+        .build(&(false, true))?;
+    assert!(require_challenge_reply(&wrong, ":1.57").is_err());
+    Ok(())
+}

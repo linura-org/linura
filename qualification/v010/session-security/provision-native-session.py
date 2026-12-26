@@ -502,7 +502,85 @@ def wait_for_s21_authority_interface() -> None:
     raise RuntimeError(f"S21 qualification authority did not register in time\n{state}")
 
 
-def provision(*, s21_display: bool = False) -> None:
+BACKLIGHT_STAGE = Path("/opt/linura-s21-backlight")
+BACKLIGHT_LIB = Path("/usr/lib/linura")
+BACKLIGHT_NAMES = ("linura-backlight-worker", "linura-backlight-probe")
+
+
+def backlight_digest(image: Path) -> str:
+    require_root_file(image)
+    if not 0 < image.stat().st_size <= 134217728:
+        raise RuntimeError("backlight image exceeds package bound")
+    with image.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def staged_backlight_digest(name: str) -> str:
+    manifest = BACKLIGHT_STAGE / (name + ".sha256")
+    require_root_file(manifest)
+    with manifest.open("rb") as stream:
+        raw = stream.read(66)
+    if not re.fullmatch(rb"[0-9a-f]{64}\n", raw):
+        raise RuntimeError("invalid backlight package binding")
+    expected = raw[:-1].decode("ascii")
+    if expected == "0" * 64 or backlight_digest(BACKLIGHT_STAGE / name) != expected:
+        raise RuntimeError("backlight release image differs from runner")
+    return expected
+
+
+def installed_backlight_entry() -> dict[str, str]:
+    digests = {}
+    for name in BACKLIGHT_NAMES:
+        image = BACKLIGHT_LIB / name
+        expected = staged_backlight_digest(name)
+        if backlight_digest(image) != expected:
+            raise RuntimeError("installed backlight release differs from runner")
+        metadata = image.stat()
+        worker = name == "linura-backlight-worker"
+        if stat.S_IMODE(metadata.st_mode) != (0o2755 if worker else 0o755) or (
+            (metadata.st_gid != 0) != worker
+        ):
+            raise RuntimeError("unexpected installed backlight credentials")
+        digests[name] = expected
+    return digests
+
+
+def install_backlight_entry() -> None:
+    require_disposable_guest()
+    hook = SOURCE_ROOT / "packaging/backlight/install-secure-entry.sh"
+    helper = (
+        SOURCE_ROOT / "qualification/v010/session-security/probe-backlight-login.py"
+    )
+    require_root_file(hook)
+    require_root_file(helper)
+    config = Path("/etc/linura-qualification/s17-hyprland.conf")
+    require_root_file(config)
+    digests = {name: staged_backlight_digest(name) for name in BACKLIGHT_NAMES}
+    for name, expected in digests.items():
+        dest = BACKLIGHT_LIB / name
+        with (BACKLIGHT_STAGE / name).open("rb") as src, dest.open("xb") as target:
+            shutil.copyfileobj(src, target)
+        dest.chmod(0o755)
+        if backlight_digest(dest) != expected:
+            raise RuntimeError("backlight staging copy changed")
+    manifest = BACKLIGHT_LIB / "linura-backlight-worker.sha256"
+    with manifest.open("x", encoding="ascii") as output:
+        output.write(digests["linura-backlight-worker"] + "\n")
+    manifest.chmod(0o644)
+    subprocess.run(
+        ["/usr/bin/bash", "--noprofile", "--norc", str(hook)],
+        cwd="/",
+        env={"PATH": "/usr/bin"},
+        stdin=subprocess.DEVNULL,
+        timeout=15,
+        check=True,
+    )
+    installed_backlight_entry()
+    with config.open("a", encoding="ascii") as stream:
+        stream.write(f"\nexec-once = /usr/bin/python3 -I -S {helper}\n")
+
+
+def provision(*, s21_display: bool = False, backlight_absence: bool = False) -> None:
     require_disposable_guest()
     candidate, candidate_metadata = display_candidate()
     # Reuse the actual image asset graph instead of a looser qualification-only
@@ -654,6 +732,8 @@ def provision(*, s21_display: bool = False) -> None:
             Path("/etc/systemd/system"),
             (fixtures / "linura-s17-session.service").read_bytes(),
         )
+    elif backlight_absence:
+        install_backlight_entry()
     subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=15)
     # Wait for the bus's policy reload acknowledgement before any native
     # startup RPC. An asynchronous service reload can race the new allow rule.
@@ -695,13 +775,15 @@ def provision(*, s21_display: bool = False) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--backlight-absence", action="store_true")
+    mode.add_argument(
         "--s21-display",
         action="store_true",
         help="use the staged exact-source S21 authority in this disposable guest",
     )
     arguments = parser.parse_args()
-    provision(s21_display=arguments.s21_display)
+    provision(**vars(arguments))
 
 
 if __name__ == "__main__":

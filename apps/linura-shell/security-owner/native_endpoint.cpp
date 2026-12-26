@@ -30,6 +30,35 @@ bool NativeLockObservationWire::freshAtBootMs(quint64 now) const
            now >= sampledBootMs && now - sampledBootMs < 2'000U;
 }
 
+bool NativeBacklightOwnerWire::freshAtBootMs(quint64 now) const
+{
+    return NativeLockIdentity::parse(sessionLock).has_value() && sampledBootMs != 0 &&
+           !compositor.isEmpty() && !seat.isEmpty() && topologyGeneration != 0 &&
+           topologyGeneration != std::numeric_limits<quint64>::max() && securityEpoch != 0 &&
+           securityEpoch != std::numeric_limits<quint64>::max() && now >= sampledBootMs &&
+           now - sampledBootMs < 2'000U;
+}
+
+QDBusArgument &operator<<(QDBusArgument &wire, const NativeBacklightOwnerWire &observation)
+{
+    wire.beginStructure();
+    wire << observation.sessionLock << observation.sampledBootMs << observation.compositor
+         << observation.seat << observation.topologyGeneration << observation.securityEpoch
+         << observation.secure;
+    wire.endStructure();
+    return wire;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &wire, NativeBacklightOwnerWire &observation)
+{
+    wire.beginStructure();
+    wire >> observation.sessionLock >> observation.sampledBootMs >> observation.compositor >>
+        observation.seat >> observation.topologyGeneration >> observation.securityEpoch >>
+        observation.secure;
+    wire.endStructure();
+    return wire;
+}
+
 bool NativePowerPermissionWire::freshAtBootMs(quint64 now) const
 {
     const auto transition = NativeTransitionIdentity::parse(resource);
@@ -77,13 +106,14 @@ std::optional<NativeApprovalScope> NativeApprovalWire::displayScope(const QStrin
                                                                     quint64 deadlineUnixMs,
                                                                     quint64 deadlineBootMs) const
 {
-    const auto maximum = purpose == 15   ? NativeKeptPredecessorReview::MaxBytes
+    const auto maximum = purpose == 16   ? NativeBacklightReview::MaxBytes
+                         : purpose == 15 ? NativeKeptPredecessorReview::MaxBytes
                          : purpose == 14 ? 16 * 1024
                          : purpose == 12 ? 14 * 1024
                          : purpose == 11 ? 12 * 1024
                          : purpose == 13 ? 6 * 1024
                                          : 4096;
-    if ((purpose != 8 && (purpose < 11 || purpose > 15)) || material.size() > maximum ||
+    if ((purpose != 8 && (purpose < 11 || purpose > 16)) || material.size() > maximum ||
         reason.size() > 2048 || principal.size() > 64 || request.size() > 128 || plan.size() > 128)
         return std::nullopt;
     const auto lock = NativeLockIdentity::parse(resource);
@@ -220,6 +250,7 @@ void NativeEndpoint::registerWireTypes()
     qDBusRegisterMetaType<NativePreparedDisplayObservationWire>();
     qDBusRegisterMetaType<NativeDisplayAttemptQueryWire>();
     qDBusRegisterMetaType<NativeDisplayAttemptObservationWire>();
+    qDBusRegisterMetaType<NativeBacklightOwnerWire>();
 }
 bool NativeEndpoint::ArmApproval(const NativeApprovalWire &wire)
 {
@@ -939,6 +970,32 @@ bool NativeEndpoint::DispatchPreparedLock(const QString &resource, bool secure)
 {
     const auto lock = NativeLockIdentity::parse(resource);
     return calledFromDBus() && lock && runtime_.dispatchPrepared(message(), *lock, secure);
+}
+
+NativeBacklightOwnerWire NativeEndpoint::ObserveBacklightOwner()
+{
+    if (calledFromDBus()) {
+        const auto sampled = bootMilliseconds();
+        // Actual incoming D-Bus message, not a caller-supplied identity. The
+        // protected owner independently authenticates the supervised Control
+        // sender, live session and non-dumpable secure-exec state.
+        const auto worker = runtime_.observeBacklightOwner(message());
+        const auto completed = bootMilliseconds();
+        if (sampled && worker && completed) {
+            NativeBacklightOwnerWire observation{worker->resource,
+                                                 *sampled,
+                                                 worker->compositor,
+                                                 worker->seat,
+                                                 worker->topologyGeneration,
+                                                 worker->securityEpoch,
+                                                 worker->secure};
+            if (observation.freshAtBootMs(*completed))
+                return observation;
+        }
+        sendErrorReply(QStringLiteral("org.linura.Private.NativeUnavailable"),
+                       QStringLiteral("Protected backlight user-session proof unavailable"));
+    }
+    return {}; // No positive proof on a disconnected or unauthenticated call.
 }
 
 NativePowerPermissionWire NativeEndpoint::ObservePowerPermission(const QString &resource)

@@ -1,5 +1,11 @@
 #![forbid(unsafe_code)]
 
+mod backlight_resource;
+pub use backlight_resource::{
+    BACKLIGHT_RESOURCE_PREFIX, BacklightDeviceGeneration, BacklightDisplayScope,
+    BacklightResourceError, BacklightResourceId,
+};
+
 mod display_adoption;
 mod display_intent;
 mod display_layout;

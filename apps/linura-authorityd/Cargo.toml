@@ -8,7 +8,7 @@ repository.workspace = true
 
 [features]
 default = []
-s21-display-qualification = ["dep:rustix", "dep:sha2", "linura-dbus/s21-display-qualification"]
+s21-display-qualification = ["dep:sha2", "linura-dbus/s21-display-qualification"]
 v09-migration-qualification = [
     "dep:linura-intent",
     "dep:linura-library",
@@ -17,6 +17,9 @@ v09-migration-qualification = [
 ]
 
 [dependencies]
+async-io = "2.6"
+futures-lite = "2.6"
+serde = "1.0"
 linura-control = { path = "../../crates/linura-control" }
 linura-core = { path = "../../crates/linura-core" }
 linura-intent = { path = "../../crates/linura-intent", optional = true }
@@ -35,9 +38,12 @@ linura-protocol = { path = "../../crates/linura-protocol" }
 linura-provider-sdk = { path = "../../crates/linura-provider-sdk" }
 linura-transaction = { path = "../../crates/linura-transaction" }
 linura-verifier-systemd = { path = "../../verifiers/linura-verifier-systemd" }
-rustix = { version = "1.1", features = ["fs"], optional = true }
+rustix = { version = "1.1", features = ["fs", "process", "time"] }
 sha2 = { version = "0.11", optional = true }
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+
+[dev-dependencies]
+linura-control = { path = "../../crates/linura-control", features = ["s21-backlight-storage-fixture"] }
 
 [[bin]]
 name = "linura-migrations-qualification"

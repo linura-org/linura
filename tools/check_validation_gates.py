@@ -1317,6 +1317,7 @@ def dynamic_shell_execution(
 # definition. Adding an invocation or changing a variable invalidates review.
 REVIEWED_SHELL_EXECUTION = {
     # Fixed package-only commands and local account parsers, no runtime caller inputs.
+    "packaging/backlight/install-secure-entry.sh": "63a6682aed4b53201fce95e9d395ee12089fd961f4bf9d1c48e1b8a61e3486f1",
     "packaging/hyprland-display/install-secure-entry.sh": "99b79bc2be6878ffac5f122a5950c82c238e4f3c4c82b80896a2c761aadde035",
     # Qualification entrypoints retain their exact reviewed guest commands,
     # recorder paths and callback helpers. Here-doc data is conservatively

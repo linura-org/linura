@@ -1,5 +1,6 @@
 //! Request construction shared by the Authority process and its fault matrix.
-//! This code has no access to the native channel and cannot grant approval.
+//! Display request construction cannot grant approval. The separate backlight
+//! adapter requires a protected original-user invocation.
 #![forbid(unsafe_code)]
 
 use linura_control::{ManagedApprovalChallenge, ManagedApprovalClass};
@@ -63,3 +64,8 @@ pub fn display_request(
     )
     .map(Some)
 }
+
+/// Original-session ports gated on registration and physical qualification.
+pub mod backlight_handoff;
+pub mod display_approval;
+pub mod original_user_backlight;

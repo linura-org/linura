@@ -799,3 +799,229 @@ fn preview_uses_canonical_planner_and_coordinator_without_dispatch_authority() {
             .is_err()
     );
 }
+
+impl Fixture {
+    fn backlight_scope(&self) -> linura_core::BacklightDisplayScope {
+        linura_core::BacklightDisplayScope {
+            lock: id(SessionLockId::from_resource(&self.locker.resource)),
+            topology: self.desired.topology().clone(),
+            secure: self.locker.attributes["secure"] == ObservedValue::Bool(true),
+            security_epoch: 7,
+        }
+    }
+
+    fn backlight_review(
+        &self,
+        panel: usize,
+        now: u64,
+    ) -> Result<crate::BacklightDisplayReview, DisplaySafetyError> {
+        crate::BacklightDisplayReview::review(
+            &self.principal,
+            self.backlight_scope(),
+            self.desired.outputs()[panel].output().clone(),
+            &self.display,
+            &self.session,
+            &self.locker,
+            now,
+        )
+    }
+
+    fn backlight_baseline() -> Self {
+        let mut f = Self::new();
+        f.locker
+            .attributes
+            .insert("secure".into(), ObservedValue::Bool(false));
+        f.locker
+            .attributes
+            .insert("covered_outputs".into(), ObservedValue::Text(String::new()));
+        let facts = id(DisplayObservationFacts::from_envelope(
+            &f.display,
+            f.desired.topology(),
+            1100,
+        ));
+        let metadata = facts
+            .inventory()
+            .outputs()
+            .iter()
+            .enumerate()
+            .map(|(i, output)| {
+                (
+                    output.clone(),
+                    id(linura_observation::DisplayRecoveryMetadata::new(
+                        false,
+                        "a".repeat(64),
+                        format!("{:064x}", i + 1),
+                    )),
+                )
+            })
+            .collect();
+        f.display.attributes = id(linura_observation::display_recovery_observation_attributes(
+            facts.inventory(),
+            facts.capabilities(),
+            facts.layout(),
+            facts.powered_outputs(),
+            &metadata,
+        ));
+        f
+    }
+}
+
+#[test]
+fn backlight_requires_the_specific_powered_panel_and_full_lock_coverage() {
+    let mut f = Fixture::new();
+    let review = id(f.backlight_review(0, 1200));
+    assert!(review.check_handoff_scope(review.scope(), 1201).is_err());
+    f.display
+        .attributes
+        .insert("output.0.powered".into(), ObservedValue::Bool(false));
+    assert_eq!(
+        f.backlight_review(0, 1200).err(),
+        Some(DisplaySafetyError::NoVisibleRecoveryOutput)
+    );
+    assert!(f.backlight_review(1, 1200).is_ok());
+    f.locker
+        .attributes
+        .insert("covered_outputs".into(), ObservedValue::Text("7:9".into()));
+    assert!(f.backlight_review(1, 1200).is_err());
+    let mut f = Fixture::backlight_baseline();
+    f.session
+        .attributes
+        .insert("seat".into(), ObservedValue::Text("seat1".into()));
+    assert!(f.backlight_review(0, 1200).is_err());
+}
+
+#[test]
+fn backlight_handoff_and_readback_reject_replacement_expiry_and_stale_sources() {
+    let mut f = Fixture::backlight_baseline();
+    let before = id(f.backlight_review(0, 1200));
+    let scope = before.scope();
+    assert!(before.check_handoff_scope(scope, 1200).is_ok());
+    for expired in [1199, 3000, u64::MAX] {
+        assert!(before.check_handoff_scope(scope, expired).is_err());
+    }
+    let mut replaced = scope.clone();
+    replaced.security_epoch += 1;
+    assert!(before.check_handoff_scope(&replaced, 1201).is_err());
+    replaced = scope.clone();
+    replaced.lock = id(SessionLockId::new(
+        scope.lock.epoch().clone(),
+        scope.lock.security_owner_invocation().clone(),
+        4,
+    ));
+    assert!(before.check_handoff_scope(&replaced, 1201).is_err());
+    assert!(before.verify_after(&before, 1300).is_err());
+    for env in [&mut f.display, &mut f.session, &mut f.locker] {
+        env.sequence += 1;
+        env.observed_at_unix_ms = 1301;
+    }
+    let kernel = linura_provider_sdk::ComponentDigest::from_bytes([1; 32]);
+    let other = linura_provider_sdk::ComponentDigest::from_bytes([2; 32]);
+    let digest = before.scope_digest(kernel, ":1.7");
+    assert_eq!(
+        digest,
+        id(f.backlight_review(0, 1400)).scope_digest(kernel, ":1.7")
+    );
+    assert_ne!(
+        digest,
+        id(f.backlight_review(1, 1400)).scope_digest(kernel, ":1.7")
+    );
+    assert_ne!(digest, before.scope_digest(kernel, ":1.8"));
+    assert_ne!(digest, before.scope_digest(other, ":1.7"));
+    assert!(
+        before
+            .verify_after(&id(f.backlight_review(0, 1400)), 1300)
+            .is_ok()
+    );
+    assert!(
+        before
+            .verify_after(&id(f.backlight_review(1, 1400)), 1300)
+            .is_err()
+    );
+    for i in 0..3 {
+        let mut stale = f.clone();
+        [&mut stale.display, &mut stale.session, &mut stale.locker][i].observed_at_unix_ms = 1300;
+        assert!(
+            before
+                .verify_after(&id(stale.backlight_review(0, 1400)), 1300)
+                .is_err()
+        );
+        let mut reused = f.clone();
+        [&mut reused.display, &mut reused.session, &mut reused.locker][i].sequence = 1;
+        assert!(
+            before
+                .verify_after(&id(reused.backlight_review(0, 1400)), 1300)
+                .is_err()
+        );
+    }
+    f.display
+        .attributes
+        .insert("output.1.powered".into(), ObservedValue::Bool(false));
+    assert!(
+        before
+            .verify_after(&id(f.backlight_review(0, 1400)), 1300)
+            .is_err()
+    );
+}
+
+#[test]
+fn backlight_query_never_retries_or_renews_a_failed_probe() {
+    let mut f = Fixture::backlight_baseline();
+    let now = id(u64::try_from(
+        id(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)).as_millis(),
+    ));
+    for env in [&mut f.display, &mut f.session, &mut f.locker] {
+        env.observed_at_unix_ms = now;
+    }
+    let scope = f.backlight_scope();
+    for change in [false, true] {
+        let mut calls = 0;
+        let result = crate::BacklightDisplayReview::query(
+            &f.principal,
+            &scope.lock,
+            |_| {
+                calls += 1;
+                let mut active = scope.clone();
+                if change && calls == 2 {
+                    active.security_epoch += 1;
+                }
+                Ok(active)
+            },
+            |_, _| Ok(()),
+            |_, _| {
+                Ok((
+                    f.display.clone(),
+                    f.locker.clone(),
+                    f.desired.outputs()[0].output().clone(),
+                ))
+            },
+            |_| Ok(f.session.clone()),
+            || Ok(std::time::Duration::from_secs(2)),
+        );
+        assert_eq!(result.is_err(), change);
+        assert_eq!(calls, 2);
+    }
+    assert!(
+        crate::BacklightDisplayReview::query::<()>(
+            &f.principal,
+            &scope.lock,
+            |_| unreachable!("no owner after expiry"),
+            |_, _| unreachable!(),
+            |_, _| unreachable!(),
+            |_| unreachable!(),
+            || Ok(std::time::Duration::ZERO)
+        )
+        .is_err()
+    );
+    assert!(
+        crate::BacklightDisplayReview::query::<()>(
+            &f.principal,
+            &scope.lock,
+            |_| Ok(scope.clone()),
+            |_, _| Err("unavailable".into()),
+            |_, _| unreachable!(),
+            |_| unreachable!(),
+            || Ok(std::time::Duration::from_secs(2))
+        )
+        .is_err()
+    );
+}

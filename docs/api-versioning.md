@@ -112,6 +112,18 @@ native protection assertion. The method is not a generic configuration/apply
 surface, does not activate automatic locking, and remains Experimental pending
 completion of S17's managed protective route and native qualification.
 
+The Experimental `GetOwnNativeBacklightCandidate` method is a read-only
+own-session diagnostic with no request arguments and one `(ssuuu)` reply:
+session resource, native device name, maximum, requested and actual native
+brightness. Its transport retains the original unique sender and PID separately
+from provenance, with the authenticated bus GUID. A bus restart cannot reuse
+that sender on a different bus generation. The native probe requires broker-provided live `ProcessFD`,
+matching UID/PID and the exact active local Wayland session epoch; unsupported
+broker/kernel evidence fails closed. The acquisition, native reads and final
+identity checks share one original suspend-inclusive two-second deadline.
+This reply has no timestamp, approval, protected worker proof or executable
+brightness permission. No wire compatibility shim or production write is added.
+
 ### Executor.Systemd1
 
 `org.linura.Executor.Systemd1` is Experimental but is a privileged internal/executor contract, not the public policy authority surface. Its stability entry permits coherent pre-1.0 evolution, subject to privilege/security review and live-introspection/checked-XML consistency.
@@ -623,3 +635,56 @@ the retained checkpoint or relabel its historical validity as fresh. All Rust
 exports/consumers move together. The new Linura-owned evidence record invokes
 no external effect, changes no existing journal payload, creates no Stable
 compatibility shim and enables no public display mutation or terminal commit.
+
+### Experimental backlight observation
+
+The private SecurityOwner1 method `ObserveBacklightOwner` takes no input
+and returns one `(stssttb)` structure with lock resource, sample BOOTTIME
+in milliseconds, compositor invocation, seat, topology generation, security
+epoch and secure coverage. Control and the supervised owner must upgrade
+together. A partial reply fails closed. Authority1 retains its read-only
+`(ssuuu)` diagnostic and can report unavailable when the exact active panel
+cannot be correlated. Neither reply conveys permission to write.
+
+The private Experimental socket and identification exchange use v4. A
+panel reservation uses v2 and the distinct dispatch purpose uses v1.
+Only the private empty-inventory command advances to v5. It requires a
+noninteractive Polkit challenge result and one purpose-bound release for
+a fresh read. The no-input Authority1 diagnostic keeps its existing signature.
+The native backlight invocation now derives its approval port internally.
+Deploy Control and the worker together. The old identity and review packets
+cannot complete a dispatch. The worker's `serve_panel` replaces
+`review_panel` and verifies the Control socket UID and PID against the
+Authority1 broker owner. Only the worker can construct the private native
+attempt or call its one-shot dispatch method.
+
+The private protected approval protocol adds owner purpose 16 and
+compositor purpose 8 for `org.linura.authority.set-backlight`. The two
+endpoints, Control and the action policy upgrade together. A layout
+approval cannot answer this challenge. Unknown purposes fail closed.
+
+### Proposed physical backlight resource
+
+The Experimental, unregistered S21-3 backlight contract uses one exact resource
+shape: `backlight:physical:<boot-uuid>:<uid>:<session>:<created-monotonic-us>:<device-generation-uuid>`.
+`BacklightResourceId` validates the existing canonical `SessionEpoch`, a valid
+non-root UID and a nonzero canonical generation UUID. Earlier development
+examples with an arbitrary suffix were never qualified executable resources and
+receive no compatibility alias. A syntactically valid UUID does not attest a
+physical device; the future trusted inventory must independently establish
+non-reused lineage and bind seat, provider invocation, qualification revision
+and native bounds in canonical observation/plan evidence.
+
+The gated Control route uses a write-once journal companion keyed by the
+canonical request digest under `request:v010:backlight-baseline:`. The
+`linura.control.backlight-baseline.v1` material commits the safety digest
+and original native level as the transaction precondition. Restart requires
+this record before verification. No previously registered route reads this
+namespace. The generic desired request and storage schema are unchanged.
+
+The proposed fixed effect data contains only the exact resource and native value.
+Risk review, administrator approval and a descriptor grant no dispatch authority:
+the live registry and sealed managed route remain disabled. Backlight durable
+recovery permits only observe-only resolution; approval-based reprepare is
+rejected without resetting the consumed attempt. No existing persisted format,
+registered operation, public D-Bus shape or Stable contract changes.

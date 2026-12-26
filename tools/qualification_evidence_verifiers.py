@@ -49,7 +49,7 @@ def _required_match(value: re.Match[str] | None, message: str) -> re.Match[str]:
     return value
 
 
-def _stable_bytes(path: Path) -> bytes:
+def _stable_bytes(path: Path, *, limit: int | None = None) -> bytes:
     _require(hasattr(os, "O_NOFOLLOW"), "no-follow file opens are unavailable")
     flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     try:
@@ -62,9 +62,17 @@ def _stable_bytes(path: Path) -> bytes:
         before = os.fstat(descriptor)
         _require(stat.S_ISREG(before.st_mode), f"verifier input is not regular: {path}")
         _require(before.st_nlink == 1, f"verifier input must have one link: {path}")
+        if limit is not None:
+            _require(0 < before.st_size <= limit, "verifier input exceeds limit")
         chunks: list[bytes] = []
+        total = 0
         while True:
-            chunk = os.read(descriptor, 1024 * 1024)
+            budget = (
+                1024 * 1024 if limit is None else min(1024 * 1024, limit + 1 - total)
+            )
+            chunk = os.read(descriptor, budget)
+            total += len(chunk)
+            _require(limit is None or total <= limit, "verifier read exceeds limit")
             if not chunk:
                 break
             chunks.append(chunk)
@@ -1520,6 +1528,176 @@ def _verify_v09(
     )
 
 
+def _verify_backlight_absence(bundle: Path, artifacts: dict[str, Any]) -> None:
+    """Replay only the installed no-panel probe. Nothing here proves a write."""
+
+    def read(name: str, limit: int) -> str:
+        path = _bundle_file(bundle, name)
+        data = _stable_bytes(path, limit=limit)
+        _require(
+            artifacts.get(name)
+            == {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)},
+            "unbound backlight evidence",
+        )
+        try:
+            return data.decode("utf-8")
+        except UnicodeError as exc:
+            raise VerificationError("invalid backlight evidence encoding") from exc
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj = dict(pairs)
+        _require(len(obj) == len(pairs), "duplicate backlight evidence key")
+        return obj
+
+    def decode(text: str) -> dict[str, Any]:
+        try:
+            return _required_object(
+                json.loads(text, object_pairs_hook=unique), "invalid backlight record"
+            )
+        except (ValueError, RecursionError) as exc:
+            raise VerificationError("invalid backlight evidence") from exc
+
+    report = decode(read("s17-native-bootstrap.json", 65536))
+    observed = _required_object(
+        report.get("backlight_absence"), "missing backlight probe"
+    )
+    session = _required_object(report.get("session"), "missing graphical login")
+    _require(
+        type(report.get("schema_version")) is int
+        and report["schema_version"] == 1
+        and report.get("automatic_owner_activation") is True
+        and report.get("claim") == "native-session-bootstrap-only"
+        and report.get("release_support_promotion") is False
+        and report.get("native_authentication_qualified") is False
+        and report.get("s17_complete") is False
+        and all(
+            session.get(k) == v
+            for k, v in {
+                "Class": "user",
+                "Active": "yes",
+                "Remote": "no",
+                "LockedHint": "no",
+                "Type": "wayland",
+                "Seat": "seat0",
+                "State": "active",
+            }.items()
+        ),
+        "invalid backlight login scope",
+    )
+    lock = report.get("lock_resource")
+    if not isinstance(lock, str):
+        raise VerificationError("missing backlight lock")
+    match = _required_match(
+        re.fullmatch(
+            r"session:lock:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}):([1-9][0-9]{0,9}):([a-zA-Z0-9]{1,64}):([1-9][0-9]{0,19}):([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}):([1-9][0-9]{0,19})",
+            lock,
+        ),
+        "malformed backlight lock",
+    )
+    boot, uid, login, created, owner, generation = match.groups()
+    boot = boot.replace("-", "")
+    _require(
+        boot != "0" * 32
+        and owner.replace("-", "") != "0" * 32
+        and 1000 <= int(uid) < 2**32
+        and login not in ("self", "auto", "current")
+        and int(created) < 2**64
+        and int(generation) < 2**64
+        and (uid, login, created)
+        == tuple(session.get(k) for k in ("User", "Id", "TimestampMonotonic")),
+        "backlight lock and login disagree",
+    )
+    pid = observed.get("authority_pid")
+    invocation = observed.get("authority_invocation")
+    replacement_pid = observed.get("replacement_pid")
+    replacement_invocation = observed.get("replacement_invocation")
+    required = {
+        "outside_login_refused",
+        "foreign_peer_refused",
+        "unsafe_entry_refused",
+        "worker_exit_refused",
+        "polkit_challenge_required",
+        "single_use_inventory",
+    }
+    _require(
+        set(observed)
+        == required
+        | {
+            "images",
+            "authority_pid",
+            "authority_invocation",
+            "replacement_pid",
+            "replacement_invocation",
+            "claim",
+            "brightness_qualified",
+        }
+        and observed["claim"] == "original-login-empty-inventory-only"
+        and all(observed[key] is True for key in required)
+        and observed["brightness_qualified"] is False
+        and type(pid) is int
+        and 1 < pid <= 2147483647
+        and isinstance(invocation, str)
+        and re.fullmatch(r"[a-f0-9]{32}", invocation) is not None
+        and invocation != "0" * 32
+        and type(replacement_pid) is int
+        and 1 < replacement_pid <= 2147483647
+        and replacement_pid != pid
+        and isinstance(replacement_invocation, str)
+        and re.fullmatch(r"[a-f0-9]{32}", replacement_invocation) is not None
+        and replacement_invocation not in ("0" * 32, invocation),
+        "unverified backlight refusal or unsupported qualification claim",
+    )
+
+    hashes = read("s21-backlight-images.sha256", 512)
+    images = _required_object(observed["images"], "missing installed backlight digests")
+    names = ("linura-backlight-worker", "linura-backlight-probe")
+    _require(
+        set(images) == set(names)
+        and all(
+            isinstance(d, str) and HEX64.fullmatch(d) and d != "0" * 64
+            for d in images.values()
+        )
+        and images[names[0]] != images[names[1]]
+        and hashes == "".join(f"{images[name]}  {name}\n" for name in names),
+        "installed backlight images disagree with the release build",
+    )
+
+    # The second daemon must deny access before any new worker starts.
+    unavailable = "diagnostic refused at worker-connect"
+    release = "challenged worker completed single-use inventory read"
+    success = "verified original-login empty inventory"
+    expected = (
+        (pid, invocation, "diagnostic refused at caller-session"),
+        (pid, invocation, release),
+        (pid, invocation, success),
+        (pid, invocation, unavailable),
+        (replacement_pid, replacement_invocation, unavailable),
+        (replacement_pid, replacement_invocation, release),
+        (replacement_pid, replacement_invocation, success),
+    )
+    lines = read("s21-backlight-events.jsonl", 16384).splitlines()
+    _require(len(lines) == len(expected), "missing or repeated backlight event")
+    previous = int(created)
+    for line, (event_pid, event_invocation, message) in zip(
+        lines, expected, strict=True
+    ):
+        event = decode(line)
+        stamp = event.get("__MONOTONIC_TIMESTAMP")
+        if not isinstance(stamp, str) or not re.fullmatch("[1-9][0-9]{0,19}", stamp):
+            raise VerificationError("invalid backlight journal timestamp")
+        current = int(stamp)
+        _require(
+            event.get("_BOOT_ID") == boot
+            and event.get("_PID") == str(event_pid)
+            and event.get("_SYSTEMD_UNIT") == "linura-authorityd.service"
+            and event.get("_SYSTEMD_INVOCATION_ID") == event_invocation
+            and event.get("MESSAGE") == "linura-backlight: " + message
+            and previous <= current < 2**64,
+            "foreign, stale or out-of-order backlight journal event",
+        )
+        previous = current
+
+
 def _verify_v010(
     root: Path, bundle: Path, primary: dict[str, Any], envelope: dict[str, Any]
 ) -> dict[str, Any]:
@@ -1633,6 +1811,7 @@ def _verify_v010(
         bool(artifacts),
         "v0.10 retained artifact bindings are missing",
     )
+    _verify_backlight_absence(bundle, artifacts)
     for name, binding in artifacts.items():
         _require(
             isinstance(binding, dict) and set(binding) == {"sha256", "size"},

@@ -40,6 +40,226 @@ same_uid_runner = load("run-same-uid-probes")
 
 
 class S17NativeSessionFixtureTests(unittest.TestCase):
+    def test_worker_entry_requires_each_specific_refusal(self):
+        login = load("probe-backlight-login")
+        for codes in (
+            (20, 20, 32, 24, 25),
+            (1, 20, 32, 24, 25),
+            (20, 0, 32, 24, 25),
+            (20, 20, 20, 24, 25),
+            (20, 20, 32, 20, 25),
+            (20, 20, 32, 24, -9),
+            (20, 20, 32, 24, 30),
+        ):
+            with (
+                self.subTest(codes=codes),
+                patch.object(login.os, "getuid", return_value=1000),
+                patch.object(login.socket, "socket") as sock,
+                patch.object(
+                    login.subprocess,
+                    "run",
+                    side_effect=[SimpleNamespace(returncode=c) for c in codes],
+                ) as run,
+            ):
+                if codes != (20, 20, 32, 24, 25):
+                    with self.assertRaises(RuntimeError):
+                        login.check_entry_refusals()
+                    continue
+                login.check_entry_refusals()
+                args, env, directory, extra, occupied = run.call_args_list
+                self.assertEqual(args.args[0], [login.WORKER, "--unexpected"])
+                self.assertEqual(env.kwargs["env"], {"LINURA_ENTRY_FIXTURE": "1"})
+                self.assertEqual(directory.kwargs["cwd"], "/tmp")
+                self.assertEqual(directory.args[0], [login.WORKER])
+                self.assertEqual(directory.kwargs["env"], {})
+                for normal in (args, env, extra, occupied):
+                    self.assertEqual(normal.kwargs["cwd"], "/")
+                self.assertEqual(len(extra.kwargs["pass_fds"]), 1)
+                self.assertGreaterEqual(extra.kwargs["pass_fds"][0], 3)
+                self.assertEqual(occupied.kwargs["pass_fds"], ())
+                sock.return_value.__enter__.return_value.bind.assert_called_once_with(
+                    "\0linura.backlight.identity.v4.1000"
+                )
+
+    def test_installed_worker_must_reject_an_actual_same_uid_foreign_peer(self):
+        from unittest.mock import MagicMock
+
+        login = load("probe-backlight-login")
+        for code, pid, owner, group, packet, accepted in (
+            (30, 42, 1000, 960, b"", True),
+            (0, 42, 1000, 960, b"", False),
+            (1, 42, 1000, 960, b"", False),
+            (-9, 42, 1000, 960, b"", False),
+            (30, 43, 1000, 960, b"", False),
+            (30, 42, 1001, 960, b"", False),
+            (30, 42, 1000, 1000, b"", False),
+            (30, 42, 1000, 960, b"x", False),
+        ):
+            child = MagicMock(pid=42)
+            child.poll.return_value = None
+            child.wait.return_value = code
+            peer = MagicMock()
+            peer.recv.return_value = packet
+            peer.getsockopt.return_value = struct.pack("3i", pid, owner, group)
+            with (
+                self.subTest(
+                    code=code, pid=pid, owner=owner, group=group, packet=packet
+                ),
+                patch.object(login.os, "getuid", return_value=1000),
+                patch.object(login.os, "getgroups", return_value=[1000]),
+                patch.object(
+                    login.grp,
+                    "getgrnam",
+                    return_value=SimpleNamespace(gr_gid=960, gr_mem=[]),
+                ),
+                patch.object(login.subprocess, "Popen") as popen,
+                patch.object(login.socket, "socket") as sock,
+            ):
+                popen.return_value.__enter__.return_value = child
+                sock.return_value.__enter__.return_value = peer
+                if accepted:
+                    login.check_foreign_peer()
+                    peer.sendall.assert_not_called()
+                    peer.send.assert_not_called()
+                else:
+                    with self.assertRaises(RuntimeError):
+                        login.check_foreign_peer()
+
+    def test_backlight_hook_inaccessible_outside_disposable_guest(self):
+        with (
+            patch.object(provision.os, "geteuid", return_value=1000),
+            patch.object(provision.subprocess, "run") as run,
+        ):
+            with self.assertRaises(RuntimeError):
+                provision.install_backlight_entry()
+            run.assert_not_called()
+
+    def test_backlight_stage_rejects_replaced_images_and_noncanonical_bindings(self):
+        name = "linura-backlight-worker"
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(provision, "BACKLIGHT_STAGE", Path(directory)),
+            patch.object(provision, "require_root_file"),
+        ):
+            image = Path(directory) / name
+            manifest = image.with_suffix(".sha256")
+            image.write_bytes(b"fixture")
+            digest = hashlib.sha256(image.read_bytes()).hexdigest()
+            for digest_line in (
+                digest,
+                digest.upper() + "\n",
+                "0" * 64 + "\n",
+                digest + "\n\n",
+            ):
+                manifest.write_text(digest_line)
+                with self.assertRaises(RuntimeError):
+                    provision.staged_backlight_digest(name)
+            manifest.write_text(digest + "\n")
+            self.assertEqual(provision.staged_backlight_digest(name), digest)
+            for changed in (b"", b"other"):
+                image.write_bytes(changed)
+                with self.assertRaises(RuntimeError):
+                    provision.staged_backlight_digest(name)
+
+    def test_backlight_absence_requires_one_fresh_success_in_same_daemon(self):
+        from unittest.mock import MagicMock
+
+        instance = ("10", "a" * 32)
+        refusal = probe.BACKLIGHT_DENIAL
+        marker = probe.BACKLIGHT_SUCCESS
+        release = probe.BACKLIGHT_RELEASE
+        exit_denial = probe.BACKLIGHT_EXIT
+        pair = "\n".join((refusal, release, marker, exit_denial))
+        fresh = "\n".join((exit_denial, release, marker))
+        replacement = ("11", "b" * 32)
+        path = 'o "/org/freedesktop/login1/session/_31"'
+        for history, after, denied, reply, other, accepted in (
+            (["", refusal, pair, "", fresh], instance, 1, b"+", path, True),
+            (["", refusal, pair, "", pair], instance, 1, b"+", path, False),
+            (["", refusal, pair, "", marker], instance, 1, b"+", path, False),
+            (["", refusal, pair, marker], instance, 1, b"+", path, False),
+            (
+                ["", refusal, pair.removesuffix("\n" + exit_denial)],
+                instance,
+                1,
+                b"+",
+                path,
+                False,
+            ),
+            (
+                ["", refusal, pair.replace(release + "\n", "")],
+                instance,
+                1,
+                b"+",
+                path,
+                False,
+            ),
+            (
+                ["", refusal, pair.replace(exit_denial, marker)],
+                instance,
+                1,
+                b"+",
+                path,
+                False,
+            ),
+            ([marker], instance, 1, b"+", path, False),
+            ([refusal], instance, 1, b"+", path, False),
+            (["", marker], instance, 1, b"+", path, False),
+            (["", ""], instance, 1, b"+", path, False),
+            (["", refusal, ""], instance, 1, b"+", path, False),
+            (["", refusal, marker], instance, 1, b"+", path, False),
+            (["", refusal, pair + "\n" + marker], instance, 1, b"+", path, False),
+            (["", refusal, refusal + "\n" + pair], instance, 1, b"+", path, False),
+            (["", refusal], ("11", "b" * 32), 1, b"+", path, False),
+            ([""], instance, -9, b"+", path, False),
+            ([""], instance, 0, b"+", path, False),
+            (["", refusal], instance, 1, b"-", path, False),
+            (["", refusal], instance, 1, b"+", path + "x", False),
+        ):
+            listener = MagicMock()
+            peer = MagicMock()
+            listener.accept.return_value = (peer, None)
+            peer.getsockopt.return_value = struct.pack("3i", 123, 1000, 1000)
+            peer.recv.return_value = reply
+            with (
+                self.subTest(
+                    history=history,
+                    after=after,
+                    reply=reply,
+                    denied=denied,
+                    other=other,
+                ),
+                patch.object(probe, "BACKLIGHT_SOCKET"),
+                patch.object(probe.Path, "iterdir", return_value=[]),
+                patch.object(
+                    probe, "command", side_effect=["", path, other, "", path, ""]
+                ),
+                patch.object(
+                    probe,
+                    "authority_instance",
+                    side_effect=[instance, after, replacement, replacement],
+                ),
+                patch.object(probe, "backlight_events", side_effect=history),
+                patch.object(
+                    probe.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(returncode=denied),
+                ),
+            ):
+                if accepted:
+                    result = probe.inspect_backlight_absence(
+                        Mock(), listener, 1000, "1"
+                    )
+                    self.assertIs(result["brightness_qualified"], False)
+                    self.assertIs(result["worker_exit_refused"], True)
+                    self.assertIs(result["polkit_challenge_required"], True)
+                    self.assertIs(result["single_use_inventory"], True)
+                    self.assertEqual(result["authority_pid"], 10)
+                    self.assertEqual(result["authority_invocation"], "a" * 32)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        probe.inspect_backlight_absence(Mock(), listener, 1000, "1")
+
     def test_refused_bootstrap_exposes_only_fixed_current_boot_diagnostics(self):
         denied = b"KMS: DRM_IOCTL_MODE_CREATE_DUMB failed: Permission denied\n"
         sample = b"linura-security-owner: startup/native-sample\n"

@@ -955,11 +955,26 @@ jobs:
           install -d -o root -g root -m 0755 /etc/linura-qualification
           printf '%s\n' "$EXPECTED_SOURCE_SHA" > /etc/linura-qualification/s21-source-sha
           chmod 0600 /etc/linura-qualification/s21-source-sha
+          [[ ! -e /opt/linura-s21-backlight && ! -L /opt/linura-s21-backlight ]]
+          install -d -o root -g root -m 0700 /opt/linura-s21-backlight
           CANDIDATE
           for name in Hyprland integration-build.h prepared-substrate.json staged-source.json candidate.json; do
             ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 \
               "sudo -n install -o root -g root -m 0600 /dev/null '/opt/linura-s21-candidate/$name' && sudo -n tee '/opt/linura-s21-candidate/$name' >/dev/null" \
               < "$LINURA_WORK_DIR/s21-candidate/$name"
+          done
+          : > "$ARTIFACT_DIR/s21-backlight-images.sha256"
+          for name in linura-backlight-worker linura-backlight-probe; do
+            binary="$LINURA_CARGO_TARGET/$RELEASE_TARGET/release/$name"
+            [[ -x "$binary" && ! -L "$binary" ]]
+            digest="$(sha256sum "$binary" | awk '{print $1}')"
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+            printf '%s  %s\n' "$digest" "$name" >> "$ARTIFACT_DIR/s21-backlight-images.sha256"
+            dest="/opt/linura-s21-backlight/$name"
+            ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 \
+              "sudo -n install -o root -g root -m 0600 /dev/null '$dest' && sudo -n tee '$dest' >/dev/null" < "$binary"
+            printf '%s\n' "$digest" | ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 \
+              "sudo -n install -o root -g root -m 0600 /dev/null '$dest.sha256' && sudo -n tee '$dest.sha256' >/dev/null"
           done
           # Use the same exact-source release outputs and asset installer as
           # the image. The substrate contains no Linura binaries/native evidence.
@@ -979,11 +994,11 @@ jobs:
           ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 \
             'sudo -n chown -R root:root /tmp/linura-s17-binaries; sudo -n chmod 0700 /tmp/linura-s17-binaries'
           ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 \
-            'sudo -n timeout 1100 python3 /opt/linura-source/qualification/v010/session-security/provision-native-session.py' \
+            'sudo -n timeout 1100 python3 /opt/linura-source/qualification/v010/session-security/provision-native-session.py --backlight-absence' \
             2>&1 | tee "$ARTIFACT_DIR/s17-native-provision.log"
           set +e
           ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 \
-            'sudo -n timeout 100 python3 /opt/linura-source/qualification/v010/session-security/check-native-session.py' \
+            'sudo -n timeout 100 python3 /opt/linura-source/qualification/v010/session-security/check-native-session.py --backlight-absence' \
             > "$ARTIFACT_DIR/s17-native-bootstrap.json" 2> "$ARTIFACT_DIR/s17-native-bootstrap.stderr"
           native_status=$?
           ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 \
@@ -998,6 +1013,32 @@ jobs:
           [[ "$native_status" -eq 0 ]] || exit "$native_status"
           [[ "$diagnostics_status" -eq 0 ]] || exit "$diagnostics_status"
           [[ "$protection_diagnostics_status" -eq 0 ]] || exit "$protection_diagnostics_status"
+          ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 \
+            'sudo -n journalctl -b -q -n 8 --no-pager -o json --output-fields=MESSAGE,_PID,_SYSTEMD_UNIT,_SYSTEMD_INVOCATION_ID,_BOOT_ID _SYSTEMD_UNIT=linura-authorityd.service "MESSAGE=linura-backlight: diagnostic refused at caller-session" "MESSAGE=linura-backlight: challenged worker completed single-use inventory read" "MESSAGE=linura-backlight: verified original-login empty inventory" "MESSAGE=linura-backlight: diagnostic refused at worker-connect"' \
+            > "$ARTIFACT_DIR/s21-backlight-events.jsonl"
+          python3 -I -S - "$ARTIFACT_DIR/s17-native-bootstrap.json" "$LINURA_CARGO_TARGET/$RELEASE_TARGET/release" <<'VERIFY_BACKLIGHT'
+          import hashlib, json, pathlib, sys
+          report, release = map(pathlib.Path, sys.argv[1:])
+          expected = {}
+          for name in ("linura-backlight-worker", "linura-backlight-probe"):
+              with (release / name).open("rb") as stream:
+                  expected[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+          observed = json.loads(report.read_bytes())["backlight_absence"]
+          if (set(observed) != {"claim", "images", "outside_login_refused", "foreign_peer_refused", "unsafe_entry_refused", "brightness_qualified",
+                               "authority_pid", "authority_invocation", "worker_exit_refused",
+                               "replacement_pid", "replacement_invocation",
+                               "polkit_challenge_required", "single_use_inventory"}
+              or observed["images"] != expected
+              or observed["claim"] != "original-login-empty-inventory-only"
+              or observed["foreign_peer_refused"] is not True
+              or observed["unsafe_entry_refused"] is not True
+              or observed["outside_login_refused"] is not True
+              or observed["polkit_challenge_required"] is not True
+              or observed["single_use_inventory"] is not True
+              or observed["worker_exit_refused"] is not True
+              or observed["brightness_qualified"] is not False):
+              raise SystemExit("unverified original-login backlight diagnostic")
+          VERIFY_BACKLIGHT
 
       - name: Exercise native same-UID process-access denial
         run: |
@@ -1183,6 +1224,10 @@ jobs:
           workstation_recording_metadata = artifacts / "workstation-runtime.metadata.json"
           workstation_recording_sha256 = artifacts / "workstation-runtime.sha256"
           required_files = (
+              artifacts / "s21-backlight-images.sha256",
+              artifacts / "s21-backlight-events.jsonl",
+              artifacts / "s17-native-bootstrap.json",
+              artifacts / "s17-native-bootstrap-journal.log",
               cases_path,
               transcript_path,
               versions_path,

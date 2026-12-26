@@ -33,7 +33,11 @@ impl linura_control::OriginalDisplayFinalizationAuthorizer for NativeSessionAppr
         &self,
         challenge: &linura_control::OriginalDisplayFinalizationChallenge,
     ) -> Result<TrustedHumanApproval, String> {
-        crate::display_approval::authorize_finalization(&self.channel, &self.principal, challenge)
+        linura_authorityd::display_approval::authorize_finalization(
+            &self.channel,
+            &self.principal,
+            challenge,
+        )
     }
 }
 
@@ -42,7 +46,7 @@ impl linura_control::OrdinaryDisplayReleaseAuthorizer for NativeSessionApprovalA
         &self,
         challenge: &linura_control::OrdinaryDisplayReleaseChallenge,
     ) -> Result<TrustedHumanApproval, String> {
-        crate::display_approval::authorize_ordinary_release(
+        linura_authorityd::display_approval::authorize_ordinary_release(
             &self.channel,
             &self.principal,
             challenge,
@@ -55,7 +59,11 @@ impl linura_control::KeptDisplayAdoptionAuthorizer for NativeSessionApprovalAuth
         &self,
         review: &linura_control::KeptDisplayAdoptionReview,
     ) -> Result<TrustedHumanApproval, String> {
-        crate::display_approval::authorize_kept_adoption(&self.channel, &self.principal, review)
+        linura_authorityd::display_approval::authorize_kept_adoption(
+            &self.channel,
+            &self.principal,
+            review,
+        )
     }
 }
 
@@ -64,7 +72,7 @@ impl linura_control::KeptPredecessorRetirementAuthorizer for NativeSessionApprov
         &self,
         review: &linura_control::KeptPredecessorRetirementApproval<'_>,
     ) -> Result<TrustedHumanApproval, String> {
-        crate::display_approval::authorize_kept_predecessor_retirement(
+        linura_authorityd::display_approval::authorize_kept_predecessor_retirement(
             &self.channel,
             &self.principal,
             review,
@@ -80,9 +88,11 @@ impl ManagedApprovalAuthorizer for NativeSessionApprovalAuthorizer {
         if challenge.principal() != &self.principal {
             return Err("native approval challenge has another principal or purpose".into());
         }
-        if let Some(approval) =
-            crate::display_approval::authorize(&self.channel, &self.principal, challenge)?
-        {
+        if let Some(approval) = linura_authorityd::display_approval::authorize(
+            &self.channel,
+            &self.principal,
+            challenge,
+        )? {
             return Ok(approval);
         }
         let (lock, transition, purpose) = match (challenge.change_key(), challenge.desired_value())

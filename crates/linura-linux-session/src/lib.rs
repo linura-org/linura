@@ -63,12 +63,16 @@ mod original_display_observer;
 pub use original_display_observer::NativeOriginalDisplayObserver;
 mod observer;
 mod owner;
+pub use owner::backlight_worker::{
+    BacklightEntryError, BacklightReservationReview, BacklightWorkerRequest,
+    supervise_backlight_probe,
+};
 mod service;
 mod sleep_gate;
 mod sleep_helper;
 mod sleep_observer;
 
-pub use bus::{NativeSessionChannel, NativeSessionRole};
+pub use bus::{NativeSessionChannel, NativeSessionRole, connect_original_user_system_bus};
 pub use display_kernel::{NativeDisplayKernelSubscription, NativeDisplayKernelWitness};
 pub use display_observer::NativeDisplayObserver;
 pub use observer::{NativeLockObserver, NativePowerPermissionObserver};

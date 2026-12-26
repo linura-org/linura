@@ -40,12 +40,62 @@ QString describe(const NativeDisplayTarget &row, const NativeDisplaySnapshot &sn
         text += QStringLiteral("; independent output");
     return text;
 }
+bool appendReason(const NativeApprovalScope &scope, std::vector<NativeDisplayReviewPage> &pages)
+{
+    const auto &reason = scope.display->reason;
+    QTextBoundaryFinder boundary(QTextBoundaryFinder::Grapheme, reason);
+    qsizetype offset = 0;
+    while (offset < reason.size()) {
+        auto end = std::min(offset + 160, reason.size());
+        boundary.setPosition(end);
+        if (!boundary.isAtBoundary())
+            end = boundary.toPreviousBoundary();
+        if (end <= offset)
+            return false;
+        pages.push_back({QStringLiteral("Reason supplied with this request"),
+                         reason.mid(offset, end - offset)});
+        offset = end;
+    }
+    return true;
+}
+
+std::optional<std::vector<NativeDisplayReviewPage>>
+backlightPages(const NativeApprovalScope &scope, const NativeDisplaySnapshot &snapshot)
+{
+    const auto review = NativeBacklightReview::parse(scope.display->material, scope.lock);
+    if (!review || snapshot.generation != review->topology || snapshot.heads.empty())
+        return std::nullopt;
+    std::vector<NativeDisplayReviewPage> pages;
+    pages.push_back(
+        {QStringLiteral("Change panel brightness?"),
+         QStringLiteral("Administrator approval is required for UID %1, session %2 "
+                        "on %3. Dimming the panel may make it hard to read. Escape cancels.")
+             .arg(scope.lock.uid)
+             .arg(scope.lock.session, review->seat)});
+    if (!appendReason(scope, pages))
+        return std::nullopt;
+    pages.push_back(
+        {QStringLiteral("Physical backlight"),
+         QStringLiteral("Device generation %1\nCalibrated minimum %2, native maximum %3.")
+             .arg(review->device)
+             .arg(review->minimum)
+             .arg(review->maximum)});
+    pages.push_back({QStringLiteral("Approve this brightness change?"),
+                     QStringLiteral("Change brightness from %1 to %2 in native units. "
+                                    "This approval is for one change on the reviewed panel. "
+                                    "Escape cancels.")
+                         .arg(review->original)
+                         .arg(review->desired)});
+    return pages;
+}
 } // namespace
 std::optional<std::vector<NativeDisplayReviewPage>>
 nativeDisplayReviewPages(const NativeApprovalScope &scope, const NativeDisplaySnapshot &snapshot)
 {
     if (!scope.isDisplay() || !scope.valid())
         return std::nullopt;
+    if (scope.purpose == ApprovalPurpose::SetBacklight)
+        return backlightPages(scope, snapshot);
     const auto intent = nativeDisplayApprovalIntent(scope);
     if (!intent || !intent->baseline.nativeOptions(snapshot) ||
         !intent->desired.nativeOptions(snapshot))
@@ -140,20 +190,8 @@ nativeDisplayReviewPages(const NativeApprovalScope &scope, const NativeDisplaySn
                                         "It cannot keep the failed layout or reuse an earlier "
                                         "confirmation. Ordinary content remains protected until "
                                         "restoration is independently verified.")});
-    const auto &reason = scope.display->reason;
-    QTextBoundaryFinder boundary(QTextBoundaryFinder::Grapheme, reason);
-    qsizetype offset = 0;
-    while (offset < reason.size()) {
-        auto end = std::min(offset + 160, reason.size());
-        boundary.setPosition(end);
-        if (!boundary.isAtBoundary())
-            end = boundary.toPreviousBoundary();
-        if (end <= offset)
-            return std::nullopt;
-        pages.push_back({QStringLiteral("Reason supplied with this request"),
-                         reason.mid(offset, end - offset)});
-        offset = end;
-    }
+    if (!appendReason(scope, pages))
+        return std::nullopt;
     for (std::size_t i = 0; i < intent->baseline.outputs.size(); ++i) {
         const auto &before = intent->baseline.outputs[i];
         const auto &after = intent->desired.outputs[i];

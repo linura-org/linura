@@ -77,6 +77,18 @@ mod tests {
                 assert!(!has_output_signature(&flat, "u"));
             }};
         }
+        check!(
+            "ssstssb",
+            (
+                "lock",
+                "compositor",
+                "seat",
+                12_u64,
+                "topology",
+                "monitors",
+                false
+            )
+        );
         check!("ayb", (&data, true));
         check!("ayu", (&data, 1_u32));
         check!("ayuay", (&data, 1_u32, &data));

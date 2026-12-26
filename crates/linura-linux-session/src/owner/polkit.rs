@@ -18,7 +18,13 @@ pub(super) struct AuthenticationDaemonIdentity {
 
 impl NativeSessionChannel {
     pub(super) fn authentication_daemon(&self) -> Result<AuthenticationDaemonIdentity, String> {
-        let started = Instant::now();
+        self.authentication_daemon_started(Instant::now())
+    }
+
+    fn authentication_daemon_started(
+        &self,
+        started: Instant,
+    ) -> Result<AuthenticationDaemonIdentity, String> {
         let account_uid =
             crate::account::local_service_uid(crate::account::LocalServiceAccount::Polkit)?;
         let owner = self.polkit_name_owner(NAME, started)?;
@@ -141,3 +147,71 @@ fn bind_polkit(
 
 #[cfg(test)]
 mod tests;
+
+// Noninteractive negative probe on the exact live login worker. An ambient
+// grant is a failure, as are an absent policy, a blanket denial or a service
+// error. No challenge is started and no authorization result is exported.
+impl NativeSessionChannel {
+    pub(super) fn require_backlight_challenge(
+        &self,
+        sender: &str,
+        uid: u32,
+        pid: u32,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        let started = crate::bus::probe_started_before(deadline)?;
+        self.require_role_started(NativeSessionRole::Control, started)?;
+        if !unique_name(sender)
+            || uid == 0
+            || pid <= 1
+            || self.connection_credentials(sender, started)? != (uid, pid)
+        {
+            return Err("unverified backlight authentication subject".into());
+        }
+        let daemon = self.authentication_daemon_started(started)?;
+        let facts = HashMap::from([("name", zbus::zvariant::Value::from(sender))]);
+        let action = NativeDisplayApprovalPurpose::SetBacklight.authentication_action()?;
+        let reply = self.call(
+            &daemon.unique_name,
+            "/org/freedesktop/PolicyKit1/Authority",
+            "org.freedesktop.PolicyKit1.Authority",
+            "CheckAuthorization",
+            &(
+                ("system-bus-name", facts),
+                action,
+                HashMap::<String, String>::new(),
+                0_u32,
+                "",
+            ),
+            started,
+        )?;
+        require_challenge_reply(&reply, &daemon.unique_name)?;
+        if self.authentication_daemon_started(started)? != daemon
+            || self.connection_credentials(sender, started)? != (uid, pid)
+        {
+            return Err("backlight authentication scope changed".into());
+        }
+        self.require_role_started(NativeSessionRole::Control, started)
+    }
+}
+
+fn require_challenge_reply(reply: &zbus::Message, owner: &str) -> Result<(), String> {
+    const INVALID: &str = "unverified backlight authentication challenge";
+    if reply.message_type() != zbus::message::Type::MethodReturn
+        || reply
+            .header()
+            .sender()
+            .is_none_or(|sender| sender.as_str() != owner)
+        || reply.body().signature().to_string() != "(bba{ss})"
+        || reply.body().len() > 4096
+        || !reply.body().data().fds().is_empty()
+    {
+        return Err(INVALID.into());
+    }
+    let ((authorized, challenge, _),): ((bool, bool, HashMap<String, String>),) =
+        reply.body().deserialize().map_err(|_| INVALID)?;
+    if authorized || !challenge {
+        return Err(INVALID.into());
+    }
+    Ok(())
+}

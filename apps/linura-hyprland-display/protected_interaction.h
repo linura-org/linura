@@ -32,7 +32,8 @@ class ProtectedInteraction final
         Finalization,
         OrdinaryRelease,
         KeptAdoption,
-        KeptPredecessorRetirement
+        KeptPredecessorRetirement,
+        SetBacklight = 8
     };
     enum class Phase { Arming, Ready, Consumed, Cancelled };
     enum class RefreshFailure { Cancelled, InventoryChanged, ClockRegressed, DeadlineReached };

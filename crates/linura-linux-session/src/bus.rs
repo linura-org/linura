@@ -421,8 +421,39 @@ pub(crate) fn probe_started_before(deadline: Instant) -> Result<Instant, String>
         .ok_or_else(|| "native observation deadline cannot be represented".into())
 }
 
+/// A canonical root-peer-verified system-bus connection for a *separate*
+/// original-user native mechanism at a trusted composition root. This is
+/// transport identity only, never a Control permission, grant, or registration.
+///
+/// The actual kernel real/effective UID must be the requested non-root owner.
+/// The caller still must attest exact logind session, immutable worker image,
+/// supervised invocation and the durable one-use protected handoff.
+pub fn connect_original_user_system_bus(
+    expected_uid: u32,
+    remaining: Duration,
+) -> Result<Connection, String> {
+    let real = rustix::process::getuid().as_raw();
+    let effective = rustix::process::geteuid().as_raw();
+    if expected_uid == 0 || real != expected_uid || effective != expected_uid {
+        return Err("original user bus requires an exact non-root kernel identity".into());
+    }
+    connect_with_budget(None, remaining)
+}
+
 pub(crate) fn connect_native_bus(role: Option<NativeSessionRole>) -> Result<Connection, String> {
-    async_io::block_on(future::race(
+    connect_with_budget(role, CONNECT_BUDGET)
+}
+
+fn connect_with_budget(
+    role: Option<NativeSessionRole>,
+    remaining: Duration,
+) -> Result<Connection, String> {
+    let budget = remaining.min(CONNECT_BUDGET);
+    if budget.is_zero() {
+        return Err("native session bus connect deadline expired".into());
+    }
+    let deadline = Instant::now() + budget;
+    let connection = async_io::block_on(future::race(
         async {
             let stream = Async::<UnixStream>::connect(BUS_PATH)
                 .await
@@ -456,10 +487,20 @@ pub(crate) fn connect_native_bus(role: Option<NativeSessionRole>) -> Result<Conn
             Ok::<Connection, String>(Connection::from(connection))
         },
         async {
-            Timer::after(CONNECT_BUDGET).await;
+            Timer::at(deadline).await;
             Err("native session bus connect/authentication exceeded its deadline".into())
         },
-    ))
+    ))?;
+    if Instant::now() >= deadline {
+        return Err("native session bus connect deadline expired".into());
+    }
+    Ok(connection)
+}
+
+#[test]
+fn original_login_connect_cannot_renew_expired_budget() {
+    assert!(connect_with_budget(None, Duration::ZERO).is_err());
+    assert!(connect_original_user_system_bus(0, CONNECT_BUDGET).is_err());
 }
 
 impl NativeSessionChannel {

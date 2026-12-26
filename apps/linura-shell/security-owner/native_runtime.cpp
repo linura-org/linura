@@ -762,6 +762,7 @@ bool NativeRuntime::armDisplayApproval(const QDBusMessage &received,
     const auto peer = impl_->caller(received, NativePeerPurpose::ControlApproval);
     if (!peer ||
         (scope.purpose != ApprovalPurpose::ApplyDisplay &&
+         scope.purpose != ApprovalPurpose::SetBacklight &&
          scope.purpose != ApprovalPurpose::RestoreOriginalDisplay &&
          scope.purpose != ApprovalPurpose::FinalizeOriginalDisplay &&
          scope.purpose != ApprovalPurpose::ReleaseOrdinaryDisplay &&
@@ -786,6 +787,13 @@ bool NativeRuntime::armDisplayApproval(const QDBusMessage &received,
     if (!settled || (*settled != NativeObservedLockState::Secure &&
                      *settled != NativeObservedLockState::Unlocked))
         return false;
+    if (scope.purpose == ApprovalPurpose::SetBacklight) {
+        const auto review = NativeBacklightReview::parse(scope.display->material, scope.lock);
+        if (!review || !impl_->binding || review->seat != impl_->binding->seat ||
+            *settled != NativeObservedLockState::Unlocked || impl_->unlockRequestPending ||
+            impl_->displayRecoveryNotice)
+            return false;
+    }
     if (scope.purpose == ApprovalPurpose::FinalizeOriginalDisplay)
         return impl_->display && impl_->display->fenced() &&
                impl_->display->beginFinalization(scope, *peer);
@@ -1980,6 +1988,68 @@ NativeRuntime::observeDisplayAttempt(const QDBusMessage &received,
                                       correlation.deadlineUnixMs,
                                       *phase,
                                       *settled == NativeObservedLockState::Secure};
+}
+
+bool NativeBacklightOwnerSample::displayIdle(const NativeDisplayFlow *flow, bool retiring,
+                                             bool recoveryNotice) noexcept
+{
+    // A normal login has no display approval flow. The compositor's own
+    // startup and recovery fences must still be checked on both samples.
+    return !retiring && !recoveryNotice && (!flow || !flow->fenced());
+}
+
+std::optional<NativeBacklightOwnerSample>
+NativeRuntime::observeBacklightOwner(const QDBusMessage &received)
+{
+    // Do not invoke the security-transition path here. It can retire a protected
+    // presentation, which would be a side effect of a read-only query.
+    const auto peer = impl_->caller(received, NativePeerPurpose::ControlApproval);
+    const auto idle = [&] {
+        return impl_->initialized && impl_->binding && impl_->backend && impl_->protocol &&
+               NativeBacklightOwnerSample::displayIdle(impl_->display.get(), impl_->displayRetiring,
+                                                       impl_->displayRecoveryNotice) &&
+               !impl_->approvalScope && !impl_->transitionFence.active() &&
+               !impl_->sleepFence.active() && !impl_->unlockRequestPending &&
+               !impl_->unlockRequestLock && !impl_->transitionRequest;
+    };
+    if (!peer || !idle() || !impl_->currentSession()) {
+        runtimeStage("linura-backlight: owner session unavailable\n");
+        return std::nullopt;
+    }
+    const auto lock = identity();
+    const auto before = impl_->backend->displayStartupSample();
+    if (!before || before->fenced || before->startupPhase != 1) {
+        runtimeStage("linura-backlight: owner display unavailable\n");
+        return std::nullopt;
+    }
+    const auto independent = impl_->independentState();
+    if (!independent || !impl_->currentSession() ||
+        !impl_->peers->stillCurrent(NativePeerPurpose::ControlApproval, *peer)) {
+        runtimeStage("linura-backlight: owner revalidation unavailable\n");
+        return std::nullopt;
+    }
+    const auto current = impl_->backend->displayStartupSample();
+    const auto settled = nativeObservedLockState(*independent, impl_->protocol->inspect(),
+                                                 impl_->backend->requestedSecure(),
+                                                 impl_->backend->secureCoverage());
+    if (!current || !settled || !idle() || identity() != lock ||
+        (*settled != NativeObservedLockState::Unlocked &&
+         *settled != NativeObservedLockState::Secure) ||
+        current->fenced || current->startupPhase != 1 ||
+        current->securityEpoch != before->securityEpoch ||
+        current->compositor != before->compositor ||
+        current->compositor != impl_->backend->displayInvocation() ||
+        current->topology != before->topology || current->coverage != before->coverage ||
+        current->sampledBootMs < before->sampledBootMs ||
+        current->sampledUnixMs < before->sampledUnixMs ||
+        current->coverage != (*settled == NativeObservedLockState::Secure ? 1U : 0U)) {
+        runtimeStage("linura-backlight: owner state unsettled\n");
+        return std::nullopt;
+    }
+    return NativeBacklightOwnerSample{
+        lock.resource,          current->compositor,
+        impl_->binding->seat,   current->topology.generation,
+        current->securityEpoch, *settled == NativeObservedLockState::Secure};
 }
 
 bool NativeRuntime::fencePreparedTransition(const QDBusMessage &received,

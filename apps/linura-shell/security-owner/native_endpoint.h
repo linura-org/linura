@@ -35,6 +35,21 @@ struct NativeLockObservationWire final
 QDBusArgument &operator<<(QDBusArgument &wire, const NativeLockObservationWire &observation);
 const QDBusArgument &operator>>(const QDBusArgument &wire, NativeLockObservationWire &observation);
 
+// Read-only proof of the protected per-UID security supervisor and its
+// independently attested active login. This system unit is NOT itself proven
+// to be a member of the graphical login's logind Session. No write authority.
+struct NativeBacklightOwnerWire final
+{
+    QString sessionLock;
+    quint64 sampledBootMs = 0;
+    QString compositor, seat;
+    quint64 topologyGeneration = 0, securityEpoch = 0;
+    bool secure = false;
+    [[nodiscard]] bool freshAtBootMs(quint64 now) const;
+};
+QDBusArgument &operator<<(QDBusArgument &wire, const NativeBacklightOwnerWire &observation);
+const QDBusArgument &operator>>(const QDBusArgument &wire, NativeBacklightOwnerWire &observation);
+
 struct NativePowerPermissionWire final
 {
     QString resource, availability;
@@ -267,6 +282,8 @@ class NativeEndpoint final : public QObject, protected QDBusContext
         "<arg name=\"protected_decision_digest\" type=\"s\" direction=\"in\"/>"
         "<arg name=\"confirm\" type=\"b\" direction=\"in\"/>"
         "<arg name=\"phase\" type=\"u\" direction=\"out\"/></method>"
+        "<method name=\"ObserveBacklightOwner\">"
+        "<arg name=\"observation\" type=\"(stssttb)\" direction=\"out\"/></method>"
         "<method name=\"ObservePowerPermission\"><arg name=\"resource\" type=\"s\" "
         "direction=\"in\"/>"
         "<arg name=\"observation\" type=\"(sst)\" direction=\"out\"/></method>"
@@ -395,6 +412,7 @@ class NativeEndpoint final : public QObject, protected QDBusContext
     quint32 ContinuePreparedDisplay(const NativeDisplayAttemptQueryWire &,
                                     const QString &decision_digest,
                                     const QString &protected_decision_digest, bool confirm);
+    NativeBacklightOwnerWire ObserveBacklightOwner();
     NativePowerPermissionWire ObservePowerPermission(const QString &resource);
     bool FencePreparedTransition(const QString &resource);
     bool CancelUndispatchedTransition(const QString &resource);
@@ -421,3 +439,4 @@ Q_DECLARE_METATYPE(Linura::SecurityOwner::NativeDisplayObservationWire)
 Q_DECLARE_METATYPE(Linura::SecurityOwner::NativePreparedDisplayObservationWire)
 Q_DECLARE_METATYPE(Linura::SecurityOwner::NativeDisplayAttemptQueryWire)
 Q_DECLARE_METATYPE(Linura::SecurityOwner::NativeDisplayAttemptObservationWire)
+Q_DECLARE_METATYPE(Linura::SecurityOwner::NativeBacklightOwnerWire)

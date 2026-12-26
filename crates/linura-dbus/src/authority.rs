@@ -50,6 +50,7 @@ pub type AuthorityReceiptWire = (
     bool,
     Vec<String>,
 );
+pub type BacklightCandidateWire = (String, String, u32, u32, u32);
 pub type SessionLockStatusWire = (String, String, String, bool, String);
 pub type SessionTransitionStatusWire = (String, String, String, String);
 pub(crate) type DisplayLayoutReceiptWire = (String, String, String, String, u64);
@@ -116,6 +117,75 @@ pub struct Authority1ManagedRequest {
     pub reason: String,
 }
 
+fn check_backlight_budget(elapsed: Duration) -> zbus::fdo::Result<()> {
+    if elapsed >= Duration::from_secs(2) {
+        return Err(fdo_failed("backlight observation expired"));
+    }
+    Ok(())
+}
+
+fn backlight_start() -> zbus::fdo::Result<(Duration, Duration)> {
+    let expired = || fdo_failed("backlight clock unavailable");
+    let boot = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| expired())?;
+    Ok((Duration::try_from(boot).map_err(|_| expired())?, wall))
+}
+
+/// Transport-authenticated identity for the read-only backlight query.
+/// The sender and PID are never decoded from Actor provenance or client input.
+#[derive(Debug)]
+pub struct Authority1BacklightContext {
+    started: (Duration, Duration),
+    bus_guid: String,
+    principal: AuthenticatedPrincipal,
+    sender: String,
+    pid: u32,
+}
+
+impl Authority1BacklightContext {
+    fn from_caller(
+        caller: &super::CallerIdentity,
+        bus_guid: &str,
+        started: (Duration, Duration),
+    ) -> zbus::fdo::Result<Self> {
+        if bus_guid.len() != 32
+            || !bus_guid.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || caller.uid == 0
+            || caller.pid == 0
+            || caller.pid > i32::MAX as u32
+            || zbus::names::UniqueName::try_from(caller.unique_bus_name.as_str()).is_err()
+        {
+            return Err(fdo_failed("backlight caller identity is unsupported"));
+        }
+        Ok(Self {
+            started,
+            bus_guid: bus_guid.into(),
+            principal: principal_from_caller(caller)?,
+            sender: caller.unique_bus_name.clone(),
+            pid: caller.pid,
+        })
+    }
+
+    pub fn principal(&self) -> &AuthenticatedPrincipal {
+        &self.principal
+    }
+    /// BOOTTIME and Unix time sampled before broker authentication.
+    pub fn started(&self) -> (Duration, Duration) {
+        self.started
+    }
+    pub fn bus_guid(&self) -> &str {
+        &self.bus_guid
+    }
+    pub fn sender(&self) -> &str {
+        &self.sender
+    }
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Authority1SessionContext {
     pub principal: AuthenticatedPrincipal,
@@ -172,6 +242,14 @@ pub trait Authority1Handler: Send + 'static {
     ) -> Result<linura_protocol::DisplayLayoutReceipt, String> {
         Err("native display management is unsupported in this authority composition".into())
     }
+    fn probe_own_backlight_absence(
+        &mut self,
+        context: Authority1BacklightContext,
+    ) -> Result<u32, String>;
+    fn own_native_backlight_candidate(
+        &mut self,
+        context: Authority1BacklightContext,
+    ) -> Result<BacklightCandidateWire, String>;
     fn own_native_sleep_gate_status(
         &mut self,
         context: Authority1SessionContext,
@@ -305,6 +383,44 @@ impl Authority1Service {
         Self {
             handler: Arc::new(Mutex::new(Box::new(handler))),
         }
+    }
+
+    async fn backlight_query<R: Send + 'static>(
+        &self,
+        connection: &zbus::Connection,
+        header: &Header<'_>,
+        operation: impl FnOnce(
+            &mut dyn Authority1Handler,
+            Authority1BacklightContext,
+        ) -> Result<R, String>
+        + Send
+        + 'static,
+    ) -> zbus::fdo::Result<(R,)> {
+        let started = Instant::now();
+        let clocks = backlight_start()?;
+        let caller = futures_lite::future::race(authenticated_caller(connection, header), async {
+            async_io::Timer::at(started + Duration::from_secs(2)).await;
+            Err(fdo_failed("backlight authentication expired"))
+        })
+        .await?;
+        let context = Authority1BacklightContext::from_caller(
+            &caller,
+            connection.server_guid().as_str(),
+            clocks,
+        )?;
+        let handler = self.handler.clone();
+        // A diagnostic must never queue behind human approval, durable
+        // commits or native power transitions. No cached success on busy.
+        blocking::unblock(move || {
+            let mut handler = handler
+                .try_lock()
+                .map_err(|_| fdo_failed("backlight observation busy or unavailable"))?;
+            check_backlight_budget(started.elapsed())?;
+            let candidate = operation(handler.as_mut(), context).map_err(fdo_failed)?;
+            check_backlight_budget(started.elapsed())?;
+            Ok((candidate,))
+        })
+        .await
     }
 
     // An advisory request may not wait behind authentication and then
@@ -455,6 +571,33 @@ impl Authority1Service {
         .await
         .map(|receipt| (receipt,))
     }
+    /// Read-only own-session native backlight sample; no authority to write.
+    /// Return unsupported/unavailable when hardware or identity is ambiguous.
+    #[zbus(out_args("candidate"))]
+    async fn get_own_native_backlight_candidate(
+        &self,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<(BacklightCandidateWire,)> {
+        self.backlight_query(connection, &header, |handler, context| {
+            handler.own_native_backlight_candidate(context)
+        })
+        .await
+    }
+
+    /// The PID is correlation for the original parent only, never a grant.
+    #[zbus(out_args("worker_pid"))]
+    async fn probe_own_backlight_absence(
+        &self,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<(u32,)> {
+        self.backlight_query(connection, &header, |handler, context| {
+            handler.probe_own_backlight_absence(context)
+        })
+        .await
+    }
+
     #[zbus(out_args("status"))]
     async fn get_own_native_sleep_gate_status(
         &self,
@@ -1156,10 +1299,74 @@ mod tests {
     use super::*;
     use zbus::object_server::Interface;
 
+    #[test]
+    fn backlight_deadline_includes_queue_time_and_excludes_late_results() {
+        assert!(check_backlight_budget(Duration::from_millis(1999)).is_ok());
+        assert!(check_backlight_budget(Duration::from_secs(2)).is_err());
+        assert!(check_backlight_budget(Duration::MAX).is_err());
+    }
+
+    #[test]
+    fn backlight_context_retains_transport_identity_independently_of_actor() {
+        let mut caller = super::super::actor_from_credentials(":1.42", 1000, 51)
+            .unwrap_or_else(|error| unreachable!("{error}"));
+        // Actor remains untrusted provenance even when it resembles a sender.
+        caller.actor.id =
+            ActorId::new("dbus:forged:uid:0:pid:1").unwrap_or_else(|error| unreachable!("{error}"));
+        let clocks = backlight_start().unwrap_or_else(|e| unreachable!("{e}"));
+        let context = Authority1BacklightContext::from_caller(
+            &caller,
+            "0123456789abcdef0123456789abcdef",
+            clocks,
+        )
+        .unwrap_or_else(|error| unreachable!("{error}"));
+        assert_eq!(context.started(), clocks);
+        assert_eq!(context.principal().as_str(), "unix:uid:1000");
+        assert_eq!(context.sender(), ":1.42");
+        assert_eq!(context.bus_guid(), "0123456789abcdef0123456789abcdef");
+        assert_eq!(context.pid(), 51);
+    }
+
+    #[test]
+    fn backlight_context_rejects_root_missing_pid_and_nonunique_sender() {
+        for (name, uid, pid) in [
+            (":1.42", 0, 51),
+            (":1.42", 1000, 0),
+            (":1.42", 1000, u32::MAX),
+            ("org.linura.Caller", 1000, 51),
+            ("", 1000, 51),
+            (":bad\n", 1000, 51),
+        ] {
+            let mut caller = super::super::actor_from_credentials(":1.42", uid, pid)
+                .unwrap_or_else(|error| unreachable!("{error}"));
+            caller.unique_bus_name = name.into();
+            assert!(
+                Authority1BacklightContext::from_caller(
+                    &caller,
+                    "0123456789abcdef0123456789abcdef",
+                    backlight_start().unwrap_or_else(|e| unreachable!("{e}"))
+                )
+                .is_err()
+            );
+        }
+    }
+
     #[derive(Debug)]
     pub(super) struct NeverCalled;
 
     impl Authority1Handler for NeverCalled {
+        fn probe_own_backlight_absence(
+            &mut self,
+            _: Authority1BacklightContext,
+        ) -> Result<u32, String> {
+            Err("introspection must not contact a worker".into())
+        }
+        fn own_native_backlight_candidate(
+            &mut self,
+            _: Authority1BacklightContext,
+        ) -> Result<BacklightCandidateWire, String> {
+            Err("introspection must not query native backlight".into())
+        }
         fn own_native_sleep_gate_status(
             &mut self,
             _: Authority1SessionContext,
@@ -1390,6 +1597,8 @@ mod tests {
             "SetOwnIdleAdvisoryPreference",
             "GetOwnNativeIdleStatus",
             "GetOwnNativeSleepGateStatus",
+            "GetOwnNativeBacklightCandidate",
+            "ProbeOwnBacklightAbsence",
             "ConfigureProtectiveLock",
             "GetProtectiveLockSetting",
             "GetProtectiveLockSettingRequestStatus",
@@ -1417,6 +1626,8 @@ mod tests {
             ("SetOwnIdleAdvisoryPreference", "(ut)"),
             ("GetOwnNativeIdleStatus", "(ssbt)"),
             ("GetOwnNativeSleepGateStatus", "(ss)"),
+            ("GetOwnNativeBacklightCandidate", "(ssuuu)"),
+            ("ProbeOwnBacklightAbsence", "u"),
             ("ConfigureProtectiveLock", "(ssbsstb)"),
             ("GetProtectiveLockSetting", "a(ssbsstb)"),
             ("GetProtectiveLockSettingRequestStatus", "(ssbsstb)"),
@@ -1434,7 +1645,12 @@ mod tests {
                     method_xml.contains(&format!("type=\"{shape}\" direction=\"out\"")),
                     "{label} {method}"
                 );
-                if method == "GetOwnNativeSleepGateStatus" {
+                if matches!(
+                    method,
+                    "GetOwnNativeSleepGateStatus"
+                        | "GetOwnNativeBacklightCandidate"
+                        | "ProbeOwnBacklightAbsence"
+                ) {
                     assert!(
                         !method_xml.contains("direction=\"in\""),
                         "{label} diagnostic identity is transport-derived"

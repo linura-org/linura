@@ -200,7 +200,8 @@ void originalBootBoundCannotBeRenewedFromWallTime()
     for (const auto purpose :
          {ProtectedInteraction::Purpose::Apply, ProtectedInteraction::Purpose::Recovery,
           ProtectedInteraction::Purpose::Finalization,
-          ProtectedInteraction::Purpose::OrdinaryRelease}) {
+          ProtectedInteraction::Purpose::OrdinaryRelease,
+          ProtectedInteraction::Purpose::SetBacklight}) {
         auto original = scope(purpose);
         original.deadlineBootMs = 1200; // Wall time has much more remaining budget.
         auto value = ProtectedInteraction::start(original, inventory(), {10'000, 1000}, 6);
@@ -224,11 +225,24 @@ void originalBootBoundCannotBeRenewedFromWallTime()
 }
 void purposeAndProofCannotBeSubstitutedOrReused()
 {
+    auto locked = inventory();
+    locked.coverage = Coverage::Secure;
+    for (auto &head : locked.heads)
+        head.covered = true;
+    const auto backlight = scope(ProtectedInteraction::Purpose::SetBacklight);
+    assert(ProtectedInteraction::start(scope(ProtectedInteraction::Purpose::Apply), locked,
+                                       {10'000, 1000}, 6));
+    assert(!ProtectedInteraction::start(backlight, locked, {10'000, 1000}, 6));
+    auto review = ProtectedInteraction::start(backlight, inventory(), {10'000, 1000}, 6);
+    assert(review);
+    ready(*review);
+    assert(!review->consume(backlight, review->epoch(), locked, {10'001, 1001}));
     for (const auto purpose :
          {ProtectedInteraction::Purpose::Apply, ProtectedInteraction::Purpose::Keep,
           ProtectedInteraction::Purpose::Revert, ProtectedInteraction::Purpose::Recovery,
           ProtectedInteraction::Purpose::Finalization,
-          ProtectedInteraction::Purpose::OrdinaryRelease}) {
+          ProtectedInteraction::Purpose::OrdinaryRelease,
+          ProtectedInteraction::Purpose::SetBacklight}) {
         auto expected = scope(purpose);
         auto value = ProtectedInteraction::start(expected, inventory(), {10'000, 1000}, 6);
         assert(value);
@@ -244,12 +258,14 @@ void purposeAndProofCannotBeSubstitutedOrReused()
          {ProtectedInteraction::Purpose::Apply, ProtectedInteraction::Purpose::Keep,
           ProtectedInteraction::Purpose::Revert, ProtectedInteraction::Purpose::Recovery,
           ProtectedInteraction::Purpose::Finalization,
-          ProtectedInteraction::Purpose::OrdinaryRelease}) {
+          ProtectedInteraction::Purpose::OrdinaryRelease,
+          ProtectedInteraction::Purpose::SetBacklight}) {
         for (const auto other :
              {ProtectedInteraction::Purpose::Apply, ProtectedInteraction::Purpose::Keep,
               ProtectedInteraction::Purpose::Revert, ProtectedInteraction::Purpose::Recovery,
               ProtectedInteraction::Purpose::Finalization,
-              ProtectedInteraction::Purpose::OrdinaryRelease}) {
+              ProtectedInteraction::Purpose::OrdinaryRelease,
+              ProtectedInteraction::Purpose::SetBacklight}) {
             if (original == other)
                 continue;
             auto expected = scope(original);

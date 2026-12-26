@@ -1526,3 +1526,179 @@ Replies acknowledge steps only and cannot satisfy qualification acceptance.
 The real compositor runner, independent case verifier and complete mutation,
 recovery, fault and timing evidence remain required and are not established by
 this transport or its component tests. Production display mutation stays disabled.
+
+## S21-3 original backlight caller observation
+
+The read-only Authority1 backlight candidate query retains the original unique
+system-bus sender, authenticated bus GUID and PID independently of Actor. Its native adapter requires
+broker-provided `UnixUserID`, `ProcessID` and Linux `ProcessFD`, pins the latter
+across independent kernel reads, verifies native fdinfo/liveness and rechecks
+credentials and exact `GetSessionByPID`/SessionEpoch before returning. Root,
+foreign or same-UID out-of-session processes, expired/recycled identities and
+missing native evidence fail closed. Connection, RPC and kernel sampling share
+one suspend-inclusive two-second budget, with bounded replies and original
+acquisition time. These adapter details do not enter Control's domain contracts.
+
+The query proves no qualified panel/seat generation, visibility minimum, trusted
+worker invocation, isolation or durable dispatch. Brightness remains an
+unregistered, disabled ManagedExternalEffect candidate. The separately
+supervised root executor must not invoke logind on the user's behalf; proposed
+[ADR 0053](adr/0053-authenticated-user-session-execution.md) specifies the remaining
+original-user execution and physical qualification boundaries.
+
+
+The proposed canonical backlight resource now binds an exact original-user
+session epoch and a nonzero device-generation UUID. Its syntax, fixed effect
+codec and conservative security-sensitive risk classification do not attest
+physical lineage or enable dispatch. Durable candidates and recovery require
+the matching authenticated non-root principal, independently of Actor. The
+canonical durable boundary rejects all backlight recovery modes capable of
+reprepare, including fresh approval; only observe-only resolution is permitted.
+Domain tests use a recording transaction-store port and do not claim native
+execution, SQLite crash qualification or physical evidence. The accepted
+S21-2 display contracts/integration and all ADR 0053 activation gates remain
+prerequisites for completing the executable route.
+
+The original-user backlight mechanism bounds all fixed native
+caller-owned calls by one original suspend-inclusive BOOTTIME/wall deadline
+and a 500 ms per-call cap, rather than inheriting the session authentication channel's
+sixty-second interaction timeout. Native subject discovery receives only the
+remaining budget, capped at its existing two seconds. Expired work is rejected
+before polling; late/malformed replies and unexpected descriptors fail closed.
+After a mutation attempt, every reply failure remains indeterminate, never a
+reason to redispatch.
+
+Control samples the supervised owner around a single bounded discovery.
+The original seat, lock and compositor generations, security epoch and
+coverage must agree with the S21-2 display and active-session observations.
+The adapter correlates a directly attached raw eDP backlight to the exact
+powered, independent output using native DRM identity. Display recovery,
+transition fences, changed state or ambiguous mapping block discovery.
+An ordinary login can have no display approval in progress. Both native
+samples must still show ordinary compositor operation without a fence.
+Pending unlock, retired presentation cleanup and recovery notices block
+the probe even when no display flow exists.
+
+The Linux adapter pins the root-owned udev records for the DRM card,
+connector and backlight. It checks current seat membership against the
+authenticated login and rejects replacement, changed contents, duplicate
+properties and unsupported record formats. Control and the worker compare
+the same records during the challenge. A device name, udev tag or record
+timestamp alone cannot establish physical generation or calibration.
+The per-UID supervisor supplies observation only. A durable physical
+generation, protected original-login worker and independently qualified
+visibility floor and recovery remain necessary for execution.
+
+Only the broker credential response may carry the original ProcessFD.
+The backlight probes check sender, return type, descriptor count and bounded
+unique property dictionaries. The inactive handoff consumes its own native
+and display baseline for independent readback. A missing original caller,
+changed provider or stale sample cannot resolve an uncertain attempt.
+A matching value alone establishes neither causality nor permission to retry.
+
+The proposed login-member worker checks secure exec, immutable installed
+image identity, empty launch environment, file descriptors, account and
+capability state before accepting one private invocation. Its
+dedicated entry group must own no other program, state or permission.
+It drops that group before reading IPC. Control checks both listener and
+per-packet identities, worker process liveness, independent broker ProcessFD
+and original logind membership. The worker checks the Authority1 owner in
+return and again after a fresh Control challenge. Control keeps the
+initiating caller's ProcessFD across display and owner checks and rejects a
+lost login, changed caller, second device or replaced logind instance.
+The worker and Control must agree on independently read native inventory,
+including the GPU driver, panel EDID and suspend success and failure counters.
+No raw EDID is sent or logged. The launcher, worker
+and Control independently check a fixed, immutable package digest. The
+login-side parent can supervise and reap one child. Its result has no
+authorization meaning. The offline hook is outside the live image and
+the probe cannot carry a write.
+Its release prerequisites include independent supervision, namespace and
+image attestation, authenticated one-use effect delivery and crash evidence.
+
+The private v2 panel review after v4 identification retains both process descriptors and the
+original connection through a second challenge generated by the worker.
+The worker checks the original level, maximum, requested native value and
+session against a new acquisition and reconstructs the fixed effect digest.
+Both peers bind the reply to the two challenges, original login, process
+pair, unique sender, inventory and exact reservation. Control compares the
+reply against its sealed effect and rechecks the owner and live subjects.
+Missing or mismatched replies leave the attempt consumed. The close packet
+must carry the matching receipt. A receipt proves correlation only. It
+cannot establish a calibrated minimum, native dispatch or verification.
+
+For the empty-inventory diagnostic, Control requires a live parent and child
+in the same active Wayland session. The worker includes its observed parent
+in a separate evidence digest. Control uses the authenticated caller PID.
+A different same-UID launcher, inaccessible sysfs, loss of a broker subject,
+changed owner scope or an unexpected device prevents a positive result.
+The entry wait is bounded to the initial connection. Once connected, there
+is no resend or fallback. The journal receives only fixed success or refusal stages for this diagnostic.
+The worker reports a closed set of exit statuses without identity data.
+Control asks the pinned Polkit service about the worker's exact bus name
+without allowing interaction. Only a challenge-required response permits
+one fresh inventory read. An ambient grant, denial, replaced service or
+changed subject fails the probe. The inventory purpose cannot encode a
+brightness request. Negative inventory evidence has no conversion to an
+execution grant.
+
+The managed panel invocation constructs the protected approval port from
+its original channel and authenticated principal. It matches the target and
+display scope during preparation. Generic local approval and previously
+issued proofs cannot answer a new panel challenge, even for the same UID.
+
+For backlight reservations, Control checks the returned generation, binding,
+state version and authority-use digest against the authenticated durable
+handoff before releasing a permit. The in-memory attempt stays consumed if
+the store acknowledgement is lost. After a later ambiguous observation the
+audit tail no longer proves a direct transition from that handoff. A matching
+reading then cannot settle the attempt. The original login worker retains its
+parent's pidfd through closure and both parties bind that parent to the
+initiating subject. A loaded module build ID and the bidirectional PCI driver
+links supplement the worker's existing evidence of panel continuity.
+
+Control retains the backlight plan's original native level, exact effect
+digest and original authority-use interval inside the non-cloneable permit.
+It rejects a substituted effect before constructing executor correlation.
+The inactive handoff compares the original level and checks the exclusive
+expiry before and after the identity exchange. A newer display sample
+cannot renew that interval. None of these checks supplies calibration,
+external recovery evidence or permission to write.
+
+Control rejects the managed backlight route before observation unless the
+built-in registry contains the exact reviewed descriptor. Only a private
+software fixture supplies it. The daemon's development dependency can run a
+closed storage test using a new ephemeral signer, a fixed software observer
+and an executor confined to memory. It cannot attach a registry to the
+daemon, accept an external signer or pass a permit to a native executor. The request cannot carry calibration, recovery,
+display or provider identity facts. An eligible observation must arrive
+from the current query, match the original level and carry a validated
+native range, independent recovery state, enrollment and live scope.
+The daemon derives bounds from the permit and compares the pinned panel,
+seat, owner, display and original sender to the durable review before worker
+admission. Worker reservation review independently recomputes the dispatch
+digest from bounded transaction data and its own effect projection.
+
+A restart authenticates retained structured intent and the transaction
+anchor. An observed disagreement with independent readback consumes the
+direct handoff history even if another observation matches the target.
+An unavailable observer grants no authority. The registry remains disabled
+and no synthetic observation is accepted as evidence of physical support.
+
+The worker accepts the dispatch purpose only at connection setup. The
+review-only and absence paths cannot switch to dispatch. The v1 release
+binds a new challenge to the reservation receipt and enrollment digest.
+Control checks the worker and original sender, their login, the pinned panel,
+current unlocked owner and live recovery before releasing once. The worker
+checks the reverse broker UID, PID and original Authority1 owner, verifies
+the same physical generation independently and rechecks the native session
+after release. The earlier of the reservation, display, recovery and local
+transport deadlines always wins. No acknowledgement is readback evidence.
+
+The authenticated caller's protected review uses a dedicated administrator
+action. Control binds original and desired native levels, calibrated range,
+exact login and owner scope to the review. An intervening lock, compositor
+replacement or changed recovery evidence invalidates approval. Control reconstructs the original
+level from a journal companion whose digest must match the signed
+precondition. The restart verifier receives no execution port. No generation has an accepted calibration or independent
+recovery probe in the production catalog.

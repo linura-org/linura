@@ -11,6 +11,7 @@
     </description>
     <enum name="purpose">
       <entry name="apply" value="0"/><entry name="keep" value="1"/><entry name="revert" value="2"/><entry name="recovery" value="3"/><entry name="finalization" value="4"/>
+      <entry name="set_backlight" value="8" summary="unlocked protected review only, no layout authority"/>
     </enum>
     <request name="destroy" type="destructor"/>
     <request name="begin">

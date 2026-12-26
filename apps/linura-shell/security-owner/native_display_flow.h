@@ -128,16 +128,16 @@ class NativeDisplayFlow final : public QObject
     void reviewInputAvailabilityChanged();
 
   private:
-    NativeDisplayFlow(NativeApprovalScope, NativeDisplayIntent, NativeDisplaySnapshot,
-                      NativeWaylandLock &, NativePresentation &, AuthenticationAgent &,
-                      NativePeerIdentity, Revalidate);
+    NativeDisplayFlow(NativeApprovalScope, std::optional<NativeDisplayIntent>,
+                      NativeDisplaySnapshot, NativeWaylandLock &, NativePresentation &,
+                      AuthenticationAgent &, NativePeerIdentity, Revalidate);
     [[nodiscard]] bool redeemReceipt(const QString &material, const NativeDisplayCorrelation &);
     [[nodiscard]] bool window(NativeDisplayWait *wait = nullptr);
     [[nodiscard]] bool refreshPresentation();
     void pulse();
     void reviewed(std::size_t page, quint64 epoch, bool accepted);
     NativeApprovalScope scope_;
-    NativeDisplayIntent intent_;
+    std::optional<NativeDisplayIntent> intent_;
     NativeDisplaySnapshot snapshot_;
     NativeDisplayPromptScope prompt_;
     NativeWaylandLock &backend_;

@@ -98,6 +98,7 @@ bool NativeApproval::beginDisplay(const NativeApprovalScope &scope,
 {
     const auto time = now();
     const quint64 maximum = (scope.purpose == ApprovalPurpose::ApplyDisplay ||
+                             scope.purpose == ApprovalPurpose::SetBacklight ||
                              scope.purpose == ApprovalPurpose::RestoreOriginalDisplay ||
                              scope.purpose == ApprovalPurpose::FinalizeOriginalDisplay ||
                              scope.purpose == ApprovalPurpose::ReleaseOrdinaryDisplay ||
@@ -111,10 +112,16 @@ bool NativeApproval::beginDisplay(const NativeApprovalScope &scope,
         presentation.topology == 0 || presentation.epoch == 0 ||
         presentation.epoch == std::numeric_limits<quint64>::max())
         return false;
-    const auto intent = nativeDisplayApprovalIntent(scope);
-    if (!intent || intent->baseline.topology.section(QLatin1Char(':'), 8, 8) !=
-                       QString::number(presentation.topology))
-        return false;
+    if (scope.purpose == ApprovalPurpose::SetBacklight) {
+        const auto review = NativeBacklightReview::parse(scope.display->material, scope.lock);
+        if (!review || review->topology != presentation.topology)
+            return false;
+    } else {
+        const auto intent = nativeDisplayApprovalIntent(scope);
+        if (!intent || intent->baseline.topology.section(QLatin1Char(':'), 8, 8) !=
+                           QString::number(presentation.topology))
+            return false;
+    }
     scope_ = scope;
     prompts_ = 0;
     state_ = State::Authenticating;

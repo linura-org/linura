@@ -1,7 +1,9 @@
 //! Root-supervised native owner discovery and bounded private transport only.
 //! Neither these identities nor successful calls mint policy/dispatch authority.
+pub(crate) mod backlight_worker;
 mod decision_peer;
 mod display;
+mod session_worker;
 pub use display::{
     KeptAdoptionPresentation, NativeDisplayApprovalBinding, NativeDisplayApprovalPurpose,
     NativeDisplayApprovalRequest, NativeDisplayContinuation, NativeDisplayDecisionBinding,
@@ -597,6 +599,19 @@ impl NativeSessionChannel {
             .ok_or_else(|| "native lock transition has no settled observation".into())
     }
 
+    /// Include service role authentication in the caller's existing budget.
+    pub fn observe_current_lock_before(
+        &self,
+        uid: u32,
+        sequence: u64,
+        deadline: Instant,
+    ) -> Result<ObservationEnvelope, String> {
+        let started = crate::bus::probe_started_before(deadline)?;
+        self.require_role_started(NativeSessionRole::Control, started)?;
+        self.lock_sample_started(uid, sequence, None, started)?
+            .ok_or_else(|| "native lock transition has no settled observation".into())
+    }
+
     fn revalidate_observation(
         &self,
         identity: &NativeOwnerIdentity,
@@ -620,7 +635,16 @@ impl NativeSessionChannel {
         expected: Option<&SessionLockId>,
     ) -> Result<Option<ObservationEnvelope>, String> {
         self.require_role(NativeSessionRole::Control)?;
-        let started = Instant::now();
+        self.lock_sample_started(uid, sequence, expected, Instant::now())
+    }
+
+    fn lock_sample_started(
+        &self,
+        uid: u32,
+        sequence: u64,
+        expected: Option<&SessionLockId>,
+        started: Instant,
+    ) -> Result<Option<ObservationEnvelope>, String> {
         let boot = current_boot()?;
         let identity = self.discover(uid, started)?;
         if expected.is_some_and(|lock| {
@@ -673,6 +697,42 @@ impl NativeSessionChannel {
             sequence,
         )
         .map(Some)
+    }
+
+    /// Reobserve the settled supervisor, ordinary compositor and security
+    /// generation under the original caller deadline. A successful response
+    /// neither attests an original-login worker nor reserves a display fence.
+    pub fn observe_backlight_owner_before(
+        &self,
+        expected: &SessionLockId,
+        deadline: Instant,
+    ) -> Result<linura_core::BacklightDisplayScope, String> {
+        let started = crate::bus::probe_started_before(deadline)?;
+        self.require_role_started(NativeSessionRole::Control, started)?;
+        let boot = current_boot()?;
+        if expected.epoch().boot() != &boot {
+            return Err("backlight owner belongs to another boot".into());
+        }
+        let identity = self.discover(expected.epoch().uid(), started)?;
+        if identity.invocation != *expected.security_owner_invocation() {
+            return Err("backlight owner invocation changed".into());
+        }
+        let requested = boot_ms()?;
+        let reply = self.call_with_budget(
+            &identity.unique_name,
+            ENDPOINT,
+            INTERFACE,
+            "ObserveBacklightOwner",
+            &(),
+            owner_reply_budget(started.elapsed())?,
+        )?;
+        let wire = decode_backlight_owner(&reply, &identity.unique_name)?;
+        self.revalidate_observation(&identity, &boot, started)?;
+        let scope = backlight_scope(&identity, &boot, expected, wire, requested, boot_ms()?)?;
+        if Instant::now() >= deadline {
+            return Err("backlight owner observation expired".into());
+        }
+        Ok(scope)
     }
 
     pub fn observe_lock(
@@ -1281,6 +1341,75 @@ pub(crate) fn unique_name(value: &str) -> bool {
         && suffix
             .split('.')
             .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+type BacklightWire = (String, u64, String, String, u64, u64, bool);
+
+fn decode_backlight_owner(reply: &zbus::Message, owner: &str) -> Result<BacklightWire, String> {
+    if reply.body().len() > crate::bus::MAX_REPLY_BYTES
+        || !crate::bus::has_output_signature(reply, "(stssttb)")
+        || crate::bus::require_sender(reply, owner, "ObserveBacklightOwner").is_err()
+    {
+        return Err("invalid backlight owner reply".into());
+    }
+    let (wire,): (BacklightWire,) = reply
+        .body()
+        .deserialize()
+        .map_err(|_| "invalid backlight owner fields")?;
+    Ok(wire)
+}
+
+fn backlight_scope(
+    identity: &NativeOwnerIdentity,
+    boot: &BootId,
+    expected: &SessionLockId,
+    wire: BacklightWire,
+    requested: u64,
+    now: u64,
+) -> Result<linura_core::BacklightDisplayScope, String> {
+    let (resource, sampled, compositor, seat, generation, security_epoch, secure) = wire;
+    if sampled < requested || matches!(security_epoch, 0 | u64::MAX) {
+        return Err("backlight owner evidence predates the probe or lacks a security epoch".into());
+    }
+    validate_backlight_owner_sample(identity, boot, expected, &resource, sampled, now)?;
+    let compositor =
+        linura_core::CompositorInvocationId::new(compositor).map_err(|e| e.to_string())?;
+    let topology =
+        linura_core::DisplayTopologyId::new(expected.epoch().clone(), seat, compositor, generation)
+            .map_err(|e| e.to_string())?;
+    Ok(linura_core::BacklightDisplayScope {
+        lock: expected.clone(),
+        topology,
+        security_epoch,
+        secure,
+    })
+}
+
+fn validate_backlight_owner_sample(
+    identity: &NativeOwnerIdentity,
+    boot: &BootId,
+    expected: &SessionLockId,
+    resource: &str,
+    sampled_boot_ms: u64,
+    now_boot_ms: u64,
+) -> Result<(), String> {
+    let claimed = SessionLockId::from_resource(
+        &linura_core::ResourceId::new(resource).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let age = now_boot_ms
+        .checked_sub(sampled_boot_ms)
+        .ok_or("protected backlight owner evidence is from the future")?;
+    if sampled_boot_ms == 0
+        || age > VALID_FOR_MS
+        || &claimed != expected
+        || claimed.epoch().uid() != identity.uid
+        || claimed.epoch().boot() != boot
+        || claimed.security_owner_invocation() != &identity.invocation
+    {
+        return Err("protected backlight owner evidence has stale or substituted identity".into());
+    }
+    Ok(())
 }
 
 fn require_observation_signature(reply: &zbus::Message) -> Result<(), String> {

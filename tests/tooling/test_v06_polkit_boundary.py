@@ -481,6 +481,7 @@ matrix() {
             )
         )
         for operation in (
+            "set-backlight",
             "apply-display-layout",
             "restore-original-display-layout",
             "finalize-original-display-restoration",

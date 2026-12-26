@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
 mod display_adapter;
-mod display_approval;
 mod display_decision;
 mod display_safety;
 mod runtime;

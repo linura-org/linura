@@ -17,6 +17,11 @@ mod agent_interpretation;
 mod approval;
 mod approval_review;
 mod authority_clock;
+pub mod backlight_contract;
+mod backlight_display;
+pub use backlight_display::BacklightDisplayReview;
+#[cfg(feature = "s21-backlight-storage-fixture")]
+pub use managed_lifecycle::qualify_backlight_storage;
 mod display_checkpoint;
 mod display_finalization_intent;
 mod display_finalization_plan;
