@@ -34,6 +34,7 @@ REQUIRED = (
     "apps/linura-shell/plugins/control-center/ControlCenterPanel.qml",
     "apps/linura-shell/plugins/quick-settings/manifest.json",
     "apps/linura-shell/plugins/quick-settings/QuickSettingsPanel.qml",
+    "apps/linura-shell/plugins/session/DisplayControls.qml",
     "apps/linura-shell/plugins/session/SessionControls.qml",
     "apps/linura-shell/plugins/session/manifest.json",
     "apps/linura-shell/plugins/power/PowerControls.qml",
@@ -52,8 +53,11 @@ REQUIRED = (
     "apps/linura-shell/bridge/audio_session_controller.cpp",
     "apps/linura-shell/bridge/session_controller.h",
     "apps/linura-shell/bridge/session_controller.cpp",
+    "apps/linura-shell/bridge/display_report.h",
+    "apps/linura-shell/bridge/display_report.cpp",
     "apps/linura-shell/bridge/session_receipt.h",
     "apps/linura-shell/bridge/session_receipt.cpp",
+    "apps/linura-shell/plugins/session/DisplayControls.qml",
     "apps/linura-shell/plugins/session/SessionControls.qml",
     "apps/linura-shell/plugins/session/manifest.json",
     "apps/linura-shell/plugins/power/PowerControls.qml",
@@ -214,6 +218,7 @@ REQUIRED_IMAGE_ASSETS = {
     "apps/linura-shell/plugins/control-center/manifest.json": "usr/share/linura/shell/plugins/control-center/manifest.json",
     "apps/linura-shell/plugins/quick-settings/QuickSettingsPanel.qml": "usr/share/linura/shell/plugins/quick-settings/QuickSettingsPanel.qml",
     "apps/linura-shell/plugins/quick-settings/manifest.json": "usr/share/linura/shell/plugins/quick-settings/manifest.json",
+    "apps/linura-shell/plugins/session/DisplayControls.qml": "usr/share/linura/shell/plugins/session/DisplayControls.qml",
     "apps/linura-shell/plugins/session/SessionControls.qml": "usr/share/linura/shell/plugins/session/SessionControls.qml",
     "apps/linura-shell/plugins/session/manifest.json": "usr/share/linura/shell/plugins/session/manifest.json",
     "apps/linura-shell/plugins/power/PowerControls.qml": "usr/share/linura/shell/plugins/power/PowerControls.qml",
@@ -329,6 +334,12 @@ def validate(root: Path) -> list[str]:
     power_qml = (root / "apps/linura-shell/plugins/power/PowerControls.qml").read_text(
         encoding="utf-8"
     )
+    displays = (
+        root / "apps/linura-shell/plugins/session/DisplayControls.qml"
+    ).read_text(encoding="utf-8")
+    display_report = (root / "apps/linura-shell/bridge/display_report.cpp").read_text(
+        encoding="utf-8"
+    )
     session_client = (
         root / "apps/linura-shell/bridge/session_controller.cpp"
     ).read_text(encoding="utf-8")
@@ -402,17 +413,23 @@ def validate(root: Path) -> list[str]:
         + "\n"
         + ui_qml
         + "\n"
+        + displays
+        + "\n"
         + session_qml
         + "\n"
         + power_qml
     )
 
     for fragment in FORBIDDEN_BRIDGE + (
+        "BeginDisplayLayout",
+        "ConfirmDisplayLayout",
+        "RevertDisplayLayout",
+        "S21Qualification1",
         "org.freedesktop.login1",
         "org.linura.Executor",
         "org.linura.SecurityOwner",
     ):
-        if fragment in session_client:
+        if fragment in session_client or fragment in display_report:
             failures.append(
                 f"S17 shell client must not acquire native or privileged authority: {fragment}"
             )
@@ -515,6 +532,16 @@ def validate(root: Path) -> list[str]:
         ("SessionController {", shell_qml),
         ("sessionController: managedSessionController", shell_qml),
         ("Session.SessionControls {", quick_settings_qml),
+        ("Session.SessionControls {", panel_qml),
+        ("controller: root.sessionController", panel_qml),
+        ("DisplayControls {", session_qml),
+        ("root.controller.inspectDisplayRequest(request.text)", displays),
+        ("root.controller.refreshDisplays()", displays),
+        ('QStringLiteral("GetOwnDisplaySnapshot")', session_client),
+        ('QStringLiteral("GetDisplayLayoutStatus")', session_client),
+        ("generation != displayGeneration_", session_client),
+        ("now - report.observed >= report.validFor", display_report),
+        ("if (!enabled || !transition.reviewing", power_qml),
         ("controller: root.sessionController", quick_settings_qml),
         ("Power.PowerControls {", session_qml),
         ("root.controller.recover()", session_qml),
@@ -2031,6 +2058,8 @@ def validate(root: Path) -> list[str]:
                     "org.linura.Authority1.GetOwnNativeIdleStatus",
                     "org.linura.Authority1.GetOwnIdleAdvisoryPreference",
                     "org.linura.Authority1.SetOwnIdleAdvisoryPreference",
+                    "org.linura.Authority1.GetOwnDisplaySnapshot",
+                    "org.linura.Authority1.GetDisplayLayoutStatus",
                     "org.linura.Authority1.GetOwnSessionLock",
                     "org.linura.Authority1.ConvergeSessionLock",
                     "org.linura.Authority1.RecoverSessionLock",
@@ -2080,6 +2109,7 @@ def validate(root: Path) -> list[str]:
         encoding="utf-8"
     )
     for source, expected in (
+        (panel_qml, 'import "../session" as Session'),
         (quick_settings_qml, 'import "../session" as Session'),
         (quick_settings_qml, "Session.SessionControls {"),
         (session_qml, 'import "../power" as Power'),
@@ -2089,7 +2119,11 @@ def validate(root: Path) -> list[str]:
             failures.append(
                 f"packaged session/power QML relative import missing: {expected}"
             )
-    for name, source in (("session", session_qml), ("power", power_qml)):
+    for name, source in (
+        ("session", session_qml),
+        ("power", power_qml),
+        ("displays", displays),
+    ):
         if any(
             marker in source
             for marker in (

@@ -134,6 +134,12 @@ ShellRoot {
         respectInhibitors: true
     }
 
+    // Discard local previews when the input surface or output changes. Pending
+    // managed requests retain their original identity and recovery path.
+    onOverlayScreenChanged: managedSessionController.resetPresentation()
+    onControlCenterOpenChanged: if (!controlCenterOpen) managedSessionController.resetPresentation()
+    onQuickSettingsOpenChanged: if (!quickSettingsOpen) managedSessionController.resetPresentation()
+
     SessionController {
         id: managedSessionController
     }
@@ -245,6 +251,7 @@ ShellRoot {
         targetScreen: shell.overlayScreen ? shell.overlayScreen : shell.defaultOverlayScreen()
         topInset: workstationPanel.panelHeight
         opened: shell.controlCenterOpen
+        sessionController: managedSessionController
         controller: audioController
         onCloseRequested: shell.hideControlCenter()
     }

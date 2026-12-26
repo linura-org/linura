@@ -148,6 +148,8 @@ RUNTIME_ASSETS = {
     / "packaging/systemd/user/linura-shell.service": "usr/lib/systemd/user/linura-shell.service",
     ROOT / "apps/linura-shell/shell.qml": "usr/share/linura/shell/shell.qml",
     ROOT
+    / "apps/linura-shell/plugins/session/DisplayControls.qml": "usr/share/linura/shell/plugins/session/DisplayControls.qml",
+    ROOT
     / "apps/linura-shell/plugins/session/SessionControls.qml": "usr/share/linura/shell/plugins/session/SessionControls.qml",
     ROOT
     / "apps/linura-shell/plugins/session/manifest.json": "usr/share/linura/shell/plugins/session/manifest.json",

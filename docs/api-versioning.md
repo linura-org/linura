@@ -98,7 +98,10 @@ S21-5 adds three Experimental methods to Authority1. The input-free
 monotonic change time in microseconds. The input-free
 `GetOwnIdleAdvisoryPreference` returns seconds and revision.
 `SetOwnIdleAdvisoryPreference` accepts only seconds and expected revision.
-Both preference methods return a `(ut)` pair. Revision zero denotes the
+The Experimental SDK reports `NativeIdleStatus` and `IdleAdvisoryPreference`
+consume these existing wire shapes. CLI commands `native-idle-status`,
+`idle-advisory-preference` and `set-idle-advisory-preference` use the same
+nonprivileged client. Both preference methods return a `(ut)` pair. Revision zero denotes the
 unsaved five-minute default. A lost response requires a fresh read.
 The authenticated UID scopes these local settings. The current native
 graphical login is checked independently. This is neither a grant to

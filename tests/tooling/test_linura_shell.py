@@ -191,6 +191,8 @@ class LinuraShellContractTests(unittest.TestCase):
                 "session",
                 "org.linura.Authority1.GetProtectiveLockSettingRequestStatus",
             ),
+            ("session", "org.linura.Authority1.GetOwnDisplaySnapshot"),
+            ("session", "org.linura.Authority1.GetDisplayLayoutStatus"),
             (
                 "session",
                 "org.linura.Authority1.GetOwnNativeIdleStatus",
@@ -224,6 +226,56 @@ class LinuraShellContractTests(unittest.TestCase):
                         "first-party and authority-free",
                         check_linura_shell.validate(root),
                     )
+
+    def test_device_surfaces_cannot_drop_ownership_or_turn_preview_into_dispatch(self):
+        for relative, original, replacement in (
+            (
+                "plugins/control-center/ControlCenterPanel.qml",
+                "controller: root.sessionController",
+                "controller: unrelated",
+            ),
+            (
+                "plugins/session/DisplayControls.qml",
+                "root.controller.refreshDisplays()",
+                "root.controller.request(1)",
+            ),
+            (
+                "bridge/session_controller.cpp",
+                "GetOwnDisplaySnapshot",
+                "BeginDisplayLayout",
+            ),
+            (
+                "bridge/session_controller.cpp",
+                "GetDisplayLayoutStatus",
+                "ConfirmDisplayLayout",
+            ),
+            (
+                "bridge/session_controller.cpp",
+                "generation != displayGeneration_",
+                "false",
+            ),
+            (
+                "bridge/display_report.cpp",
+                "now - report.observed >= report.validFor",
+                "false",
+            ),
+            (
+                "plugins/power/PowerControls.qml",
+                "!enabled || !transition.reviewing",
+                "false",
+            ),
+        ):
+            with (
+                self.subTest(original=original),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                self._copy_fixture(root)
+                path = root / "apps/linura-shell" / relative
+                source = path.read_text(encoding="utf-8")
+                self.assertIn(original, source)
+                path.write_text(source.replace(original, replacement), encoding="utf-8")
+                self.assertTrue(check_linura_shell.validate(root))
 
     def test_session_power_manifest_and_import_boundaries_fail_closed(self) -> None:
         for plugin in ("session", "power"):

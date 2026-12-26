@@ -8,6 +8,9 @@ ColumnLayout {
     required property var controller
     property string idleAdvisory: qsTr("Compositor idle observation unavailable.")
     signal focusEntered(var item)
+    signal reviewStarted
+    onVisibleChanged: if (!visible)
+        reviewStarted()
     spacing: theme.spacingSm
 
     LinuraTheme {
@@ -91,30 +94,123 @@ ColumnLayout {
         }
     }
 
+    function focusPreview() {
+        root.reviewStarted();
+        const first = actions.itemAt(0);
+        if (first)
+            first.focusPreview();
+    }
+
     Repeater {
+        id: actions
         model: [{
                 "label": qsTr("Lock then suspend"),
-                "action": SessionController.Suspend
+                "action": SessionController.Suspend,
+                "detail": qsTr("Suspend pauses this computer. Your session must be secured first. Sleep may be blocked by another session or an inhibitor.")
             }, {
                 "label": qsTr("Log out…"),
-                "action": SessionController.Logout
+                "action": SessionController.Logout,
+                "detail": qsTr("Logging out ends this login and closes its applications. Save your work first.")
             }, {
                 "label": qsTr("Reboot…"),
-                "action": SessionController.Reboot
+                "action": SessionController.Reboot,
+                "detail": qsTr("Reboot restarts this computer. Unsaved work may be lost.")
             }, {
                 "label": qsTr("Shut down…"),
-                "action": SessionController.PowerOff
+                "action": SessionController.PowerOff,
+                "detail": qsTr("Shut down turns off this computer. Unsaved work may be lost.")
             }]
-        delegate: LinuraButton {
+        delegate: ColumnLayout {
+            id: transition
             required property var modelData
+            property bool reviewing: false
             Layout.fillWidth: true
-            text: modelData.label
-            enabled: !root.controller.busy && !root.controller.hasPending
-            onClicked: root.controller.request(modelData.action)
-            onActiveFocusChanged: if (activeFocus)
-                root.focusEntered(this)
-            Accessible.name: text
-            Accessible.description: qsTr("Secures this session, then requests native administrator authentication for the exact action. No force or inhibitor bypass.")
+            spacing: theme.spacingXs
+
+            function focusPreview() {
+                preview.forceActiveFocus(Qt.ShortcutFocusReason);
+            }
+            function discard() {
+                reviewing = false;
+            }
+
+            Connections {
+                target: root.controller
+                function onContextInvalidated() {
+                    transition.discard();
+                }
+            }
+
+            LinuraButton {
+                id: preview
+                objectName: "powerPreview" + transition.modelData.action
+                Layout.fillWidth: true
+                text: transition.modelData.label
+                enabled: !root.controller.busy && !root.controller.hasPending
+                onEnabledChanged: if (!enabled)
+                    transition.discard()
+                onClicked: {
+                    if (!enabled)
+                        return;
+                    root.reviewStarted();
+                    transition.reviewing = true;
+                    cancel.forceActiveFocus(Qt.TabFocusReason);
+                }
+                onActiveFocusChanged: if (activeFocus)
+                    root.focusEntered(this)
+                Accessible.name: text
+                Accessible.description: qsTr("Review this action before requesting a secure lock and administrator authentication.")
+            }
+
+            Connections {
+                target: root
+                function onReviewStarted() {
+                    transition.discard();
+                }
+            }
+
+            LinuraText {
+                id: details
+                Layout.fillWidth: true
+                visible: transition.reviewing
+                text: transition.modelData.detail
+                wrapMode: Text.Wrap
+                Accessible.name: text
+            }
+
+            LinuraButton {
+                id: cancel
+                objectName: "cancelPower" + transition.modelData.action
+                Layout.fillWidth: true
+                visible: transition.reviewing
+                text: qsTr("Cancel")
+                Accessible.name: qsTr("Cancel preview of %1").arg(preview.text)
+                Accessible.description: details.text
+                onClicked: {
+                    transition.discard();
+                    preview.forceActiveFocus(Qt.OtherFocusReason);
+                }
+                onActiveFocusChanged: if (activeFocus)
+                    root.focusEntered(this)
+            }
+
+            LinuraButton {
+                objectName: "continuePower" + transition.modelData.action
+                Layout.fillWidth: true
+                visible: transition.reviewing
+                enabled: visible && preview.enabled
+                text: qsTr("Continue to secure lock…")
+                Accessible.name: qsTr("Continue with %1").arg(preview.text)
+                Accessible.description: details.text + " " + qsTr("Requires action-specific authentication in the native locker.")
+                onClicked: {
+                    if (!enabled || !transition.reviewing || !root.Window.window || !root.Window.window.active)
+                        return;
+                    transition.discard();
+                    root.controller.request(modelData.action);
+                }
+                onActiveFocusChanged: if (activeFocus)
+                    root.focusEntered(this)
+            }
         }
     }
 }

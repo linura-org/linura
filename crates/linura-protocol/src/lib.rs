@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
 mod display;
+mod idle;
 pub use display::{
     DISPLAY_LAYOUT_REQUEST_PREFIX, DisplayLayoutReceipt, DisplayLayoutRequest, DisplayLayoutState,
     DisplaySnapshot, display_layout_request_id,
 };
+pub use idle::{IdleAdvisoryPreference, NativeIdleStatus};
 
 use std::collections::BTreeMap;
 
