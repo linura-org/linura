@@ -86,10 +86,15 @@ TARGETS = {
     "networking.set-enabled": (
         "manager",
         "global-network-epoch",
-        "enabled",
+        "networking_enabled",
         {"route-impact-review"},
     ),
-    "wifi.set-enabled": ("manager", "radio-epoch", "enabled", {"radio-impact-review"}),
+    "wifi.set-enabled": (
+        "manager",
+        "radio-epoch",
+        "wireless_enabled",
+        {"radio-impact-review"},
+    ),
     "connection.activate": (
         "connections",
         "device-profile-revision",

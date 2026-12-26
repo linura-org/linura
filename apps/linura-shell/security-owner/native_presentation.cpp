@@ -184,6 +184,12 @@ class NativePresentation::Impl final
                         "Use your login password to allow one Wi-Fi prompt. Escape cancels.");
                 }
                 break;
+            case ApprovalPurpose::AuthenticateNetworkRadio:
+                title = QStringLiteral("Review radio change");
+                explanation = QStringLiteral(
+                    "Authenticate the original owner for this exact networking or Wi-Fi "
+                    "radio review. This does not authorize execution. Escape cancels.");
+                break;
             case ApprovalPurpose::ConfirmLock:
             default:
                 faulted = true;
