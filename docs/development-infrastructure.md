@@ -384,6 +384,12 @@ can change, so a version-pinned runner alone is not immutable. Fresh security
 audits remain deliberately time-dependent; offline Cargo metadata is not one.
 
 
+## Development-only build performance screening
+
+[ADR 0056](adr/0056-adaptive-compute-and-execution-boundary.md) proposes opt-in performance screening, distinct from canonical CI and qualification. Compare the repository-pinned Rust toolchain baseline (clean, no-op, leaf edit, shared-dependency edit) with controlled parallelism, supported linker and line-table profiles where available. Keep each variant in independent scratch targets on an explicitly prepared development host with sufficient disk/RAM; record workload, configuration, toolchain, elapsed/CPU time, peak memory, disk/I/O and output/equivalence checks. Stop at explicit resource/time bounds. Measure QML/CMake, VM/system and native runtime workloads separately rather than extrapolating Rust-only results.
+
+Prefer the common screening method proposed in [Evolunor PR #5](https://github.com/ProdKit-dev/evolunor/pull/5) after independent review, or ordinary pinned Cargo commands; do not copy a second generic harness. No external script execution, new compiler/linker dependency, shared target/output cache, release build change, workflow skip, runner expansion or package installation is authorized by this proposal. Keep experiments non-authoritative and local by default; no result is a qualification or release claim. The dependency-input-only cache policy and exact-source independent release reproduction remain unchanged.
+
 ## Qualification execution envelopes
 
 `contracts/qualification-execution-envelopes.toml` is the reviewed inventory

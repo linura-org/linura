@@ -35,6 +35,10 @@ Enterprise features extend the local control model; they do not replace it. A st
 - remote diagnostics with explicit user/admin policy;
 - update rings and rollback coordination.
 
+## Optional compute pools
+
+A compute pool is not the fleet authority service or a new machine class. Under [ADR 0056](adr/0056-adaptive-compute-and-execution-boundary.md), an optional workload coordinator may discover scoped host offers, translate placement proposals, transfer authorized inputs/results and reconcile attempt/lease state. Local Control separately admits and enforces resources and effects; general scheduling/optimization is an optional qualified Evolunor integration, not a parallel enterprise scheduler. Partition, tenant separation, charge/budget authorization and local break-glass recovery must be independently qualified. Remote availability or a remote result receipt never establishes local machine truth.
+
 ## Non-negotiable properties
 
 - Remote authority is explicit and revocable.
