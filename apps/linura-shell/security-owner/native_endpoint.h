@@ -1,6 +1,7 @@
 #pragma once
 
 #include "native_scope.h"
+#include "native_network_credentials.h"
 #include <QDBusArgument>
 #include <QDBusContext>
 #include <QDBusUnixFileDescriptor>
@@ -22,6 +23,25 @@ struct NativeApprovalWire final
 };
 QDBusArgument &operator<<(QDBusArgument &wire, const NativeApprovalWire &scope);
 const QDBusArgument &operator>>(const QDBusArgument &wire, NativeApprovalWire &scope);
+
+// Exact nested D-Bus scope: 8 original-request fields and 7 native target
+// strings plus kernel generation, settings generation and persistence refusal.
+// The received transport sender remains independent of these encoded fields.
+struct NativeNetworkCredentialWire final
+{
+    QString resource, principal, operation, request, originalSender, systemBusId;
+    QString networkManagerOwner, seat;
+    QString deviceObject, deviceInterface, profileObject, profileUuid, profileFingerprint;
+    QString requestDigest, reviewDigest;
+    quint32 deviceIfindex = 0;
+    quint64 networkNamespace = 0;
+    quint64 settingsVersion = 0;
+    quint64 observationGeneration = 0;
+    bool persistRequested = false;
+    [[nodiscard]] std::optional<NativeNetworkCredentialScope> scope() const;
+};
+QDBusArgument &operator<<(QDBusArgument &wire, const NativeNetworkCredentialWire &scope);
+const QDBusArgument &operator>>(const QDBusArgument &wire, NativeNetworkCredentialWire &scope);
 
 struct NativeLockObservationWire final
 {
@@ -167,6 +187,10 @@ class NativeEndpoint final : public QObject, protected QDBusContext
         "type=\"(sssst)\" direction=\"in\"/><arg name=\"decision_digest\" type=\"s\" "
         "direction=\"in\"/><arg name=\"confirm\" type=\"b\" direction=\"in\"/><arg "
         "name=\"accepted\" type=\"b\" direction=\"out\"/></method>"
+        "<method name=\"ArmNetworkCredential\">"
+        "<arg name=\"scope\" type=\"((ssssssss)(sssssssutttb))\" direction=\"in\"/>"
+        "<arg name=\"armed\" type=\"b\" direction=\"out\"/></method>"
+        "<method name=\"CancelNetworkCredential\"/>"
         "<method name=\"ObserveLock\"><arg name=\"observation\" type=\"(sbt)\" "
         "direction=\"out\"/></method>"
         "<method name=\"ObserveDisplay\"><arg name=\"observation\" type=\"(ssstssb)\" "
@@ -334,6 +358,8 @@ class NativeEndpoint final : public QObject, protected QDBusContext
     bool CancelDisplayApproval(const NativeApprovalWire &, const QString &material,
                                const QString &reason, quint64 deadline_unix_ms,
                                quint64 deadline_boot_ms);
+    bool ArmNetworkCredential(const NativeNetworkCredentialWire &scope);
+    void CancelNetworkCredential();
     NativeLockObservationWire ObserveLock();
     bool ArmDisplayDecision(const QString &principal, const QString &request,
                             const NativeDisplayAttemptQueryWire &, const QString &decisionDigest,
@@ -433,6 +459,7 @@ class NativeEndpoint final : public QObject, protected QDBusContext
 } // namespace Linura::SecurityOwner
 
 Q_DECLARE_METATYPE(Linura::SecurityOwner::NativeApprovalWire)
+Q_DECLARE_METATYPE(Linura::SecurityOwner::NativeNetworkCredentialWire)
 Q_DECLARE_METATYPE(Linura::SecurityOwner::NativeLockObservationWire)
 Q_DECLARE_METATYPE(Linura::SecurityOwner::NativePowerPermissionWire)
 Q_DECLARE_METATYPE(Linura::SecurityOwner::NativeDisplayObservationWire)

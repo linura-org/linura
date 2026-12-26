@@ -1,6 +1,7 @@
 #pragma once
 
 #include "native_scope.h"
+#include "native_network_credentials.h"
 #include "native_sleep_fence.h"
 #include "native_startup.h"
 #include "compositor_probe.h"
@@ -79,6 +80,9 @@ class NativeRuntime final : public QObject
     // Cancels only display continuation and awaits the original compensation.
     // True is safety readiness, never lock, power or display authority.
     [[nodiscard]] bool retireDisplayForSecurity(const QDBusMessage &, const NativeLockIdentity &);
+    [[nodiscard]] bool armNetworkCredential(const QDBusMessage &received,
+                                            const NativeNetworkCredentialScope &scope);
+    void cancelNetworkCredential(const QDBusMessage &received);
     [[nodiscard]] bool dispatchPrepared(const QDBusMessage &received,
                                         const NativeLockIdentity &identity, bool secure);
     [[nodiscard]] std::optional<NativeObservedLockState> observe(const QDBusMessage &received);
