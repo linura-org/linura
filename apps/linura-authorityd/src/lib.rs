@@ -69,3 +69,4 @@ pub fn display_request(
 pub mod backlight_handoff;
 pub mod display_approval;
 pub mod original_user_backlight;
+pub mod wifi_scan;

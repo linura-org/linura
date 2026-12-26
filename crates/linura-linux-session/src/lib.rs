@@ -84,6 +84,7 @@ pub use owner::{
     NativeDisplayRetiredPowerFence, NativeDisplaySafetyRequest, NativeDisplayStartupPeer,
     NativeDisplayStartupRequest, NativeKeptAdoptionCheckpoint, NativeNetworkOrigin,
     NativeNetworkSubjectCorrelation, NativeNetworkSubjectRequest, NativeOwnerIdentity,
+    NativeWifiScanCompletion, NativeWifiScanSample, NativeWifiScanScope,
 };
 pub use service::protect_before_native_sleep;
 pub use sleep_gate::NativeSleepEntry;
