@@ -367,6 +367,160 @@ fn check_kernel_link(original: &File, current: File) -> Result<u32, ProviderErro
     Ok(before.2)
 }
 
+/// Validate only the bounded, visible profile UUID correlation. An empty
+/// result is NOT a permission, uniqueness proof or authorization to create.
+fn canonical_profile_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value != "00000000-0000-0000-0000-000000000000"
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
+            }
+        })
+}
+
+fn reject_visible_uuid_collision(requested: &str, visible: &[String]) -> Result<(), ProviderError> {
+    if !canonical_profile_uuid(requested) || visible.len() > MAX_PROFILE_OBJECTS {
+        return Err(invalid(
+            "requested profile UUID or visible inventory bounds",
+        ));
+    }
+    let mut unique = BTreeSet::new();
+    for uuid in visible {
+        if !canonical_profile_uuid(uuid)
+            || !unique.insert(uuid.as_str())
+            || uuid.as_str() == requested
+        {
+            return Err(invalid(
+                "duplicate or already existing visible profile UUID",
+            ));
+        }
+    }
+    Ok(())
+}
+
+// A path and version alone cannot certify that the second read saw the
+// same visible UUID, settings projection and persistence state.
+#[derive(Eq, PartialEq)]
+struct VisibleProfile {
+    revision: NetworkProfileRevision,
+    unsaved: bool,
+    flags: u32,
+}
+
+impl VisibleProfile {
+    fn require_same(&self, later: &Self) -> Result<(), ProviderError> {
+        if self != later {
+            return Err(invalid("visible profile changed during UUID check"));
+        }
+        Ok(())
+    }
+}
+
+fn require_persistent_profile(props: &HashMap<String, OwnedValue>) -> Result<(), ProviderError> {
+    if snapshot_property::<bool>(props, "Unsaved")?
+        || snapshot_property::<u32>(props, "Flags")? != 0
+    {
+        return Err(invalid(
+            "profile is unsaved, generated, volatile, external or has unknown flags",
+        ));
+    }
+    Ok(())
+}
+
+impl NetworkManagerObserver {
+    /// Read-only, double-source verification of an existing saved-profile
+    /// revision. The actual unique NM owner, original settings path, UUID,
+    /// per-object Settings.Connection.VersionId, secret-free fingerprint, flags and complete
+    /// bounded native inventory must agree across dependent reads.
+    ///
+    /// This is a preflight *veto*, not native compare-and-swap, Polkit consent,
+    /// a durable grant or a verified post-mutation state. An NM Update2/Delete
+    /// dispatcher must still prove atomic revision safety independently.
+    pub fn require_native_saved_profile_revision(
+        &self,
+        expected: &NetworkProfileRevision,
+    ) -> Result<(), ProviderError> {
+        let probe = self.snapshot();
+        let epoch = probe.native_epoch()?;
+        if epoch != *expected.epoch() {
+            return Err(invalid("saved profile owner, bus or boot changed"));
+        }
+        let owner = epoch.owner().as_str();
+        let before = probe.profile_index(owner)?;
+        let path = before
+            .get(&expected.object().sequence())
+            .ok_or_else(|| invalid("saved profile path is absent"))?;
+        if path.as_str() != expected.object().native_path() {
+            return Err(invalid("saved profile object path was substituted"));
+        }
+        let first_props = bounded_props(&probe, owner, path.as_str(), NM_PROFILE_INTERFACE)?;
+        require_persistent_profile(&first_props)?;
+        let first = probe.profile_revision(&epoch, path, &first_props)?;
+        if first != *expected {
+            return Err(invalid("saved profile has a foreign or stale revision"));
+        }
+        let second_props = bounded_props(&probe, owner, path.as_str(), NM_PROFILE_INTERFACE)?;
+        require_persistent_profile(&second_props)?;
+        let second = probe.profile_revision(&epoch, path, &second_props)?;
+        if first != second || probe.profile_index(owner)? != before {
+            return Err(invalid("saved profile source changed during verification"));
+        }
+        probe.require_native_epoch(&epoch)?;
+        Ok(())
+    }
+
+    /// Bounded and source-pinned *visible-inventory veto* for future
+    /// S18-8 create requests. D-Bus visibility depends on the authenticated
+    /// caller; absence in ListConnections is not authoritative proof that
+    /// another user's profile/UUID does not exist. A future native dispatcher
+    /// must establish complete original-user, Polkit and global uniqueness
+    /// evidence separately before AddConnection2 may be enabled.
+    pub fn reject_existing_visible_profile_uuid(
+        &self,
+        original_epoch: &NetworkManagerEpoch,
+        requested_uuid: &str,
+    ) -> Result<(), ProviderError> {
+        if !canonical_profile_uuid(requested_uuid) {
+            return Err(invalid("requested profile UUID"));
+        }
+        let probe = self.snapshot();
+        let current = probe.native_epoch()?;
+        if current != *original_epoch {
+            return Err(invalid(
+                "saved profile inventory owner, bus or boot changed",
+            ));
+        }
+        let owner = current.owner().as_str();
+        let initial_index = probe.profile_index(owner)?;
+        let mut found = Vec::with_capacity(initial_index.len());
+        let mut profiles = Vec::with_capacity(initial_index.len());
+        let read = |path: &OwnedObjectPath| -> Result<VisibleProfile, ProviderError> {
+            let props = bounded_props(&probe, owner, path.as_str(), NM_PROFILE_INTERFACE)?;
+            Ok(VisibleProfile {
+                revision: probe.profile_revision(&current, path, &props)?,
+                unsaved: snapshot_property(&props, "Unsaved")?,
+                flags: snapshot_property(&props, "Flags")?,
+            })
+        };
+        for path in initial_index.values() {
+            let profile = read(path)?;
+            found.push(profile.revision.uuid().to_owned());
+            profiles.push((path, profile));
+        }
+        for (path, profile) in profiles {
+            profile.require_same(&read(path)?)?;
+        }
+        if probe.profile_index(owner)? != initial_index {
+            return Err(invalid("saved profile inventory changed during UUID check"));
+        }
+        probe.require_native_epoch(&current)?;
+        reject_visible_uuid_collision(requested_uuid, &found)
+    }
+}
+
 #[derive(PartialEq)]
 struct DeviceTopology {
     inventory: NetworkDeviceInventory,
@@ -1175,6 +1329,84 @@ mod tests {
                 ("type".to_owned(), text_value("802-3-ethernet")),
             ]),
         )])
+    }
+
+    #[test]
+    fn visible_identity_checks_more_than_version_and_path() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let epoch = NetworkManagerEpoch::new(
+            BootId::new("abcd1234-1234-4567-89ab-0123456789ab")?,
+            SystemBusInstanceId::new("fedcba9876543210abcdef0123456789")?,
+            NetworkManagerOwner::new(":1.93")?,
+        );
+        let object = NetworkObjectId::from_path(
+            NetworkObjectKind::SettingsConnection,
+            "/org/freedesktop/NetworkManager/Settings/3",
+        )?;
+        let sample = |uuid: &str,
+                      fingerprint: &str,
+                      unsaved,
+                      flags|
+         -> Result<VisibleProfile, Box<dyn std::error::Error>> {
+            Ok(VisibleProfile {
+                revision: NetworkProfileRevision::new(
+                    epoch.clone(),
+                    object.clone(),
+                    uuid,
+                    9,
+                    fingerprint.repeat(64),
+                )?,
+                unsaved,
+                flags,
+            })
+        };
+        const UUID: &str = "10203040-5060-7080-90ab-cdef12345678";
+        let initial = sample(UUID, "a", false, 0)?;
+        assert!(initial.require_same(&sample(UUID, "a", false, 0)?).is_ok());
+        for other in [
+            sample("20203040-5060-7080-90ab-cdef12345678", "a", false, 0)?,
+            sample(UUID, "b", false, 0)?,
+            sample(UUID, "a", true, 0)?,
+            sample(UUID, "a", false, 4)?,
+        ] {
+            assert!(initial.require_same(&other).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn visible_uuid_veto_rejects_duplicate_or_substituted_profile_identity() {
+        const A: &str = "10203040-5060-7080-90ab-cdef12345678";
+        const B: &str = "20203040-5060-7080-90ab-cdef12345678";
+        const C: &str = "30203040-5060-7080-90ab-cdef12345678";
+        assert!(reject_visible_uuid_collision(A, &[]).is_ok());
+        assert!(reject_visible_uuid_collision(A, &[B.into(), C.into()]).is_ok());
+        assert!(reject_visible_uuid_collision(A, &[A.into()]).is_err());
+        assert!(reject_visible_uuid_collision(A, &[B.into(), B.into()]).is_err());
+        assert!(reject_visible_uuid_collision(A, &[String::new()]).is_err());
+        assert!(reject_visible_uuid_collision("NOT_A_UUID", &[]).is_err());
+        assert!(
+            reject_visible_uuid_collision("00000000-0000-0000-0000-000000000000", &[],).is_err()
+        );
+        assert!(
+            reject_visible_uuid_collision(A, &vec![B.into(); MAX_PROFILE_OBJECTS + 1],).is_err()
+        );
+    }
+
+    #[test]
+    fn saved_revision_requires_explicit_persistence_and_known_flags() {
+        let mut props = HashMap::new();
+        assert!(require_persistent_profile(&props).is_err());
+        props.insert("Unsaved".into(), OwnedValue::from(false));
+        assert!(require_persistent_profile(&props).is_err());
+        for flags in [1u32, 2, 4, 8, 1 << 31] {
+            props.insert("Flags".into(), OwnedValue::from(flags));
+            assert!(require_persistent_profile(&props).is_err());
+        }
+        props.insert("Flags".into(), OwnedValue::from(0u32));
+        assert!(require_persistent_profile(&props).is_ok());
+        props.insert("Unsaved".into(), OwnedValue::from(true));
+        assert!(require_persistent_profile(&props).is_err());
     }
 
     #[test]

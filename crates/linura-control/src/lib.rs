@@ -41,6 +41,7 @@ pub use display_plan::DisplayLayoutPlanRequest;
 pub use display_safety::{DisplayLayoutSafetyReview, DisplaySafetyError};
 mod managed_lifecycle;
 pub mod network_authority;
+pub mod network_profile;
 mod operation_registry;
 mod operation_semantics;
 mod plan_preview;
