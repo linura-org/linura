@@ -256,7 +256,7 @@ fn bounded_unique(
     Ok(paths)
 }
 
-fn ip_row(
+pub(super) fn ip_row(
     values: &HashMap<String, OwnedValue>,
     family: u8,
     is_route: bool,
@@ -475,7 +475,7 @@ impl NetworkSnapshot<'_> {
         Ok(inventory)
     }
 
-    fn wireless_index(
+    pub(super) fn wireless_index(
         &self,
         owner: &str,
         device: &OwnedObjectPath,
@@ -512,7 +512,10 @@ impl NetworkSnapshot<'_> {
         Ok(devices)
     }
 
-    fn active_index(&self, owner: &str) -> Result<BTreeMap<u64, OwnedObjectPath>, ProviderError> {
+    pub(super) fn active_index(
+        &self,
+        owner: &str,
+    ) -> Result<BTreeMap<u64, OwnedObjectPath>, ProviderError> {
         let props = bounded_props(self, owner, NM_PATH, NM_INTERFACE)?;
         let paths: Vec<OwnedObjectPath> = snapshot_property(&props, "ActiveConnections")?;
         native_index(
@@ -522,7 +525,10 @@ impl NetworkSnapshot<'_> {
         )
     }
 
-    fn profile_index(&self, owner: &str) -> Result<BTreeMap<u64, OwnedObjectPath>, ProviderError> {
+    pub(super) fn profile_index(
+        &self,
+        owner: &str,
+    ) -> Result<BTreeMap<u64, OwnedObjectPath>, ProviderError> {
         let reply = self.read(
             owner,
             NM_SETTINGS_PATH,
@@ -557,7 +563,7 @@ impl NetworkSnapshot<'_> {
         Ok(version)
     }
 
-    fn profile_revision(
+    pub(super) fn profile_revision(
         &self,
         epoch: &NetworkManagerEpoch,
         path: &OwnedObjectPath,
