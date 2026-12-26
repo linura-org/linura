@@ -31,7 +31,7 @@ FROZEN_FORMAT_INPUTS = {
     "apps/linura-shell/bridge/audio_session_controller.cpp": "8d2ccee988dfff9b55f690954fff0a4628967580be21dbadd2d4bb0b9b4229b5",
     "apps/linura-shell/bridge/audio_session_controller.h": "ad34a06d80726946c583c0bab2db3e9aa7fecb49aa2900d29584f87b5b1cffae",
     "packaging/wireplumber/linura-session-audio.lua": "b4830d578d7ceadf46062c6fd93597898cd0d7708d9cf7101f820c6506a62019",
-    "qualification/v010/shell-runtime/run-shell-runtime.sh": "69c489d06175c89840e38adbc80ecdbea7486d8ff6a955f3a68e1073c05d8755",
+    "qualification/v010/shell-runtime/run-shell-runtime.sh": "61867f10f34872616c2b6a56eeb02c302499e2900c3ebdaee88a685bb037f0e5",
     "qualification/v010/workstation-acceptance/record-session.sh": "b9e90e16aea31a6e87e1d901c0ae7b0a22c45d8d9b7b99d7e16939555ea0e9fc",
     "qualification/v010/workstation-acceptance/launch-interactive.sh": "9a19a79b9e3f7b8b68d6a2e98d4895c45be7d13ad0feaa5cd4470c0f6d8afbba",
     "qualification/v010/workstation-acceptance/capture-hardware-session.sh": "ce2257338be8b6b1f9b07248102f28808bbbecf83277f886163127e244d11ad3",

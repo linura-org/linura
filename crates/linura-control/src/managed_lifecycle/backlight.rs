@@ -84,11 +84,11 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         if !contract::original_subject_matches(principal, &request.resource) {
             return Err(unsupported());
         }
-        self.audit_backlight_journal()?;
+        self.audit_device_journal()?;
         project(request)
     }
 
-    pub(super) fn audit_backlight_journal(&self) -> Result<(), ManagedLifecycleError> {
+    pub(super) fn audit_device_journal(&self) -> Result<(), ManagedLifecycleError> {
         self.request_journal
             .as_ref()
             .ok_or_else(unsupported)?

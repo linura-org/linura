@@ -2,7 +2,7 @@
 //! evidence of a secure compositor lock. Screen coverage is a separate fact from
 //! the security-owning locker and must be verified by Control before mutation.
 
-pub(crate) mod backlight_subject;
+pub(crate) mod original_subject;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{Debug, Formatter};
@@ -1230,6 +1230,34 @@ impl SessionSnapshot {
     }
 }
 
+/// Reuse the canonical S17 parser and kernel boot validation. A positive
+/// observation is advisory and never establishes secure lock coverage.
+pub(crate) fn active_storage_session(
+    properties: &HashMap<String, OwnedValue>,
+) -> Result<(SessionEpoch, String, u32), ProviderError> {
+    let session = SessionSnapshot::from_properties(properties, current_boot()?)?;
+    require_storage_session(&session)?;
+    Ok((session.epoch, session.seat, session.leader))
+}
+
+fn require_storage_session(session: &SessionSnapshot) -> Result<(), ProviderError> {
+    if session.epoch.uid() == 0
+        || session.session_type != "wayland"
+        || session.session_class != "user"
+        || session.state != "active"
+        || !session.active
+        || session.remote
+        || session.locked_hint
+        || session.leader == 0
+        || session.seat.is_empty()
+    {
+        return Err(ProviderError::InvalidState(
+            "storage requires the active local graphical session".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn current_boot() -> Result<BootId, ProviderError> {
     let mut bytes = Vec::new();
     File::open("/proc/sys/kernel/random/boot_id")
@@ -1945,6 +1973,36 @@ mod tests {
 
     fn value(value: impl Into<zbus::zvariant::Value<'static>>) -> OwnedValue {
         id(OwnedValue::try_from(value.into()))
+    }
+
+    #[test]
+    fn storage_requires_original_active_graphical_login_with_creation_time() {
+        let (epoch, seat, leader) = id(active_storage_session(&native_properties()));
+        assert_eq!(
+            (
+                epoch.uid(),
+                epoch.session_id(),
+                epoch.created_monotonic_us()
+            ),
+            (1000, "2", 42)
+        );
+        assert_eq!((seat.as_str(), leader), ("seat0", 99));
+        for (key, bad) in [
+            ("Active", value(false)),
+            ("Remote", value(true)),
+            ("Class", value("greeter")),
+            ("Type", value("tty")),
+            ("State", value("closing")),
+            ("LockedHint", value(true)),
+            ("Leader", value(0_u32)),
+            ("TimestampMonotonic", value(0_u64)),
+        ] {
+            let mut props = native_properties();
+            props.insert(key.into(), bad);
+            assert!(active_storage_session(&props).is_err(), "{key}");
+            props.remove(key);
+            assert!(active_storage_session(&props).is_err(), "{key}");
+        }
     }
 
     fn native_properties() -> HashMap<String, OwnedValue> {

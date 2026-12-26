@@ -252,8 +252,11 @@ class ProtectedWireEndpoint::Impl final
         try {
             std::optional<ProtectedInteraction::Scope> requested;
             if (digest(scope) &&
-                (purpose <= 3 || purpose == static_cast<std::uint32_t>(
-                                                ProtectedInteraction::Purpose::SetBacklight)) &&
+                (purpose <= 3 ||
+                 purpose ==
+                     static_cast<std::uint32_t>(ProtectedInteraction::Purpose::SetBacklight) ||
+                 purpose ==
+                     static_cast<std::uint32_t>(ProtectedInteraction::Purpose::ReviewStorage)) &&
                 joined(high, low) != 0 && joined(bootHigh, bootLow) != 0)
                 requested = ProtectedInteraction::Scope{
                     scope, static_cast<ProtectedInteraction::Purpose>(purpose), joined(high, low),

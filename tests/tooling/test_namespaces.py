@@ -196,6 +196,7 @@ class NamespaceContractTests(unittest.TestCase):
     def test_native_display_action_cannot_substitute_another_authority_purpose(self):
         for purpose, action in (
             ("SetBacklight", "org.linura.authority.set-backlight"),
+            ("ReviewStorage", "org.linura.authority.manage-removable-storage"),
             ("Apply", "org.linura.authority.apply-display-layout"),
             ("RestoreOriginal", "org.linura.authority.restore-original-display-layout"),
             (

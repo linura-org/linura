@@ -1,6 +1,7 @@
 //! Fixed Polkit 127 service attestation, matching the native owner's route.
 //! The local service account alone never proves daemon identity or approval.
 use super::*;
+pub(crate) mod storage;
 
 const NAME: &str = "org.freedesktop.PolicyKit1";
 const POLKIT_UNIT: &str = "polkit.service";
@@ -159,6 +160,39 @@ impl NativeSessionChannel {
         pid: u32,
         deadline: Instant,
     ) -> Result<(), String> {
+        self.require_device_challenge(
+            sender,
+            uid,
+            pid,
+            deadline,
+            NativeDisplayApprovalPurpose::SetBacklight,
+        )
+    }
+
+    pub(super) fn require_storage_challenge(
+        &self,
+        sender: &str,
+        uid: u32,
+        pid: u32,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        self.require_device_challenge(
+            sender,
+            uid,
+            pid,
+            deadline,
+            NativeDisplayApprovalPurpose::ReviewStorage,
+        )
+    }
+
+    fn require_device_challenge(
+        &self,
+        sender: &str,
+        uid: u32,
+        pid: u32,
+        deadline: Instant,
+        purpose: NativeDisplayApprovalPurpose,
+    ) -> Result<(), String> {
         let started = crate::bus::probe_started_before(deadline)?;
         self.require_role_started(NativeSessionRole::Control, started)?;
         if !unique_name(sender)
@@ -166,11 +200,11 @@ impl NativeSessionChannel {
             || pid <= 1
             || self.connection_credentials(sender, started)? != (uid, pid)
         {
-            return Err("unverified backlight authentication subject".into());
+            return Err("unverified device authentication subject".into());
         }
         let daemon = self.authentication_daemon_started(started)?;
         let facts = HashMap::from([("name", zbus::zvariant::Value::from(sender))]);
-        let action = NativeDisplayApprovalPurpose::SetBacklight.authentication_action()?;
+        let action = purpose.authentication_action()?;
         let reply = self.call(
             &daemon.unique_name,
             "/org/freedesktop/PolicyKit1/Authority",
@@ -189,20 +223,27 @@ impl NativeSessionChannel {
         if self.authentication_daemon_started(started)? != daemon
             || self.connection_credentials(sender, started)? != (uid, pid)
         {
-            return Err("backlight authentication scope changed".into());
+            return Err("device authentication scope changed".into());
         }
         self.require_role_started(NativeSessionRole::Control, started)
     }
 }
 
 fn require_challenge_reply(reply: &zbus::Message, owner: &str) -> Result<(), String> {
-    const INVALID: &str = "unverified backlight authentication challenge";
+    match policy_result(reply, owner)? {
+        (false, true) => Ok(()),
+        _ => Err("unverified device authentication challenge".into()),
+    }
+}
+
+fn policy_result(reply: &zbus::Message, owner: &str) -> Result<(bool, bool), String> {
+    const INVALID: &str = "unverified native authentication response";
     if reply.message_type() != zbus::message::Type::MethodReturn
         || reply
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != owner)
-        || reply.body().signature().to_string() != "(bba{ss})"
+        || !crate::bus::has_output_signature(reply, "(bba{ss})")
         || reply.body().len() > 4096
         || !reply.body().data().fds().is_empty()
     {
@@ -210,8 +251,8 @@ fn require_challenge_reply(reply: &zbus::Message, owner: &str) -> Result<(), Str
     }
     let ((authorized, challenge, _),): ((bool, bool, HashMap<String, String>),) =
         reply.body().deserialize().map_err(|_| INVALID)?;
-    if authorized || !challenge {
+    if authorized && challenge {
         return Err(INVALID.into());
     }
-    Ok(())
+    Ok((authorized, challenge))
 }

@@ -1055,6 +1055,12 @@ class V010ShellRuntimeQualificationTests(unittest.TestCase):
             for marker in (
                 "provision-native-session.py --backlight-absence",
                 "check-native-session.py --backlight-absence",
+                '--storage-inventory --qmp-socket "$native_input_socket"',
+                'or storage["provider_agrees"] is not True',
+                'or storage["old_owner_gone"] is not True',
+                'or storage["provider_owner"] == storage["replacement_owner"]',
+                'or storage["provider_invocation"] == storage["replacement_invocation"]',
+                'or storage["transactions_qualified"] is not False',
                 'or observed["images"] != expected',
                 'or observed["foreign_peer_refused"] is not True',
                 'or observed["unsafe_entry_refused"] is not True',

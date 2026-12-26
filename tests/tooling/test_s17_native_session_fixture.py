@@ -1347,6 +1347,77 @@ class S17NativeSessionFixtureTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(RuntimeError):
                 probe.validate_session(dict(facts, **{key: value}), 1000, 123)
 
+    def test_storage_service_replacement_requires_same_disk_and_retired_sender(self):
+        before = {
+            "provider_owner": ":1.31",
+            "provider_invocation": "1" * 32,
+            "device_number": 2048,
+            "disk_sequence": 31,
+            "version": "2.11.2",
+        }
+        after = before | {"provider_owner": ":1.33", "provider_invocation": "2" * 32}
+        proof = probe.storage_replacement(before, after, "b false")
+        self.assertEqual(proof["replacement_owner"], after["provider_owner"])
+        self.assertEqual(proof["replacement_invocation"], after["provider_invocation"])
+        self.assertIs(proof["old_owner_gone"], True)
+        for key, value in [
+            ("provider_owner", before["provider_owner"]),
+            ("provider_invocation", before["provider_invocation"]),
+            ("device_number", 4096),
+            ("disk_sequence", 32),
+            ("version", "2.12.0"),
+        ]:
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                probe.storage_replacement(before, after | {key: value}, "b false")
+        for status in ("b true", "false", "", "u 0"):
+            with self.subTest(status=status), self.assertRaises(RuntimeError):
+                probe.storage_replacement(before, after, status)
+
+    def test_storage_daemon_requires_supervised_bus_process_and_exact_launch(self):
+        image = "/usr/lib/udisks2/udisksd"
+        facts = {
+            "MainPID": "43",
+            "InvocationID": "1" * 32,
+            "Type": "dbus",
+            "BusName": "org.freedesktop.UDisks2",
+            "ActiveState": "active",
+            "SubState": "running",
+            "FragmentPath": "/usr/lib/systemd/system/udisks2.service",
+            "DropInPaths": "",
+        }
+        with (
+            patch.object(probe, "properties", return_value=facts) as props,
+            patch.object(probe, "command", return_value="u 43") as bus,
+            patch.object(probe.Path, "resolve", return_value=Path(image)),
+            patch.object(
+                probe.Path,
+                "open",
+                return_value=io.BytesIO(image.encode("ascii") + b"\0"),
+            ) as argv,
+        ):
+            self.assertEqual(
+                probe.storage_daemon_invocation(":1.3", ("busctl",)), "1" * 32
+            )
+            bus.assert_called_once_with(
+                "busctl", "GetConnectionUnixProcessID", "s", ":1.3"
+            )
+            for key, value in [
+                ("InvocationID", "0" * 32),
+                ("DropInPaths", "/tmp/test.conf"),
+                ("MainPID", "44"),
+                ("ActiveState", "failed"),
+                ("Type", "simple"),
+                ("BusName", "org.example.Other"),
+                ("FragmentPath", "/tmp/udisks2.service"),
+            ]:
+                props.return_value = facts | {key: value}
+                with self.subTest(key=key), self.assertRaises(RuntimeError):
+                    probe.storage_daemon_invocation(":1.3", ("busctl",))
+            props.return_value = facts
+            argv.return_value = io.BytesIO(image.encode("ascii") + b"\0--replace\0")
+            with self.assertRaises(RuntimeError):
+                probe.storage_daemon_invocation(":1.3", ("busctl",))
+
     def test_native_polkit_127_bootstrap_attests_exact_launch_and_denies_substitution(
         self,
     ) -> None:

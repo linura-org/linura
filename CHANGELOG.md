@@ -7,6 +7,7 @@ All notable changes to Linura will be documented here. Version entries stay conc
 Target milestone: [v0.10.0](docs/milestones/v0.10.0.md) — work in progress, not released.
 
 ### Changes since v0.9.0
+- Corroborate read-only UDisks2 inventory with USB insertion, kernel mount trees and the original graphical login. Storage mutations remain disabled.
 - Continue the Experimental Arch Linux/Hyprland workstation work, including typed shell, session, power, and desktop interaction contracts.
 - Add private display preimage integrity/readback, selector-bound rule recovery data, one-use native startup fencing and independently supervised original kernel/power protection. Public display mutations remain disabled pending complete compositor-loss restoration and native acceptance.
 - Add separate bounded terminal material, authenticated linked-history/Root inspection, canonical planning and an internally authorized one-use prepared handoff with immutable attempt ownership. Native finalization and ownership-aware cleanup remain incomplete; plans, reports and replies do not authorize release.

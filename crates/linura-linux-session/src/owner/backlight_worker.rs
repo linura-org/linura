@@ -2,6 +2,11 @@
 //! Panel review acknowledges correlation only. Dispatch requires its own
 //! invocation, independent worker qualification and a final live release.
 mod dispatch;
+mod storage;
+mod storage_dispatch;
+pub use storage::StorageSelection;
+pub(super) use storage_dispatch::StorageSpend;
+pub use storage_dispatch::{StorageDispatch, StorageWitness};
 mod reservation;
 pub use reservation::BacklightReservationReview;
 use reservation::Exchange;
@@ -28,6 +33,8 @@ const MANIFEST: &str = "/usr/lib/linura/linura-backlight-worker.sha256";
 const IDENTIFY: &str = "linura.backlight.identify.v4 ";
 const ABSENCE: &str = "linura.backlight.absent.v5 ";
 const DISPATCH: &str = "linura.backlight.dispatch.v1 ";
+const STORAGE: &str = "linura.storage.review.v1 ";
+const STORAGE_DISPATCH: &str = "linura.storage.dispatch.v1 ";
 const READY: &str = "linura.backlight.subject.v4 ";
 const DONE: &str = "linura.backlight.close.v4";
 const RECHECK: &str = "linura.backlight.recheck.v4 ";
@@ -427,6 +434,8 @@ impl Launcher {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Purpose {
+    StorageReview,
+    StorageDispatch,
     Absence,
     Review,
     Dispatch,
@@ -450,6 +459,10 @@ impl std::fmt::Debug for BacklightWorkerRequest {
 fn identify(text: &str, uid: u32) -> Result<(SessionEpoch, Purpose), String> {
     let (resource, purpose) = if let Some(resource) = text.strip_prefix(ABSENCE) {
         (resource, Purpose::Absence)
+    } else if let Some(resource) = text.strip_prefix(STORAGE) {
+        (resource, Purpose::StorageReview)
+    } else if let Some(resource) = text.strip_prefix(STORAGE_DISPATCH) {
+        (resource, Purpose::StorageDispatch)
     } else if let Some(resource) = text.strip_prefix(DISPATCH) {
         (resource, Purpose::Dispatch)
     } else {
@@ -543,7 +556,7 @@ impl BacklightWorkerRequest {
             &dyn Fn() -> Result<(), String>,
         ) -> Result<u64, String>,
     ) -> Result<(), String> {
-        require(!self.requires_empty_inventory())?;
+        require(matches!(self.purpose, Purpose::Review | Purpose::Dispatch))?;
         self.finish(sender, revalidate, |exchange, request, image| {
             let (receipt, review) =
                 exchange.accept(&request.control, &request.window, |review| {
@@ -634,7 +647,7 @@ impl NativeSessionChannel {
         self.probe_worker(
             review.target.epoch(),
             deadline,
-            IDENTIFY,
+            (IDENTIFY, None),
             check,
             |exchange, worker, window, revalidate, _| {
                 revalidate()?;
@@ -661,7 +674,7 @@ impl NativeSessionChannel {
         self.probe_worker(
             review.target.epoch(),
             deadline,
-            DISPATCH,
+            (DISPATCH, None),
             check,
             |exchange, worker, window, revalidate, check_peer| {
                 revalidate()?;
@@ -689,7 +702,7 @@ impl NativeSessionChannel {
         self.probe_worker(
             epoch,
             deadline,
-            ABSENCE,
+            (ABSENCE, None),
             check,
             |exchange, worker, window, revalidate, check_peer| {
                 self.require_backlight_challenge(
@@ -711,7 +724,7 @@ impl NativeSessionChannel {
         &self,
         epoch: &SessionEpoch,
         deadline: Instant,
-        purpose: &'static str,
+        (purpose, storage): (&'static str, Option<&StorageSelection>),
         check: impl FnOnce(&str, &str, u32, Duration) -> Result<(ComponentDigest, Recheck), String>,
         complete: impl FnOnce(
             Exchange<'_>,
@@ -761,6 +774,10 @@ impl NativeSessionChannel {
                 ),
             )
             .map_err(|_| "worker-identify")?;
+        require(matches!(purpose, STORAGE | STORAGE_DISPATCH) == storage.is_some())?;
+        if let Some(selection) = storage {
+            selection.send(&worker, &window)?;
+        }
         let reply = worker.receive(&window).map_err(|_| "worker-subject")?;
         let sender = reply
             .strip_prefix(&format!("{READY}{image} "))
@@ -841,6 +858,11 @@ mod tests {
             identify(&request.replace(IDENTIFY, DISPATCH), 1000),
             Ok((epoch, Purpose::Dispatch))
         );
+        assert_eq!(
+            identify(&request.replace(IDENTIFY, STORAGE), 1000).map(|p| p.1),
+            Ok(Purpose::StorageReview)
+        );
+        assert!(identify(&format!("{STORAGE}{request}"), 1000).is_err());
         assert!(identify(&format!("{ABSENCE}{request}"), 1000).is_err());
         for uid in [0, 1001, u32::MAX] {
             assert!(identify(&request, uid).is_err());

@@ -1086,17 +1086,23 @@ bool NativeWaylandLock::showProtectedDisplay(const NativeDisplayPromptScope &sco
 {
     return showProtectedReview(scope, &intent, nullptr);
 }
-bool NativeWaylandLock::showProtectedBacklight(const NativeDisplayPromptScope &scope,
-                                               const NativeBacklightReview &review)
+bool NativeWaylandLock::showProtectedDevice(const NativeDisplayPromptScope &scope,
+                                            const NativeDeviceReview &review)
 {
     return showProtectedReview(scope, nullptr, &review);
 }
 bool NativeWaylandLock::showProtectedReview(const NativeDisplayPromptScope &scope,
                                             const NativeDisplayIntent *layout,
-                                            const NativeBacklightReview *review)
+                                            const NativeDeviceReview *review)
 {
     if ((layout == nullptr) == (review == nullptr) ||
-        (review != nullptr) != (scope.purpose == NativeDisplayPromptScope::Purpose::SetBacklight) ||
+        (review != nullptr) !=
+            (scope.purpose == NativeDisplayPromptScope::Purpose::SetBacklight ||
+             scope.purpose == NativeDisplayPromptScope::Purpose::ReviewStorage) ||
+        (review && ((review->purpose == ApprovalPurpose::ReviewStorage) !=
+                        (scope.purpose == NativeDisplayPromptScope::Purpose::ReviewStorage) ||
+                    (review->purpose == ApprovalPurpose::SetBacklight) !=
+                        (scope.purpose == NativeDisplayPromptScope::Purpose::SetBacklight))) ||
         thread() != QThread::currentThread() || !impl_->initialized || impl_->painting ||
         impl_->pumping || !scope.valid() ||
         scope.purpose == NativeDisplayPromptScope::Purpose::Finalization ||
@@ -1108,6 +1114,7 @@ bool NativeWaylandLock::showProtectedReview(const NativeDisplayPromptScope &scop
     const auto now = NativeDisplayClock::sample();
     const auto maximum = (scope.purpose == NativeDisplayPromptScope::Purpose::Apply ||
                           scope.purpose == NativeDisplayPromptScope::Purpose::SetBacklight ||
+                          scope.purpose == NativeDisplayPromptScope::Purpose::ReviewStorage ||
                           scope.purpose == NativeDisplayPromptScope::Purpose::Recovery ||
                           scope.purpose == NativeDisplayPromptScope::Purpose::KeptAdoption)
                              ? 60'000U

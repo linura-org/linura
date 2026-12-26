@@ -106,14 +106,14 @@ std::optional<NativeApprovalScope> NativeApprovalWire::displayScope(const QStrin
                                                                     quint64 deadlineUnixMs,
                                                                     quint64 deadlineBootMs) const
 {
-    const auto maximum = purpose == 16   ? NativeBacklightReview::MaxBytes
-                         : purpose == 15 ? NativeKeptPredecessorReview::MaxBytes
-                         : purpose == 14 ? 16 * 1024
-                         : purpose == 12 ? 14 * 1024
-                         : purpose == 11 ? 12 * 1024
-                         : purpose == 13 ? 6 * 1024
-                                         : 4096;
-    if ((purpose != 8 && (purpose < 11 || purpose > 16)) || material.size() > maximum ||
+    const auto maximum = (purpose == 16 || purpose == 17) ? NativeDeviceReview::MaxBytes
+                         : purpose == 15                  ? NativeKeptPredecessorReview::MaxBytes
+                         : purpose == 14                  ? 16 * 1024
+                         : purpose == 12                  ? 14 * 1024
+                         : purpose == 11                  ? 12 * 1024
+                         : purpose == 13                  ? 6 * 1024
+                                                          : 4096;
+    if ((purpose != 8 && (purpose < 11 || purpose > 17)) || material.size() > maximum ||
         reason.size() > 2048 || principal.size() > 64 || request.size() > 128 || plan.size() > 128)
         return std::nullopt;
     const auto lock = NativeLockIdentity::parse(resource);

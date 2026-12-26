@@ -22,6 +22,8 @@ mod backlight_display;
 pub use backlight_display::BacklightDisplayReview;
 #[cfg(feature = "s21-backlight-storage-fixture")]
 pub use managed_lifecycle::qualify_backlight_storage;
+#[cfg(feature = "s21-removable-storage-fixture")]
+pub use managed_lifecycle::qualify_storage_restart;
 mod display_checkpoint;
 mod display_finalization_intent;
 mod display_finalization_plan;
@@ -68,6 +70,7 @@ mod secure_proposal_acceptance;
 mod session_power_plan;
 mod session_safety;
 mod session_transition;
+mod storage_contract;
 mod transient_effect;
 
 pub use agent_interpretation::{
@@ -181,6 +184,10 @@ pub use session_safety::{
 };
 pub use session_transition::{
     SessionTransitionPostcondition, review_session_transition_postcondition,
+};
+pub use storage_contract::{
+    ProposedStorageEffect, RecoveredStorageObservation, STORAGE_GENERATION_DIGEST_BYTES,
+    StorageContractError, StorageOperation,
 };
 pub use transient_effect::{
     AuthorizedTransientEffect, TransientEffectAuditDisposition, TransientEffectAuditError,

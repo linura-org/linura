@@ -1528,8 +1528,8 @@ def _verify_v09(
     )
 
 
-def _verify_backlight_absence(bundle: Path, artifacts: dict[str, Any]) -> None:
-    """Replay only the installed no-panel probe. Nothing here proves a write."""
+def _verify_native_device_probes(bundle: Path, artifacts: dict[str, Any]) -> None:
+    """Replay the installed no-panel and disposable USB probes. Neither proves a write."""
 
     def read(name: str, limit: int) -> str:
         path = _bundle_file(bundle, name)
@@ -1558,6 +1558,52 @@ def _verify_backlight_absence(bundle: Path, artifacts: dict[str, Any]) -> None:
             raise VerificationError("invalid backlight evidence") from exc
 
     report = decode(read("s17-native-bootstrap.json", 65536))
+    storage = _required_object(
+        report.get("storage_inventory"), "missing UDisks2 guest probe"
+    )
+    _require(
+        set(storage)
+        == {
+            "claim",
+            "version",
+            "device_number",
+            "disk_sequence",
+            "size_bytes",
+            "provider_owner",
+            "provider_invocation",
+            "replacement_owner",
+            "replacement_invocation",
+            "old_owner_gone",
+            "kernel_usb",
+            "provider_agrees",
+            "transactions_qualified",
+        }
+        and storage["claim"] == "udisks2-disposable-inventory-only"
+        and isinstance(storage["version"], str)
+        and re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", storage["version"]) is not None
+        and isinstance(storage["provider_owner"], str)
+        and re.fullmatch(r":[0-9]+\.[0-9]+", storage["provider_owner"]) is not None
+        and all(
+            type(storage[k]) is int and 0 < storage[k] < 2**64
+            for k in ("device_number", "disk_sequence", "size_bytes")
+        )
+        and isinstance(storage["replacement_owner"], str)
+        and re.fullmatch(r":[0-9]+\.[0-9]+", storage["replacement_owner"]) is not None
+        and storage["replacement_owner"] != storage["provider_owner"]
+        and all(
+            isinstance(storage[k], str)
+            and re.fullmatch("[0-9a-f]{32}", storage[k]) is not None
+            and storage[k] != "0" * 32
+            for k in ("provider_invocation", "replacement_invocation")
+        )
+        and storage["replacement_invocation"] != storage["provider_invocation"]
+        and storage["old_owner_gone"] is True
+        and storage["size_bytes"] == 67108864
+        and storage["provider_agrees"] is True
+        and storage["kernel_usb"] is True
+        and storage["transactions_qualified"] is False,
+        "invalid disposable UDisks2 inventory evidence",
+    )
     observed = _required_object(
         report.get("backlight_absence"), "missing backlight probe"
     )
@@ -1811,7 +1857,7 @@ def _verify_v010(
         bool(artifacts),
         "v0.10 retained artifact bindings are missing",
     )
-    _verify_backlight_absence(bundle, artifacts)
+    _verify_native_device_probes(bundle, artifacts)
     for name, binding in artifacts.items():
         _require(
             isinstance(binding, dict) and set(binding) == {"sha256", "size"},

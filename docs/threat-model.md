@@ -1044,7 +1044,17 @@ a partial write or lost reply may be misrepresented as verified completion.
   candidate or same-UID fallback repairs unsupported identity evidence.
 - Keep UDisks2/Polkit subject authentication, drive/partition/filesystem
   topology, busy or sibling-volume denial, no arbitrary mount options,
-  and no replay after unplug or ambiguous eject.
+  and no replay after unplug or ambiguous eject. Reject a reused session ID
+  on a different boot, creation time, broker generation or leader. Reject
+  duplicate native keys, stacked mounts, changed collateral mounts, partition
+  number disagreement and a replaced USB attachment even if the device
+  number survives. Pin the worker and mount namespace through the Polkit
+  read. Reject a substituted bus sender, service restart, challenge or
+  malformed reply. Keep storage review separate from panel dispatch.
+  Reject hidden parents, bind roots, replaced mount IDs, changed
+  propagation or source, and overlapping or expired samples even across
+  suspend. Neither the removable-media path prefix nor a stable
+  provider sibling ID proves ownership, writer quiescence or power isolation.
 - Reuse S17 secure suspend, native inhibitors including `block-weak`,
   principal and non-replayable power recovery, without force shortcuts.
 - Final success requires independent post-effect observation; synthetic
@@ -1718,3 +1728,19 @@ the live startup or replacement recovery socket, and the exact security epoch
 before exposing owner frames or input. Both original review clocks and the
 ordinary startup fence continue to apply. Closing or consuming this review
 leaves dispatch and protection retirement to their separate managed phases.
+
+## S21-4 storage confirmation and replay
+
+Another process in the same login could substitute a device between
+confirmation and dispatch or reuse a previous review after media replacement.
+The protected surface shows the selected operation and target. The worker
+checks the bound generation again and accepts a single reserved request.
+A missing reply consumes the attempt. A method return alone cannot establish
+success. Unproven ownership, writer exclusion or power-domain membership
+blocks release even if the caller's mount namespace appears clear.
+
+After a restart, two identical snapshots can describe replacement media
+or an unrelated mount. Compare the signed original scope, including the
+rest of the mount tree, with both samples. Reject a mismatched request
+before recording a device disagreement. Never infer eject or power loss
+from a vanished device.

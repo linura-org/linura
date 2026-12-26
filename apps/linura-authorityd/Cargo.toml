@@ -43,7 +43,7 @@ sha2 = { version = "0.11", optional = true }
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
-linura-control = { path = "../../crates/linura-control", features = ["s21-backlight-storage-fixture"] }
+linura-control = { path = "../../crates/linura-control", features = ["s21-backlight-storage-fixture", "s21-removable-storage-fixture"] }
 
 [[bin]]
 name = "linura-migrations-qualification"

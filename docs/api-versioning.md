@@ -93,6 +93,13 @@ The v0.6 method `ConvergeSystemdActiveState` is deliberately narrower than the i
 
 Any later widening to new mutation domains requires an explicit architecture/contract decision and must not be smuggled into generation 1 merely because an internal executor gains a new method.
 
+S21-4 introduces Experimental, read-only Linux storage observations.
+The adapter pairs each scoped drive with its acquisition window and
+namespace. Consumers borrow its session, inventory, physical group and
+mount tree. Mount paths are available through `KernelMountView::mount_points`.
+Raw mount options, process handles and mutable snapshot fields stay private.
+No storage method is added to Authority1 or Control1.
+
 S21-5 adds three Experimental methods to Authority1. The input-free
 `GetOwnNativeIdleStatus` returns the login epoch, seat, logind hint and
 monotonic change time in microseconds. The input-free
@@ -688,3 +695,19 @@ the live registry and sealed managed route remain disabled. Backlight durable
 recovery permits only observe-only resolution; approval-based reprepare is
 rejected without resetting the consumed attempt. No existing persisted format,
 registered operation, public D-Bus shape or Stable contract changes.
+
+## S21-4 storage review
+
+The Experimental private protocols distinguish inspection from single-use
+storage dispatch. Protected storage confirmation uses owner purpose 17 and
+compositor purpose 10. Compositor value 9 remains reserved. The worker,
+owner and compositor must agree on the operation, target and review digest.
+Storage review and release digests now include the independently observed
+UDisks2 invocation. The private worker and Control must update together.
+The Experimental verifier must supply the recovered login and lineage
+for comparison with the existing signed precondition. A live-only verifier
+cannot settle a restart. The Experimental filesystem readback adapter
+binds the unchanged mount tree and inventory in the v2 login commitment.
+Older digests cannot prove that scope. Recovery has no execution port.
+No public D-Bus method, registered operation, persisted format or Stable
+contract changes.

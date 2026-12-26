@@ -1,4 +1,4 @@
-//! Original system-bus caller binding for read-only backlight discovery.
+//! Original system-bus caller binding for backlight and storage observations.
 //!
 //! ProcessFD comes from the authenticated bus, never pidfd_open on a supplied
 //! PID. Retaining it excludes PID recycling even if a descendant inherits the
@@ -20,13 +20,11 @@ const MAX_SUBJECT_REPLY_BYTES: usize = 16 * 1024;
 const MAX_FDINFO_BYTES: u64 = 4_096;
 
 fn unavailable() -> ProviderError {
-    ProviderError::Unavailable(
-        "original backlight caller evidence is unavailable or expired".into(),
-    )
+    ProviderError::Unavailable("original login caller evidence is unavailable or expired".into())
 }
 
 fn invalid() -> ProviderError {
-    ProviderError::InvalidState("original backlight caller evidence is inconsistent".into())
+    ProviderError::InvalidState("original login caller evidence is inconsistent".into())
 }
 
 /// One conservative clock for connection, credentials, session and kernel reads.
@@ -286,7 +284,7 @@ fn require_fdinfo_pid(bytes: &[u8], expected: u32) -> Result<(), ProviderError> 
 /// Adapter-local evidence retained across independent native reads. No public
 /// client, model or executor receives this object or its process descriptor.
 #[derive(Debug)]
-pub(crate) struct BacklightSubjectProbe {
+pub(crate) struct OriginalSessionProbe {
     observer: LogindSessionObserver,
     expected: SessionEpoch,
     sender: String,
@@ -295,7 +293,7 @@ pub(crate) struct BacklightSubjectProbe {
     clock: ProbeClock,
 }
 
-impl BacklightSubjectProbe {
+impl OriginalSessionProbe {
     pub(crate) fn connect(
         expected: &SessionEpoch,
         bus_guid: &str,
@@ -340,7 +338,7 @@ impl BacklightSubjectProbe {
         Ok(())
     }
 
-    pub(crate) fn observe(&self) -> Result<NativeBacklightSession, ProviderError> {
+    fn session(&self, storage: bool) -> Result<SessionSnapshot, ProviderError> {
         self.check()?;
         let manager = self.observer.manager(&self.owner)?;
         let path: OwnedObjectPath = bounded_call(
@@ -352,6 +350,14 @@ impl BacklightSubjectProbe {
         .body()
         .deserialize()
         .map_err(|_| invalid())?;
+        if storage
+            && (path.as_str().len() > 256
+                || !path
+                    .as_str()
+                    .starts_with("/org/freedesktop/login1/session/"))
+        {
+            return Err(invalid());
+        }
         self.require_session_path(&manager, &path)?;
         let properties = Proxy::new(
             &self.observer.connection,
@@ -368,6 +374,10 @@ impl BacklightSubjectProbe {
         let session = SessionSnapshot::from_properties(&values, self.expected.boot().clone())?;
         require_backlight_session_scope(&session, self.expected.session_id(), self.expected.uid())?;
         require_same_epoch(&self.expected, &session.epoch)?;
+        if storage {
+            require_storage_session(&session)?;
+            crate::removable_storage_native::require_storage_seat(&values, &session.seat)?;
+        }
         self.require_session_path(&manager, &path)?;
         // Recheck connection credentials, not only session labels: loss of the
         // original sender is failure even if an unrelated process has its UID.
@@ -387,6 +397,35 @@ impl BacklightSubjectProbe {
             return Err(invalid());
         }
         self.check()?;
+        Ok(session)
+    }
+
+    pub(crate) fn storage_inventory(
+        &self,
+        window: &crate::removable_storage_native::StorageWindow,
+    ) -> Result<crate::removable_storage_native::ReadOnlyStorageInventory, ProviderError> {
+        self.check()?;
+        let inventory =
+            crate::removable_storage_native::inventory_from_bus(&self.observer.connection, window)?;
+        self.check()?;
+        Ok(inventory)
+    }
+
+    pub(crate) fn storage_session(
+        &self,
+    ) -> Result<crate::removable_storage_native::ReadOnlySessionScope, ProviderError> {
+        let session = self.session(true)?;
+        Ok(crate::removable_storage_native::ReadOnlySessionScope {
+            logind_unique_owner: self.owner.clone(),
+            bus_guid: self.observer.connection.server_guid().to_owned(),
+            epoch: session.epoch,
+            seat_id: session.seat,
+            leader: session.leader,
+        })
+    }
+
+    pub(crate) fn observe(&self) -> Result<NativeBacklightSession, ProviderError> {
+        let session = self.session(false)?;
         Ok(NativeBacklightSession {
             boot_id: self.expected.boot().as_str().into(),
             logind_owner: self.owner.clone(),

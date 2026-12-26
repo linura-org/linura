@@ -64,8 +64,11 @@ pub use original_display_observer::NativeOriginalDisplayObserver;
 mod observer;
 mod owner;
 pub use owner::backlight_worker::{
-    BacklightEntryError, BacklightReservationReview, BacklightWorkerRequest,
-    supervise_backlight_probe,
+    BacklightEntryError, BacklightReservationReview, BacklightWorkerRequest, StorageDispatch,
+    StorageSelection, StorageWitness, supervise_backlight_probe,
+};
+pub use owner::polkit::storage::{
+    OriginalStorageBus, StoragePolicyAction, StoragePolicyObservation,
 };
 mod service;
 mod sleep_gate;

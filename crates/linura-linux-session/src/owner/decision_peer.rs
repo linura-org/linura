@@ -152,7 +152,7 @@ impl NativeSessionChannel {
         let Some(control) = self.connection.unique_name() else {
             return discover();
         };
-        if self.role != NativeSessionRole::Control {
+        if self.role != Some(NativeSessionRole::Control) {
             return discover();
         }
         select_peer(control.as_str(), uid, discover, |owner| {

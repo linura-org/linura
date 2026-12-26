@@ -76,7 +76,7 @@ pub(super) fn submit_inventory(
     submit_once(worker, window, inventory_request(receipt), check).map(|(digest, _)| digest)
 }
 
-fn submit_once(
+pub(super) fn submit_once(
     worker: &Peer,
     window: &Window,
     request: String,
@@ -138,7 +138,7 @@ pub(super) fn accept_inventory(
     })
 }
 
-fn accept_once(
+pub(super) fn accept_once(
     control: &Peer,
     window: &Window,
     request: &str,
