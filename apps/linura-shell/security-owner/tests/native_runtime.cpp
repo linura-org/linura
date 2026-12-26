@@ -652,7 +652,7 @@ int main(int argc, char **argv)
         if (xml.name() == QLatin1String("annotation"))
             annotations++;
     }
-    assert(!xml.hasError() && methods == 51 && signals == 1 && annotations == 3);
+    assert(!xml.hasError() && methods == 53 && signals == 1 && annotations == 3);
     assert(introspection.contains(QStringLiteral("DispatchPreparedSuccessorDisplay")));
     for (const char *method :
          {"ArmDisplayApproval", "DisplayApprovalReady", "ConsumeDisplayApproval",
@@ -681,6 +681,9 @@ int main(int argc, char **argv)
     assert(introspection.contains(QStringLiteral("FinishKeptAdoption")));
     assert(introspection.contains(QStringLiteral("RetireKeptPredecessor")));
     assert(introspection.contains(QStringLiteral("ObserveNativeDisplayCurrent")));
+    assert(introspection.contains(QStringLiteral("ArmNetworkCredential")) &&
+           introspection.contains(QStringLiteral("CancelNetworkCredential")) &&
+           introspection.contains(QStringLiteral("((ssssssss)(sssssssutttb))")));
     assert(introspection.contains(QStringLiteral("RetainedVerifiedRelease")));
     assert(introspection.contains(QStringLiteral("ObserveBacklightOwner")));
     assert(introspection.contains(QStringLiteral("(sssssssu)")) &&
@@ -790,6 +793,24 @@ int main(int argc, char **argv)
     wrongDisplay = displayApproval;
     wrongDisplay.plan += QLatin1Char('x');
     assert(!wrongDisplay.displayScope(material, reason, 12345, 12345));
+    auto network = scope;
+    network.purpose = 32;
+    network.request = network.plan = QStringLiteral("request:v010:network-credential:runtime");
+    assert(network.scope());
+    auto wrongNetwork = network;
+    wrongNetwork.purpose = 1;
+    assert(!wrongNetwork.scope());
+    wrongNetwork = network;
+    for (quint32 reserved = 8; reserved < 32; ++reserved) {
+        wrongNetwork.purpose = reserved;
+        assert(!wrongNetwork.scope());
+    }
+    wrongNetwork.purpose = 9;
+    assert(!wrongNetwork.scope());
+    wrongNetwork = network;
+    wrongNetwork.request = wrongNetwork.plan =
+        QStringLiteral("request:v010:network-credential:runtime--alias");
+    assert(!wrongNetwork.scope());
 
     QTemporaryDir directory;
     assert(directory.isValid());
