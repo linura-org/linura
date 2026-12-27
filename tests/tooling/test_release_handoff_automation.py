@@ -154,7 +154,7 @@ version = "9.9.9"
         )
         for workflow in (preparation, authorization, closure):
             self.assertIn(
-                "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
+                "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e",
                 workflow,
             )
             self.assertIn("LINURA_RELEASE_APP_CLIENT_ID", workflow)

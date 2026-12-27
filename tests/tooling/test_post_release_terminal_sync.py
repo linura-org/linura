@@ -274,7 +274,7 @@ none
         self.assertIn("tools/post_release_terminal_sync.py", closure)
         self.assertIn("--credential-source github-app", closure)
         self.assertIn(
-            "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
+            "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e",
             closure,
         )
         self.assertIn("tools/release_native_gates.py", closure)
@@ -292,7 +292,7 @@ none
         self.assertIn("permission-pull-requests: read", cleanup)
 
         self.assertIn(
-            "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
+            "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e",
             promotion,
         )
         self.assertIn("--credential-source github-app", promotion)
