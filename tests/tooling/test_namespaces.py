@@ -82,8 +82,8 @@ class NamespaceContractTests(unittest.TestCase):
         for source_path, old, new in (
             (
                 "sleep_gate.rs",
-                ".at(SLEEP_GATE_OBJECT_PATH, service)?",
-                '.at("/org/linura/WrongGate", service)?',
+                ".at(SLEEP_GATE_OBJECT_PATH, service)",
+                '.at("/org/linura/WrongGate", service)',
             ),
             (
                 "sleep_gate.rs",
@@ -92,8 +92,8 @@ class NamespaceContractTests(unittest.TestCase):
             ),
             (
                 "authority/qualification.rs",
-                ".at(S21_QUALIFICATION_OBJECT_PATH, service)?",
-                '.at("/org/linura/WrongQualification", service)?',
+                ".at(S21_QUALIFICATION_OBJECT_PATH, service)",
+                '.at("/org/linura/WrongQualification", service)',
             ),
             (
                 "authority/qualification.rs",
@@ -732,12 +732,12 @@ class NamespaceContractTests(unittest.TestCase):
             runtime = root / "crates/linura-dbus/src/lib.rs"
             text = runtime.read_text(encoding="utf-8")
             old = (
-                ".serve_at(OBJECT_PATH, control)?\n"
-                "        .serve_at(SESSION_OBJECT_PATH, session)?"
+                ".serve_at(OBJECT_PATH, control)\n"
+                "            .serve_at(SESSION_OBJECT_PATH, session)"
             )
             new = (
-                ".serve_at(OBJECT_PATH, session)?\n"
-                "        .serve_at(SESSION_OBJECT_PATH, control)?"
+                ".serve_at(OBJECT_PATH, session)\n"
+                "            .serve_at(SESSION_OBJECT_PATH, control)"
             )
             self.assertIn(old, text)
             runtime.write_text(text.replace(old, new, 1), encoding="utf-8")
@@ -865,7 +865,7 @@ class NamespaceContractTests(unittest.TestCase):
             self._copy_fixture(root)
             runtime = root / "crates/linura-dbus/src/lib.rs"
             text = runtime.read_text(encoding="utf-8")
-            active = ".serve_at(SESSION_OBJECT_PATH, session)?"
+            active = ".serve_at(SESSION_OBJECT_PATH, session)"
             self.assertIn(active, text)
             runtime.write_text(
                 text.replace(active, f"// {active}", 1),
@@ -1084,7 +1084,7 @@ class NamespaceContractTests(unittest.TestCase):
             source = root / "crates/linura-dbus/src/name_binding_fixture.rs"
             source.write_text(
                 'pub const EXTRA_SERVICE_NAME: &str = "org.linura.Control1";\n'
-                "fn acquire(connection: zbus::blocking::Connection) {\n"
+                "fn acquire(connection: zbus::Connection) {\n"
                 "    let _ = connection.request_name(EXTRA_SERVICE_NAME);\n"
                 "}\n",
                 encoding="utf-8",

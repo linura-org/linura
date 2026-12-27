@@ -169,7 +169,7 @@ impl NativeSessionChannel {
             return Err("unverified backlight authentication subject".into());
         }
         let daemon = self.authentication_daemon_started(started)?;
-        let facts = HashMap::from([("name", zbus::zvariant::Value::from(sender))]);
+        let facts = HashMap::from([("name", zbus::Variant::from(sender))]);
         let action = NativeDisplayApprovalPurpose::SetBacklight.authentication_action()?;
         let reply = self.call(
             &daemon.unique_name,
@@ -202,7 +202,7 @@ fn require_challenge_reply(reply: &zbus::Message, owner: &str) -> Result<(), Str
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != owner)
-        || reply.body().signature().to_string() != "(bba{ss})"
+        || reply.body().signature().to_string_no_parens() != "(bba{ss})"
         || reply.body().len() > 4096
         || !reply.body().data().fds().is_empty()
     {

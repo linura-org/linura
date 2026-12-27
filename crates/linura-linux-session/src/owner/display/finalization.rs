@@ -62,7 +62,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != owner.unique_name)
-            || reply.body().signature().to_string() != "(ssstssb)"
+            || reply.body().signature().to_string_no_parens() != "(ssstssb)"
         {
             return Err("native release Control owner observation is substituted".into());
         }
@@ -145,7 +145,7 @@ impl NativeSessionChannel {
             return Err("native release Root transfer exceeded original clock".into());
         }
         let binding = terminal_record.binding();
-        let grant = zbus::zvariant::OwnedFd::from(grant);
+        let grant = zbus::OwnedFd::from(grant);
         let reply = self.call_with_budget(
             &owner.unique_name,
             ENDPOINT,
@@ -215,7 +215,7 @@ impl NativeSessionChannel {
         if after < sample.sampled_boot_ms || after - sample.sampled_boot_ms >= 2000 {
             return Err("terminal native sample expired during reservation".into());
         }
-        let grant = zbus::zvariant::OwnedFd::from(grant);
+        let grant = zbus::OwnedFd::from(grant);
         let reply = self.call_with_budget(
             &sample.owner.unique_name,
             ENDPOINT,

@@ -170,14 +170,11 @@ mod tests {
         );
         assert!(encode_snapshot(snapshot.clone(), "unix:uid:1001", 1100).is_err());
         assert!(encode_snapshot(snapshot, "unix:uid:1000", 3000).is_err());
-        let message = value(zbus::Message::method_call(
-            "/org/linura/Authority1",
-            "GetOwnDisplaySnapshot",
-        ))
-        .build(&(wire.clone(),));
+        let message = zbus::Message::method_call("/org/linura/Authority1", "GetOwnDisplaySnapshot")
+            .build(&(wire.clone(),));
         let message = value(message);
         assert_eq!(
-            message.body().signature().to_string(),
+            message.body().signature().to_string_no_parens(),
             "(sstta(ttba(uuu)b))"
         );
         let (decoded,): (DisplaySnapshotWire,) = value(message.body().deserialize());
@@ -253,11 +250,8 @@ mod tests {
                 .all(|cap| cap.modes().len() == 128)
         );
         let message = value(
-            value(zbus::Message::method_call(
-                "/org/linura/Authority1",
-                "GetOwnDisplaySnapshot",
-            ))
-            .build(&(wire,)),
+            zbus::Message::method_call("/org/linura/Authority1", "GetOwnDisplaySnapshot")
+                .build(&(wire,)),
         );
         assert!(message.body().len() > 16 * 1024);
         assert!(message.body().len() < MAX_DISPLAY_REPLY_BYTES);

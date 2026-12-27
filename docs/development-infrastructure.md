@@ -274,9 +274,9 @@ The v0.4–v0.9 disposable Ubuntu guest lanes reuse **one immutable image
 identity**, not a mutable latest image: the reviewed Canonical
 release-20260725 Ubuntu 24.04 server cloud image with SHA-256
 d1940f7d69d343355e183dff1e08a59852d32e7309baa7a4bad8365b11b005ac.
-The old Canonical origin now redirects to an HTTP archive, so the reviewed
-HTTPS transport is the exact ISCAS mirror URL in the workflows and acquisition
-helper. The mirror is an untrusted transport, not digest authority.
+Canonical redirects the original URL to its HTTP archive. The workflows and
+acquisition helper fetch the same object through the archive bucket’s regional
+HTTPS endpoint. The repository digest remains authoritative for every download.
 
 .github/actions/verified-ubuntu-image/action.yml authenticates the reviewed
 image identity and storage before restoring a content-addressed GitHub Actions

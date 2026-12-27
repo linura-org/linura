@@ -1,13 +1,11 @@
 //! Exact multi-output signatures for private DisplayProtection1 replies.
 //!
-//! zvariant normalizes both the argument list `ayb` and the single struct
-//! `(ayb)` to the same Signature. Inspect the signature field of the actual
-//! D-Bus header through zvariant before decoding the body. Never search the
-//! payload for a signature or infer argument grouping from Display output.
+//! Require a single signature field in the bounded D-Bus header before
+//! decoding the body. Never search the payload for a signature.
 
 use serde::Deserialize;
+use zbus::Type as VariantType;
 use zbus::message::{PrimaryHeader, Type};
-use zbus::zvariant::Type as VariantType;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -58,20 +56,20 @@ mod tests {
 
     #[test]
     fn protection_replies_require_exact_top_level_output_lists() -> zbus::Result<()> {
-        let call = Message::method_call("/org/linura/DisplayProtection1", "ReadOrdinaryRelease")?
-            .sender(":1.2")?
+        let call = Message::method_call("/org/linura/DisplayProtection1", "ReadOrdinaryRelease")
+            .sender(":1.2")
             .build(&("scope",))?;
         let data = vec![0_u8, 1, 2];
         macro_rules! check {
             ($signature:literal, $outputs:expr) => {{
-                let flat = Message::method_return(&call.header())?
-                    .sender(":1.3")?
+                let flat = Message::method_return(&call.header())
+                    .sender(":1.3")
                     .build(&$outputs)?;
-                let nested = Message::method_return(&call.header())?
-                    .sender(":1.3")?
+                let nested = Message::method_return(&call.header())
+                    .sender(":1.3")
                     .build(&($outputs,))?;
-                // Both normalize to the same semantic signature on receipt.
-                assert_eq!(flat.body().signature(), nested.body().signature());
+                // zbus 6 preserves the argument list separately from a struct.
+                assert_ne!(flat.body().signature(), nested.body().signature());
                 assert!(has_output_signature(&flat, $signature));
                 assert!(!has_output_signature(&nested, $signature));
                 assert!(!has_output_signature(&flat, "u"));
@@ -102,11 +100,11 @@ mod tests {
     #[test]
     fn payload_bytes_and_non_returns_never_satisfy_the_header_check() -> zbus::Result<()> {
         let spoof = b"\x08\x01g\0\x03ayb\0".to_vec();
-        let call = Message::method_call("/org/linura/DisplayProtection1", "ReadOrdinaryRelease")?
+        let call = Message::method_call("/org/linura/DisplayProtection1", "ReadOrdinaryRelease")
             .build(&(&spoof, true))?;
-        let wrong = Message::method_return(&call.header())?.build(&(&spoof, 1_u32))?;
-        let empty = Message::method_return(&call.header())?.build(&())?;
-        let error = Message::error(&call.header(), "org.freedesktop.DBus.Error.AccessDenied")?
+        let wrong = Message::method_return(&call.header()).build(&(&spoof, 1_u32))?;
+        let empty = Message::method_return(&call.header()).build(&())?;
+        let error = Message::error(&call.header(), "org.freedesktop.DBus.Error.AccessDenied")
             .build(&(&spoof, true))?;
         for message in [call, wrong, empty, error] {
             assert!(!has_output_signature(&message, "ayb"));

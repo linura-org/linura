@@ -10,7 +10,7 @@ repository.workspace = true
 linura-core = { path = "../../crates/linura-core" }
 linura-linux-session = { path = "../../crates/linura-linux-session" }
 linura-provider-sdk = { path = "../../crates/linura-provider-sdk" }
-zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "=6.9.0", default-features = false, features = ["default-rt", "proxy", "service"] }
 blocking = "1.6"
 event-listener = "=5.4.2"
 rustix = { version = "1.1", features = ["fs", "process", "event", "time", "net"] }

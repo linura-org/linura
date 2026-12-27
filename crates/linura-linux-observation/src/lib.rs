@@ -33,8 +33,8 @@ use rustix::fs::{
     MemfdFlags, Mode, OFlags, SealFlags, fcntl_add_seals, fcntl_get_seals, memfd_create,
     open as open_file_descriptor,
 };
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{Connection, Proxy};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 const DBUS_PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const SYSTEMD_SERVICE: &str = "org.freedesktop.systemd1";
@@ -97,7 +97,7 @@ impl Debug for SystemdObserver {
 
 impl SystemdObserver {
     pub fn connect() -> Result<Self, ProviderError> {
-        let connection = Connection::system().map_err(provider_connection_error)?;
+        let connection = zbus::block_on(Connection::system()).map_err(provider_connection_error)?;
         Ok(Self {
             connection,
             sequence: AtomicU64::new(0),
@@ -105,12 +105,12 @@ impl SystemdObserver {
     }
 
     fn manager(&self) -> Result<Proxy<'_>, ProviderError> {
-        Proxy::new(
+        zbus::block_on(Proxy::new(
             &self.connection,
             SYSTEMD_SERVICE,
             SYSTEMD_PATH,
             SYSTEMD_MANAGER,
-        )
+        ))
         .map_err(provider_bus_error)
     }
 
@@ -156,10 +156,8 @@ impl Observer for SystemdObserver {
 
     fn resources(&self) -> Result<Vec<ResourceId>, ProviderError> {
         require_available(&self.health())?;
-        let units: Vec<SystemdUnitRow> = self
-            .manager()?
-            .call("ListUnits", &())
-            .map_err(provider_bus_error)?;
+        let units: Vec<SystemdUnitRow> =
+            zbus::block_on(self.manager()?.call("ListUnits", &())).map_err(provider_bus_error)?;
         let mut resources = Vec::with_capacity(units.len());
         for (name, _, _, _, _, _, _, _, _, _) in units {
             resources.push(Self::unit_resource(&name)?);
@@ -187,10 +185,9 @@ impl Observer for SystemdObserver {
         // authoritative lookup for an explicitly named resource: it loads configuration without
         // starting the unit and returns the native Unit object whose properties describe current
         // state.
-        let unit_path: OwnedObjectPath = self
-            .manager()?
-            .call("LoadUnit", &(unit_name,))
-            .map_err(provider_bus_error)?;
+        let unit_path: OwnedObjectPath =
+            zbus::block_on(self.manager()?.call("LoadUnit", &(unit_name,)))
+                .map_err(provider_bus_error)?;
         let properties = all_properties(
             &self.connection,
             SYSTEMD_SERVICE,
@@ -244,7 +241,7 @@ impl Debug for NetworkManagerObserver {
 
 impl NetworkManagerObserver {
     pub fn connect() -> Result<Self, ProviderError> {
-        let connection = Connection::system().map_err(provider_connection_error)?;
+        let connection = zbus::block_on(Connection::system()).map_err(provider_connection_error)?;
         Ok(Self {
             connection,
             sequence: AtomicU64::new(0),
@@ -252,7 +249,13 @@ impl NetworkManagerObserver {
     }
 
     fn manager(&self) -> Result<Proxy<'_>, ProviderError> {
-        Proxy::new(&self.connection, NM_SERVICE, NM_PATH, NM_INTERFACE).map_err(provider_bus_error)
+        zbus::block_on(Proxy::new(
+            &self.connection,
+            NM_SERVICE,
+            NM_PATH,
+            NM_INTERFACE,
+        ))
+        .map_err(provider_bus_error)
     }
 
     fn device_resource(interface: &str) -> Result<ResourceId, ProviderError> {
@@ -276,23 +279,20 @@ impl NetworkManagerObserver {
     }
 
     fn device_paths(&self) -> Result<Vec<OwnedObjectPath>, ProviderError> {
-        self.manager()?
-            .call("GetDevices", &())
-            .map_err(provider_bus_error)
+        zbus::block_on(self.manager()?.call("GetDevices", &())).map_err(provider_bus_error)
     }
 
     fn find_device_path(&self, interface: &str) -> Result<OwnedObjectPath, ProviderError> {
         for path in self.device_paths()? {
-            let device = Proxy::new(
+            let device = zbus::block_on(Proxy::new(
                 &self.connection,
                 NM_SERVICE,
                 path.as_str(),
                 NM_DEVICE_INTERFACE,
-            )
+            ))
             .map_err(provider_bus_error)?;
-            let candidate: String = device
-                .get_property("Interface")
-                .map_err(provider_bus_error)?;
+            let candidate: String =
+                zbus::block_on(device.get_property("Interface")).map_err(provider_bus_error)?;
             if candidate == interface {
                 drop(device);
                 return Ok(path);
@@ -416,16 +416,15 @@ impl Observer for NetworkManagerObserver {
                 .map_err(|error| invalid_identifier("NetworkManager manager resource", error))?,
         ];
         for path in self.device_paths()? {
-            let device = Proxy::new(
+            let device = zbus::block_on(Proxy::new(
                 &self.connection,
                 NM_SERVICE,
                 path.as_str(),
                 NM_DEVICE_INTERFACE,
-            )
+            ))
             .map_err(provider_bus_error)?;
-            let interface: String = device
-                .get_property("Interface")
-                .map_err(provider_bus_error)?;
+            let interface: String =
+                zbus::block_on(device.get_property("Interface")).map_err(provider_bus_error)?;
             resources.push(Self::device_resource(&interface)?);
         }
         resources.sort_by(|left, right| left.as_str().cmp(right.as_str()));
@@ -1022,21 +1021,19 @@ fn all_properties(
     service: &str,
     path: &str,
     interface: &str,
-) -> Result<HashMap<String, OwnedValue>, ProviderError> {
-    let proxy =
-        Proxy::new(connection, service, path, DBUS_PROPERTIES).map_err(provider_bus_error)?;
-    proxy
-        .call("GetAll", &(interface,))
-        .map_err(provider_bus_error)
+) -> Result<HashMap<String, OwnedVariant>, ProviderError> {
+    let proxy = zbus::block_on(Proxy::new(connection, service, path, DBUS_PROPERTIES))
+        .map_err(provider_bus_error)?;
+    zbus::block_on(proxy.call("GetAll", &(interface,))).map_err(provider_bus_error)
 }
 
 fn snapshot_property<T>(
-    properties: &HashMap<String, OwnedValue>,
+    properties: &HashMap<String, OwnedVariant>,
     name: &str,
 ) -> Result<T, ProviderError>
 where
-    T: TryFrom<OwnedValue>,
-    <T as TryFrom<OwnedValue>>::Error: std::fmt::Display,
+    T: TryFrom<OwnedVariant>,
+    <T as TryFrom<OwnedVariant>>::Error: std::fmt::Display,
 {
     let value = properties.get(name).ok_or_else(|| {
         ProviderError::InvalidState(format!("native D-Bus property snapshot is missing {name}"))
@@ -1102,13 +1099,13 @@ fn service_health(connection: &Connection, provider: &str, service: &str) -> Pro
 }
 
 fn name_has_owner(connection: &Connection, service: &str) -> Result<bool, zbus::Error> {
-    let proxy = Proxy::new(
+    let proxy = zbus::block_on(Proxy::new(
         connection,
         "org.freedesktop.DBus",
         "/org/freedesktop/DBus",
         "org.freedesktop.DBus",
-    )?;
-    proxy.call("NameHasOwner", &(service,))
+    ))?;
+    zbus::block_on(proxy.call("NameHasOwner", &(service,)))
 }
 
 fn require_available(health: &ProviderHealth) -> Result<(), ProviderError> {

@@ -149,7 +149,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != owner.unique_name)
-            || reply.body().signature().to_string() != "(sssttub)"
+            || reply.body().signature().to_string_no_parens() != "(sssttub)"
         {
             return Err("native display attempt observation signature mismatch".into());
         }

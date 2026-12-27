@@ -132,7 +132,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != owner.unique_name)
-            || reply.body().signature().to_string() != "(ssstssb)"
+            || reply.body().signature().to_string_no_parens() != "(ssstssb)"
         {
             return Err(unavailable());
         }
@@ -212,8 +212,7 @@ impl NativeSessionChannel {
         {
             return Err(unavailable());
         }
-        let (grant,): (zbus::zvariant::OwnedFd,) =
-            reply.body().deserialize().map_err(|_| unavailable())?;
+        let (grant,): (zbus::OwnedFd,) = reply.body().deserialize().map_err(|_| unavailable())?;
         if self.trusted_service(NativeSessionRole::DisplayProtection, started)? != root {
             return Err(unavailable());
         }

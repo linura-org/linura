@@ -156,7 +156,7 @@ impl NativeSessionChannel {
         {
             return Err(unavailable());
         }
-        let (descriptor,): (zbus::zvariant::OwnedFd,) =
+        let (descriptor,): (zbus::OwnedFd,) =
             reply.body().deserialize().map_err(|_| unavailable())?;
         let descriptor: std::os::fd::OwnedFd = descriptor.into();
         let peer = rustix::net::sockopt::socket_peercred(&descriptor).map_err(|_| unavailable())?;
@@ -175,7 +175,7 @@ impl NativeSessionChannel {
             return Err(unavailable());
         }
         stage("control-original-transfer-owner");
-        let descriptor = zbus::zvariant::OwnedFd::from(descriptor);
+        let descriptor = zbus::OwnedFd::from(descriptor);
         let bound = terminal.binding();
         stage("control-original-transfer-dispatch");
         let reply = self

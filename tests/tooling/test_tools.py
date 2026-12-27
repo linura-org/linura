@@ -153,7 +153,7 @@ class ToolingTests(unittest.TestCase):
 
     def test_ubuntu_vm_image_acquisition_is_shared_and_fail_closed(self) -> None:
         mirror = (
-            "https://mirror.kairun.jp/ubuntu-cloud-images/server/releases/releases/noble/"
+            "https://s3.us-east-1.amazonaws.com/cloud-images-archive.ubuntu.com/releases/noble/"
             "release-20260725/ubuntu-24.04-server-cloudimg-amd64.img"
         )
         digest = "d1940f7d69d343355e183dff1e08a59852d32e7309baa7a4bad8365b11b005ac"

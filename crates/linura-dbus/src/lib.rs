@@ -40,10 +40,10 @@ use linura_protocol::{
     PlanPreview, PlanReview, ProtocolVersion, ProviderSnapshot,
 };
 use planning::{PlanPreviewWire, PlanRequestWire, PlanReviewWire};
-use zbus::blocking::{Connection as BlockingConnection, Proxy as BlockingProxy};
 use zbus::message::Header;
-use zbus::object_server::{DispatchResult2, Interface, SignalEmitter};
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::object_server::{DispatchResult, Interface, SignalEmitter};
+use zbus::{Connection, Proxy};
+use zbus::{OwnedVariant, Variant};
 
 pub const SERVICE_NAME: &str = "org.linura.Control1";
 pub const OBJECT_PATH: &str = "/org/linura/Control1";
@@ -137,7 +137,7 @@ impl Control1Service {
     // generation; stability is governed independently by the contract registry.
     async fn get_protocol_version(
         &self,
-        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> zbus::fdo::Result<(u16, String)> {
         let _caller = authenticated_caller(connection, &header).await?;
@@ -147,7 +147,7 @@ impl Control1Service {
 
     async fn who_am_i(
         &self,
-        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> zbus::fdo::Result<CallerWire> {
         authenticated_caller(connection, &header)
@@ -157,7 +157,7 @@ impl Control1Service {
 
     async fn capabilities(
         &self,
-        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> zbus::fdo::Result<CapabilitiesWire> {
         let _caller = authenticated_caller(connection, &header).await?;
@@ -175,7 +175,7 @@ impl Control1Service {
         provider: &str,
         resource: &str,
         capability: &str,
-        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> zbus::fdo::Result<ObservationWire> {
         let _caller = authenticated_caller(connection, &header).await?;
@@ -195,7 +195,7 @@ impl Control1Service {
 
     async fn graph(
         &self,
-        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> zbus::fdo::Result<GraphWire> {
         let _caller = authenticated_caller(connection, &header).await?;
@@ -211,7 +211,7 @@ impl Control1Service {
     async fn explain_observation(
         &self,
         resource: &str,
-        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> zbus::fdo::Result<ExplanationWire> {
         let _caller = authenticated_caller(connection, &header).await?;
@@ -228,7 +228,7 @@ impl Control1Service {
     async fn plan_desired_state(
         &self,
         request: PlanRequestWire,
-        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> zbus::fdo::Result<PlanPreviewWire> {
         let caller = authenticated_caller(connection, &header).await?;
@@ -246,7 +246,7 @@ impl Control1Service {
     async fn get_plan_preview(
         &self,
         plan_id: &str,
-        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> zbus::fdo::Result<PlanPreviewWire> {
         let caller = authenticated_caller(connection, &header).await?;
@@ -264,7 +264,7 @@ impl Control1Service {
     async fn explain_plan_preview(
         &self,
         plan_id: &str,
-        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> zbus::fdo::Result<PlanPreviewWire> {
         let caller = authenticated_caller(connection, &header).await?;
@@ -282,7 +282,7 @@ impl Control1Service {
     async fn review_plan(
         &self,
         plan_id: &str,
-        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> zbus::fdo::Result<PlanReviewWire> {
         let caller = authenticated_caller(connection, &header).await?;
@@ -300,7 +300,7 @@ impl Control1Service {
     async fn explain_plan_review(
         &self,
         plan_id: &str,
-        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> zbus::fdo::Result<PlanReviewWire> {
         let caller = authenticated_caller(connection, &header).await?;
@@ -354,10 +354,10 @@ where
         &self,
         property_name: &str,
         server: &zbus::ObjectServer,
-        connection: &zbus::Connection,
+        connection: &Connection,
         header: Option<&Header<'_>>,
         emitter: &SignalEmitter<'_>,
-    ) -> Option<zbus::fdo::Result<OwnedValue>> {
+    ) -> Option<Result<OwnedVariant, zbus::BoxDBusError>> {
         self.inner
             .get(property_name, server, connection, header, emitter)
             .await
@@ -366,10 +366,10 @@ where
     async fn get_all(
         &self,
         object_server: &zbus::ObjectServer,
-        connection: &zbus::Connection,
+        connection: &Connection,
         header: Option<&Header<'_>>,
         emitter: &SignalEmitter<'_>,
-    ) -> zbus::fdo::Result<HashMap<String, OwnedValue>> {
+    ) -> zbus::fdo::Result<HashMap<String, OwnedVariant>> {
         self.inner
             .get_all(object_server, connection, header, emitter)
             .await
@@ -378,12 +378,12 @@ where
     fn set<'call>(
         &'call self,
         property_name: &'call str,
-        value: &'call Value<'_>,
+        value: &'call Variant<'_>,
         object_server: &'call zbus::ObjectServer,
-        connection: &'call zbus::Connection,
+        connection: &'call Connection,
         header: Option<&'call Header<'_>>,
         emitter: &'call SignalEmitter<'_>,
-    ) -> DispatchResult2<'call> {
+    ) -> DispatchResult<'call> {
         self.inner.set(
             property_name,
             value,
@@ -397,12 +397,12 @@ where
     async fn set_mut(
         &mut self,
         property_name: &str,
-        value: &Value<'_>,
+        value: &Variant<'_>,
         object_server: &zbus::ObjectServer,
-        connection: &zbus::Connection,
+        connection: &Connection,
         header: Option<&Header<'_>>,
         emitter: &SignalEmitter<'_>,
-    ) -> Option<zbus::fdo::Result<()>> {
+    ) -> Option<Result<(), zbus::BoxDBusError>> {
         self.inner
             .set_mut(
                 property_name,
@@ -418,20 +418,20 @@ where
     fn call<'call>(
         &'call self,
         server: &'call zbus::ObjectServer,
-        connection: &'call zbus::Connection,
+        connection: &'call Connection,
         msg: &'call zbus::Message,
         name: zbus::names::MemberName<'call>,
-    ) -> DispatchResult2<'call> {
+    ) -> DispatchResult<'call> {
         self.inner.call(server, connection, msg, name)
     }
 
     fn call_mut<'call>(
         &'call mut self,
         server: &'call zbus::ObjectServer,
-        connection: &'call zbus::Connection,
+        connection: &'call Connection,
         msg: &'call zbus::Message,
         name: zbus::names::MemberName<'call>,
-    ) -> DispatchResult2<'call> {
+    ) -> DispatchResult<'call> {
         self.inner.call_mut(server, connection, msg, name)
     }
 
@@ -497,10 +497,12 @@ fn control1_service(
 
 pub fn serve(coordinator: ObservationCoordinator) -> Result<(), TransportError> {
     let service = control1_service(coordinator);
-    let _connection = zbus::blocking::connection::Builder::session()?
-        .name(SERVICE_NAME)?
-        .serve_at(OBJECT_PATH, service)?
-        .build()?;
+    let _connection = zbus::block_on(
+        zbus::connection::Builder::session()
+            .name(SERVICE_NAME)
+            .serve_at(OBJECT_PATH, service)
+            .build(),
+    )?;
     loop {
         std::thread::park();
     }
@@ -512,11 +514,13 @@ pub fn serve_with_session1(
 ) -> Result<(), TransportError> {
     let control = control1_service(coordinator);
     let session = session::session1_service(handler);
-    let _connection = zbus::blocking::connection::Builder::session()?
-        .name(SERVICE_NAME)?
-        .serve_at(OBJECT_PATH, control)?
-        .serve_at(SESSION_OBJECT_PATH, session)?
-        .build()?;
+    let _connection = zbus::block_on(
+        zbus::connection::Builder::session()
+            .name(SERVICE_NAME)
+            .serve_at(OBJECT_PATH, control)
+            .serve_at(SESSION_OBJECT_PATH, session)
+            .build(),
+    )?;
     loop {
         std::thread::park();
     }
@@ -524,31 +528,32 @@ pub fn serve_with_session1(
 
 #[derive(Debug)]
 pub struct Control1Client {
-    connection: BlockingConnection,
+    connection: Connection,
 }
 
 impl Control1Client {
     pub fn connect() -> Result<Self, TransportError> {
         Ok(Self {
-            connection: BlockingConnection::session()?,
+            connection: zbus::block_on(Connection::session())?,
         })
     }
 
-    fn proxy(&self) -> Result<BlockingProxy<'_>, TransportError> {
-        BlockingProxy::new(&self.connection, SERVICE_NAME, OBJECT_PATH, INTERFACE_NAME)
-            .map_err(TransportError::from)
+    fn proxy(&self) -> Result<Proxy<'_>, TransportError> {
+        zbus::block_on(Proxy::new(
+            &self.connection,
+            SERVICE_NAME,
+            OBJECT_PATH,
+            INTERFACE_NAME,
+        ))
+        .map_err(TransportError::from)
     }
 
     pub fn who_am_i(&self) -> Result<CallerWire, TransportError> {
-        self.proxy()?
-            .call("WhoAmI", &())
-            .map_err(TransportError::from)
+        zbus::block_on(self.proxy()?.call("WhoAmI", &())).map_err(TransportError::from)
     }
 
     pub fn capabilities(&self) -> Result<CapabilitiesWire, TransportError> {
-        self.proxy()?
-            .call("Capabilities", &())
-            .map_err(TransportError::from)
+        zbus::block_on(self.proxy()?.call("Capabilities", &())).map_err(TransportError::from)
     }
 
     pub fn observe(
@@ -557,20 +562,19 @@ impl Control1Client {
         resource: &str,
         capability: &str,
     ) -> Result<ObservationWire, TransportError> {
-        self.proxy()?
-            .call("Observe", &(provider, resource, capability))
-            .map_err(TransportError::from)
+        zbus::block_on(
+            self.proxy()?
+                .call("Observe", &(provider, resource, capability)),
+        )
+        .map_err(TransportError::from)
     }
 
     pub fn graph(&self) -> Result<GraphWire, TransportError> {
-        self.proxy()?
-            .call("Graph", &())
-            .map_err(TransportError::from)
+        zbus::block_on(self.proxy()?.call("Graph", &())).map_err(TransportError::from)
     }
 
     pub fn explain(&self, resource: &str) -> Result<ExplanationWire, TransportError> {
-        self.proxy()?
-            .call("ExplainObservation", &(resource,))
+        zbus::block_on(self.proxy()?.call("ExplainObservation", &(resource,)))
             .map_err(TransportError::from)
     }
 
@@ -579,42 +583,41 @@ impl Control1Client {
         request: &PlanDesiredStateRequest,
     ) -> Result<PlanPreview, TransportError> {
         let wire = planning::plan_request_wire(request);
-        let response: PlanPreviewWire = self
-            .proxy()?
-            .call("PlanDesiredState", &(wire,))
-            .map_err(TransportError::from)?;
+        let response: PlanPreviewWire =
+            zbus::block_on(self.proxy()?.call("PlanDesiredState", &(wire,)))
+                .map_err(TransportError::from)?;
         planning::plan_preview_from_wire(response).map_err(TransportError::new)
     }
 
     pub fn get_plan_preview(&self, plan_id: &PlanId) -> Result<PlanPreview, TransportError> {
-        let response: PlanPreviewWire = self
-            .proxy()?
-            .call("GetPlanPreview", &(plan_id.as_str(),))
-            .map_err(TransportError::from)?;
+        let response: PlanPreviewWire =
+            zbus::block_on(self.proxy()?.call("GetPlanPreview", &(plan_id.as_str(),)))
+                .map_err(TransportError::from)?;
         planning::plan_preview_from_wire(response).map_err(TransportError::new)
     }
 
     pub fn explain_plan_preview(&self, plan_id: &PlanId) -> Result<PlanPreview, TransportError> {
-        let response: PlanPreviewWire = self
-            .proxy()?
-            .call("ExplainPlanPreview", &(plan_id.as_str(),))
-            .map_err(TransportError::from)?;
+        let response: PlanPreviewWire = zbus::block_on(
+            self.proxy()?
+                .call("ExplainPlanPreview", &(plan_id.as_str(),)),
+        )
+        .map_err(TransportError::from)?;
         planning::plan_preview_from_wire(response).map_err(TransportError::new)
     }
 
     pub fn review_plan(&self, plan_id: &PlanId) -> Result<PlanReview, TransportError> {
-        let response: PlanReviewWire = self
-            .proxy()?
-            .call("ReviewPlan", &(plan_id.as_str(),))
-            .map_err(TransportError::from)?;
+        let response: PlanReviewWire =
+            zbus::block_on(self.proxy()?.call("ReviewPlan", &(plan_id.as_str(),)))
+                .map_err(TransportError::from)?;
         planning::plan_review_from_wire(response).map_err(TransportError::new)
     }
 
     pub fn explain_plan_review(&self, plan_id: &PlanId) -> Result<PlanReview, TransportError> {
-        let response: PlanReviewWire = self
-            .proxy()?
-            .call("ExplainPlanReview", &(plan_id.as_str(),))
-            .map_err(TransportError::from)?;
+        let response: PlanReviewWire = zbus::block_on(
+            self.proxy()?
+                .call("ExplainPlanReview", &(plan_id.as_str(),)),
+        )
+        .map_err(TransportError::from)?;
         planning::plan_review_from_wire(response).map_err(TransportError::new)
     }
 }
@@ -648,7 +651,7 @@ impl From<zbus::Error> for TransportError {
 }
 
 async fn authenticated_caller(
-    connection: &zbus::Connection,
+    connection: &Connection,
     header: &Header<'_>,
 ) -> zbus::fdo::Result<CallerIdentity> {
     let sender = header
@@ -660,7 +663,7 @@ async fn authenticated_caller(
             "D-Bus sender is not a canonical unique bus name",
         ));
     }
-    let proxy = zbus::Proxy::new(
+    let proxy = Proxy::new(
         connection,
         "org.freedesktop.DBus",
         "/org/freedesktop/DBus",
@@ -863,6 +866,24 @@ fn fdo_failed(message: impl Into<String>) -> zbus::fdo::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_header_field_neither_hides_nor_supplies_the_bus_sender() -> zbus::Result<()> {
+        // RUSTSEC-2026-0724. A future header extension must be ignored, even
+        // when its payload looks like a unique name and precedes the sender.
+        let call = zbus::Message::method_call(OBJECT_PATH, "WhoAmI").build(&())?;
+        let mut fields = vec![(42_u8, Variant::from(":1.99"))];
+        for sender in [None, Some(":1.7")] {
+            if let Some(name) = sender {
+                fields.push((7, Variant::from(name)));
+            }
+            let bytes =
+                zbus::wire::to_bytes(call.data().context(), &(call.primary_header(), &fields))?;
+            let (header, _) = bytes.deserialize::<Header<'_>>()?;
+            assert_eq!(header.sender().map(|name| name.as_str()), sender);
+        }
+        Ok(())
+    }
 
     #[test]
     fn published_service_name_matches_control1_contract() {

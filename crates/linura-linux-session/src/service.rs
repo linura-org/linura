@@ -9,7 +9,7 @@ use linura_core::{SessionLockId, SessionTransitionId};
 use linura_provider_sdk::{
     ComponentDigest, ExecutionBinding, ExecutionDisposition, ExecutionOutcome,
 };
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 use crate::{NativeSessionChannel, NativeSessionRole};
 
@@ -1794,7 +1794,7 @@ impl NativeSessionChannel {
         }
         Ok(observation)
     }
-    fn display_protection_call<B: serde::Serialize + zbus::zvariant::DynamicType>(
+    fn display_protection_call<B: serde::Serialize + zbus::DynamicType>(
         &self,
         method: &str,
         body: &B,
@@ -1903,7 +1903,7 @@ impl NativeSessionChannel {
         )
     }
 
-    fn reserve_display_grant_body<B: serde::Serialize + zbus::zvariant::DynamicType>(
+    fn reserve_display_grant_body<B: serde::Serialize + zbus::DynamicType>(
         &self,
         role: NativeSessionRole,
         method: &'static str,
@@ -1937,7 +1937,7 @@ impl NativeSessionChannel {
         {
             return Err("original restoration grant peer or signature differs; no retry".into());
         }
-        let (descriptor,): (zbus::zvariant::OwnedFd,) = reply
+        let (descriptor,): (zbus::OwnedFd,) = reply
             .body()
             .deserialize()
             .map_err(|_| "original restoration grant is malformed; no retry")?;
@@ -3058,8 +3058,8 @@ fn protection_invocation(
     .map_err(|_| "protection invocation is invalid".into())
 }
 
-pub(crate) fn field<'a, T: TryFrom<&'a OwnedValue>>(
-    properties: &'a HashMap<String, OwnedValue>,
+pub(crate) fn field<'a, T: TryFrom<&'a OwnedVariant>>(
+    properties: &'a HashMap<String, OwnedVariant>,
     name: &str,
 ) -> Result<T, String> {
     properties
@@ -3068,12 +3068,12 @@ pub(crate) fn field<'a, T: TryFrom<&'a OwnedValue>>(
         .ok_or_else(|| format!("native named service field {name} is absent or malformed"))
 }
 pub(crate) fn array<T>(
-    properties: &HashMap<String, OwnedValue>,
+    properties: &HashMap<String, OwnedVariant>,
     name: &str,
 ) -> Result<Vec<T>, String>
 where
-    for<'a> T: TryFrom<zbus::zvariant::Value<'a>>,
-    for<'a> <T as TryFrom<zbus::zvariant::Value<'a>>>::Error: Into<zbus::zvariant::Error>,
+    for<'a> T: TryFrom<zbus::Variant<'a>>,
+    for<'a> <T as TryFrom<zbus::Variant<'a>>>::Error: Into<zbus::Error>,
 {
     let value = properties
         .get(name)

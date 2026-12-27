@@ -20,9 +20,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use linura_core::{CapabilityId, ProviderId, ResourceId};
 use linura_observation::{ObservationAuthority, ObservationEnvelope, ObservedValue};
-use zbus::blocking::{Connection, Proxy};
+use zbus::OwnedObjectPath;
 use zbus::connection::Builder as AsyncConnectionBuilder;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::{Connection, Proxy};
 
 const LOGIN1_SERVICE: &str = "org.freedesktop.login1";
 const LOGIN1_PATH: &str = "/org/freedesktop/login1";
@@ -209,39 +209,40 @@ pub fn observe_compositor(
 pub fn observe_network_provider() -> Result<ObservationEnvelope, PlatformProbeError> {
     let connection = connect_system_bus()?;
     require_owned_service(&connection, NETWORKMANAGER_SERVICE)?;
-    let peer = Proxy::new(
+    let peer = zbus::block_on(Proxy::new(
         &connection,
         NETWORKMANAGER_SERVICE,
         NETWORKMANAGER_PATH,
         DBUS_PEER,
-    )
+    ))
     .map_err(|error| {
         PlatformProbeError::new(format!(
             "cannot create NetworkManager health proxy: {error}"
         ))
     })?;
-    let _: () = peer.call("Ping", &()).map_err(|error| {
+    let _: () = zbus::block_on(peer.call("Ping", &())).map_err(|error| {
         PlatformProbeError::new(format!(
             "NetworkManager direct health probe failed: {error}"
         ))
     })?;
 
-    let manager = Proxy::new(
+    let manager = zbus::block_on(Proxy::new(
         &connection,
         NETWORKMANAGER_SERVICE,
         NETWORKMANAGER_PATH,
         NETWORKMANAGER_INTERFACE,
-    )
+    ))
     .map_err(|error| {
         PlatformProbeError::new(format!(
             "cannot create NetworkManager manager proxy: {error}"
         ))
     })?;
-    let devices: Vec<OwnedObjectPath> = manager.call("GetDevices", &()).map_err(|error| {
-        PlatformProbeError::new(format!(
-            "cannot enumerate NetworkManager managed-device candidates: {error}"
-        ))
-    })?;
+    let devices: Vec<OwnedObjectPath> =
+        zbus::block_on(manager.call("GetDevices", &())).map_err(|error| {
+            PlatformProbeError::new(format!(
+                "cannot enumerate NetworkManager managed-device candidates: {error}"
+            ))
+        })?;
     if devices.len() > NETWORKMANAGER_MAX_DEVICES {
         return Err(PlatformProbeError::new(
             "NetworkManager device evidence exceeds the bounded device ceiling",
@@ -250,27 +251,28 @@ pub fn observe_network_provider() -> Result<ObservationEnvelope, PlatformProbeEr
 
     let mut device_states = Vec::with_capacity(devices.len());
     for device_path in devices {
-        let device = Proxy::new(
+        let device = zbus::block_on(Proxy::new(
             &connection,
             NETWORKMANAGER_SERVICE,
             device_path.as_str(),
             NETWORKMANAGER_DEVICE_INTERFACE,
-        )
+        ))
         .map_err(|error| {
             PlatformProbeError::new(format!(
                 "cannot create NetworkManager device proxy: {error}"
             ))
         })?;
-        let managed: bool = device.get_property("Managed").map_err(|error| {
+        let managed: bool = zbus::block_on(device.get_property("Managed")).map_err(|error| {
             PlatformProbeError::new(format!(
                 "cannot read NetworkManager device Managed property: {error}"
             ))
         })?;
-        let device_type: u32 = device.get_property("DeviceType").map_err(|error| {
-            PlatformProbeError::new(format!(
-                "cannot read NetworkManager device DeviceType property: {error}"
-            ))
-        })?;
+        let device_type: u32 =
+            zbus::block_on(device.get_property("DeviceType")).map_err(|error| {
+                PlatformProbeError::new(format!(
+                    "cannot read NetworkManager device DeviceType property: {error}"
+                ))
+            })?;
         device_states.push((managed, device_type));
     }
     require_networkmanager_selected_device(&device_states)?;
@@ -356,11 +358,7 @@ pub fn observe_audio_provider(
 }
 
 fn connect_system_bus() -> Result<Connection, PlatformProbeError> {
-    let builder = AsyncConnectionBuilder::system()
-        .map_err(|error| {
-            PlatformProbeError::new(format!("cannot configure system D-Bus connection: {error}"))
-        })?
-        .method_timeout(NATIVE_PROBE_TIMEOUT);
+    let builder = AsyncConnectionBuilder::system().method_timeout(NATIVE_PROBE_TIMEOUT);
     build_dbus_connection_with_deadline(builder, "system D-Bus")
 }
 
@@ -368,15 +366,15 @@ pub(super) fn build_dbus_connection_with_deadline(
     builder: AsyncConnectionBuilder<'_>,
     label: &str,
 ) -> Result<Connection, PlatformProbeError> {
-    let result: Result<Option<zbus::Connection>, zbus::Error> = async_io::block_on(async {
+    let result: Result<Option<Connection>, zbus::Error> = async_io::block_on(async {
         future::race(async { builder.build().await.map(Some) }, async {
             Timer::after(NATIVE_PROBE_TIMEOUT).await;
-            Ok::<Option<zbus::Connection>, zbus::Error>(None)
+            Ok::<Option<Connection>, zbus::Error>(None)
         })
         .await
     });
     match result {
-        Ok(Some(connection)) => Ok(Connection::from(connection)),
+        Ok(Some(connection)) => Ok(connection),
         Ok(None) => Err(PlatformProbeError::new(format!(
             "{label} connection/authentication exceeded its wall-clock deadline"
         ))),
@@ -390,49 +388,60 @@ fn query_session_context(
     connection: &Connection,
     target: &LogindSessionTarget,
 ) -> Result<NativeSessionContext, PlatformProbeError> {
-    let manager =
-        Proxy::new(connection, LOGIN1_SERVICE, LOGIN1_PATH, LOGIN1_MANAGER).map_err(|error| {
-            PlatformProbeError::new(format!("cannot create logind manager proxy: {error}"))
-        })?;
-    let session_path: OwnedObjectPath = manager
-        .call("GetSession", &(target.session_id(),))
-        .map_err(|error| {
+    let manager = zbus::block_on(Proxy::new(
+        connection,
+        LOGIN1_SERVICE,
+        LOGIN1_PATH,
+        LOGIN1_MANAGER,
+    ))
+    .map_err(|error| {
+        PlatformProbeError::new(format!("cannot create logind manager proxy: {error}"))
+    })?;
+    let session_path: OwnedObjectPath =
+        zbus::block_on(manager.call("GetSession", &(target.session_id(),))).map_err(|error| {
             PlatformProbeError::new(format!(
                 "cannot resolve requested logind session {}: {error}",
                 target.session_id()
             ))
         })?;
-    let session = Proxy::new(
+    let session = zbus::block_on(Proxy::new(
         connection,
         LOGIN1_SERVICE,
         session_path.as_str(),
         LOGIN1_SESSION,
-    )
+    ))
     .map_err(|error| {
         PlatformProbeError::new(format!("cannot create logind session proxy: {error}"))
     })?;
 
-    let session_type: String = session.get_property("Type").map_err(|error| {
+    let session_type: String = zbus::block_on(session.get_property("Type")).map_err(|error| {
         PlatformProbeError::new(format!("cannot read logind session Type: {error}"))
     })?;
-    let desktop: String = session.get_property("Desktop").map_err(|error| {
+    let desktop: String = zbus::block_on(session.get_property("Desktop")).map_err(|error| {
         PlatformProbeError::new(format!("cannot read logind session Desktop: {error}"))
     })?;
-    let user: (u32, OwnedObjectPath) = session.get_property("User").map_err(|error| {
-        PlatformProbeError::new(format!("cannot read logind session User: {error}"))
-    })?;
+    let user: (u32, OwnedObjectPath) =
+        zbus::block_on(session.get_property("User")).map_err(|error| {
+            PlatformProbeError::new(format!("cannot read logind session User: {error}"))
+        })?;
     if user.0 != target.uid() {
         return Err(PlatformProbeError::new(
             "requested logind session user does not match the Control-selected uid",
         ));
     }
-    let user_proxy =
-        Proxy::new(connection, LOGIN1_SERVICE, user.1.as_str(), LOGIN1_USER).map_err(|error| {
-            PlatformProbeError::new(format!("cannot create logind user proxy: {error}"))
-        })?;
-    let runtime_path: String = user_proxy.get_property("RuntimePath").map_err(|error| {
-        PlatformProbeError::new(format!("cannot read logind user RuntimePath: {error}"))
+    let user_proxy = zbus::block_on(Proxy::new(
+        connection,
+        LOGIN1_SERVICE,
+        user.1.as_str(),
+        LOGIN1_USER,
+    ))
+    .map_err(|error| {
+        PlatformProbeError::new(format!("cannot create logind user proxy: {error}"))
     })?;
+    let runtime_path: String =
+        zbus::block_on(user_proxy.get_property("RuntimePath")).map_err(|error| {
+            PlatformProbeError::new(format!("cannot read logind user RuntimePath: {error}"))
+        })?;
 
     let session_type = normalized_identity("logind session type", &session_type)?;
     let desktop = if desktop.trim().is_empty() {
@@ -475,10 +484,11 @@ fn observe_selected_dbus_provider(
 ) -> Result<ObservationEnvelope, PlatformProbeError> {
     let connection = connect_system_bus()?;
     require_owned_service(&connection, service)?;
-    let peer = Proxy::new(&connection, service, path, DBUS_PEER).map_err(|error| {
-        PlatformProbeError::new(format!("cannot create {identity} health proxy: {error}"))
-    })?;
-    let _: () = peer.call("Ping", &()).map_err(|error| {
+    let peer =
+        zbus::block_on(Proxy::new(&connection, service, path, DBUS_PEER)).map_err(|error| {
+            PlatformProbeError::new(format!("cannot create {identity} health proxy: {error}"))
+        })?;
+    let _: () = zbus::block_on(peer.call("Ping", &())).map_err(|error| {
         PlatformProbeError::new(format!("{identity} direct health probe failed: {error}"))
     })?;
     provider_identity_envelope(
@@ -491,11 +501,16 @@ fn observe_selected_dbus_provider(
 }
 
 fn require_owned_service(connection: &Connection, service: &str) -> Result<(), PlatformProbeError> {
-    let proxy =
-        Proxy::new(connection, DBUS_SERVICE, DBUS_PATH, DBUS_INTERFACE).map_err(|error| {
-            PlatformProbeError::new(format!("cannot create D-Bus daemon proxy: {error}"))
-        })?;
-    let owned: bool = proxy.call("NameHasOwner", &(service,)).map_err(|error| {
+    let proxy = zbus::block_on(Proxy::new(
+        connection,
+        DBUS_SERVICE,
+        DBUS_PATH,
+        DBUS_INTERFACE,
+    ))
+    .map_err(|error| {
+        PlatformProbeError::new(format!("cannot create D-Bus daemon proxy: {error}"))
+    })?;
+    let owned: bool = zbus::block_on(proxy.call("NameHasOwner", &(service,))).map_err(|error| {
         PlatformProbeError::new(format!(
             "cannot query D-Bus ownership for {service}: {error}"
         ))
@@ -524,22 +539,25 @@ fn connect_runtime_bus(context: &NativeSessionContext) -> Result<Connection, Pla
             "logind user D-Bus peer uid does not match the selected session user",
         ));
     }
-    let builder =
-        AsyncConnectionBuilder::async_io_unix_stream(stream).method_timeout(NATIVE_PROBE_TIMEOUT);
+    let builder = AsyncConnectionBuilder::unix_stream(stream).method_timeout(NATIVE_PROBE_TIMEOUT);
     build_dbus_connection_with_deadline(builder, "logind user D-Bus")
 }
 
 fn user_unit_active(connection: &Connection, unit_name: &str) -> Result<bool, PlatformProbeError> {
-    let manager = Proxy::new(connection, SYSTEMD_SERVICE, SYSTEMD_PATH, SYSTEMD_MANAGER).map_err(
-        |error| {
-            PlatformProbeError::new(format!("cannot create user systemd manager proxy: {error}"))
-        },
-    )?;
+    let manager = zbus::block_on(Proxy::new(
+        connection,
+        SYSTEMD_SERVICE,
+        SYSTEMD_PATH,
+        SYSTEMD_MANAGER,
+    ))
+    .map_err(|error| {
+        PlatformProbeError::new(format!("cannot create user systemd manager proxy: {error}"))
+    })?;
     // `GetUnit` only resolves units currently resident in the manager. An installed but
     // inactive PipeWire/WirePlumber unit may have been garbage-collected from that set, so use
     // `LoadUnit`: it loads configuration without starting the unit and gives us authoritative
     // ActiveState evidence for both active and inactive installed units.
-    let unit_path: OwnedObjectPath = match manager.call("LoadUnit", &(unit_name,)) {
+    let unit_path: OwnedObjectPath = match zbus::block_on(manager.call("LoadUnit", &(unit_name,))) {
         Ok(unit_path) => unit_path,
         Err(zbus::Error::MethodError(name, _, _))
             if name.as_str() == "org.freedesktop.systemd1.NoSuchUnit" =>
@@ -554,22 +572,23 @@ fn user_unit_active(connection: &Connection, unit_name: &str) -> Result<bool, Pl
             )));
         }
     };
-    let unit = Proxy::new(
+    let unit = zbus::block_on(Proxy::new(
         connection,
         SYSTEMD_SERVICE,
         unit_path.as_str(),
         SYSTEMD_UNIT,
-    )
+    ))
     .map_err(|error| {
         PlatformProbeError::new(format!(
             "cannot create user unit proxy for {unit_name}: {error}"
         ))
     })?;
-    let active_state: String = unit.get_property("ActiveState").map_err(|error| {
-        PlatformProbeError::new(format!(
-            "cannot read user unit ActiveState for {unit_name}: {error}"
-        ))
-    })?;
+    let active_state: String =
+        zbus::block_on(unit.get_property("ActiveState")).map_err(|error| {
+            PlatformProbeError::new(format!(
+                "cannot read user unit ActiveState for {unit_name}: {error}"
+            ))
+        })?;
     Ok(active_state == "active")
 }
 
@@ -734,13 +753,9 @@ fn logind_session_for_pid_with_deadline(
             async {
                 Some(
                     async {
-                        let proxy = zbus::Proxy::new(
-                            connection.inner(),
-                            LOGIN1_SERVICE,
-                            LOGIN1_PATH,
-                            LOGIN1_MANAGER,
-                        )
-                        .await?;
+                        let proxy =
+                            Proxy::new(connection, LOGIN1_SERVICE, LOGIN1_PATH, LOGIN1_MANAGER)
+                                .await?;
                         proxy.call("GetSessionByPID", &(peer_pid,)).await
                     }
                     .await,

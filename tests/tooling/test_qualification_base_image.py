@@ -26,6 +26,17 @@ class QualificationImageTests(unittest.TestCase):
         self.payload = b"real reviewed fixture bytes"
         self.digest = hashlib.sha256(self.payload).hexdigest()
 
+    def test_ubuntu_archive_transport_is_bound_to_the_reviewed_image(self):
+        self.assertEqual(
+            image.TRANSPORT,
+            "https://s3.us-east-1.amazonaws.com/cloud-images-archive.ubuntu.com/"
+            "releases/noble/release-20260725/ubuntu-24.04-server-cloudimg-amd64.img",
+        )
+        self.assertEqual(
+            image.DIGEST,
+            "d1940f7d69d343355e183dff1e08a59852d32e7309baa7a4bad8365b11b005ac",
+        )
+
     def test_arch_archive_transport_is_bound_to_the_upstream_origin_and_digest(self):
         self.assertEqual(
             image.arch_transport(image.ARCH_ORIGIN, image.ARCH_DIGEST),

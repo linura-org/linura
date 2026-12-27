@@ -25,7 +25,7 @@ const _: () = assert!(SYSTEMD_SETTLE_ATTEMPTS > 1 && SYSTEMD_SETTLE_ATTEMPTS <= 
 const _: () = assert!(SYSTEMD_SETTLE_INTERVAL_MS > 0 && SYSTEMD_SETTLE_INTERVAL_MS <= 250);
 
 pub(crate) struct SystemdExecutorClient {
-    connection: zbus::blocking::Connection,
+    connection: zbus::Connection,
 }
 
 impl Debug for SystemdExecutorClient {
@@ -38,7 +38,7 @@ impl Debug for SystemdExecutorClient {
 
 impl SystemdExecutorClient {
     pub(crate) fn connect() -> Result<Self, String> {
-        zbus::blocking::Connection::system()
+        zbus::block_on(zbus::Connection::system())
             .map(|connection| Self { connection })
             .map_err(|error| format!("cannot connect to system bus for executor handoff: {error}"))
     }
@@ -51,30 +51,29 @@ impl AuthorizedEffectExecutor for SystemdExecutorClient {
     ) -> Result<ExecutionOutcome, String> {
         let (effect, binding) = authorization.into_executor_request();
         let (unit, state) = parse_managed_effect(&effect)?;
-        let proxy = zbus::blocking::Proxy::new(
+        let proxy = zbus::block_on(zbus::Proxy::new(
             &self.connection,
             EXECUTOR_SERVICE,
             EXECUTOR_OBJECT,
             EXECUTOR_INTERFACE,
-        )
+        ))
         .map_err(|error| format!("cannot bind managed executor proxy: {error}"))?;
 
-        let wire: ExecutorOutcomeWire = proxy
-            .call(
-                "SetManagedActiveState",
-                &(
-                    unit.as_str(),
-                    state.as_str(),
-                    binding.transaction_id.as_str(),
-                    binding.generation,
-                    binding.state_version,
-                    binding.authority_binding_digest.to_hex(),
-                    binding.authority_use_digest.to_hex(),
-                    binding.effect_digest.to_hex(),
-                    binding.dispatch_digest.to_hex(),
-                ),
-            )
-            .map_err(|error| format!("managed executor transport failed: {error}"))?;
+        let wire: ExecutorOutcomeWire = zbus::block_on(proxy.call(
+            "SetManagedActiveState",
+            &(
+                unit.as_str(),
+                state.as_str(),
+                binding.transaction_id.as_str(),
+                binding.generation,
+                binding.state_version,
+                binding.authority_binding_digest.to_hex(),
+                binding.authority_use_digest.to_hex(),
+                binding.effect_digest.to_hex(),
+                binding.dispatch_digest.to_hex(),
+            ),
+        ))
+        .map_err(|error| format!("managed executor transport failed: {error}"))?;
 
         let disposition = match wire.0.as_str() {
             "rejected-before-dispatch" => ExecutionDisposition::RejectedBeforeDispatch,

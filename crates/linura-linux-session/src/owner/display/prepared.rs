@@ -84,7 +84,7 @@ impl NativeSessionChannel {
                 ),
                 sample.digest.to_hex(),
                 sample.sampled_boot_ms,
-                zbus::zvariant::OwnedFd::from(grant),
+                zbus::OwnedFd::from(grant),
             ),
             owner_reply_budget(sample.started.elapsed())?,
         )?;

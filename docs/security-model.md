@@ -568,6 +568,14 @@ scopes are cleared. A denial returns to the locked retry presentation only when
 the original native approval cooldown has reached Idle with no live conversation
 or scope; presentation never resets that cooldown, approves input or unlocks.
 
+The native session adapter retains the original error message for power
+dispatch, original restoration, pre-sleep fencing and kept retirement archival.
+Standard D-Bus error conversion in zbus 6 discards the sender. These calls
+subscribe before a single send on the attested connection and match the reply
+serial, unique sender and local destination within the existing deadline and
+queue bound. A converted error or a mismatched reply cannot establish a
+verified denial. No timeout or missing reply authorizes another dispatch.
+
 Native transport errors expose fixed source-owned failure classes and mechanism
 stages, never remote error names, messages, request bodies or addresses. Unknown
 errors remain failures. Disposable qualification may retain bounded locker exit

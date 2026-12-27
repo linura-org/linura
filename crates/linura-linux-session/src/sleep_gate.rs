@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use linura_core::{CapabilityId, ProviderId, SleepInvocationId};
 use linura_observation::{ObservationAuthority, ObservationEnvelope, ObservedValue};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 use crate::owner::{boot_ms, current_boot, immutable_file, process_start, unique_name, unix_ms};
 use crate::service::{array, field};
@@ -111,7 +111,7 @@ impl NativeSessionChannel {
     }
 
     fn sleep_gate_identity(&self, sender: &str, started: Instant) -> Result<GateIdentity, String> {
-        let credentials: HashMap<String, OwnedValue> = self
+        let credentials: HashMap<String, OwnedVariant> = self
             .bus_call("GetConnectionCredentials", &(sender,), started)?
             .body()
             .deserialize()
@@ -154,10 +154,10 @@ impl NativeSessionChannel {
         {
             return Err("native suspend unit handle is unsupported".into());
         }
-        let get = |interface, names: &[&str]| -> Result<HashMap<String, OwnedValue>, String> {
+        let get = |interface, names: &[&str]| -> Result<HashMap<String, OwnedVariant>, String> {
             let mut selected = HashMap::new();
             for name in names {
-                let value: OwnedValue = self
+                let value: OwnedVariant = self
                     .call(
                         &supervisor,
                         path.as_str(),
@@ -236,8 +236,8 @@ fn validate_helper_peer(uid: u32, pid: u32, expected_uid: u32) -> Result<(), Str
 }
 
 fn validate_gate_properties(
-    facts: &HashMap<String, OwnedValue>,
-    service: &HashMap<String, OwnedValue>,
+    facts: &HashMap<String, OwnedVariant>,
+    service: &HashMap<String, OwnedVariant>,
     pid: u32,
 ) -> Result<Vec<u8>, String> {
     if facts.len() > 256 || service.len() > 256 {
@@ -331,7 +331,7 @@ fn invocation_text(bytes: &[u8]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zbus::zvariant::Value;
+    use zbus::Variant;
 
     #[test]
     fn helper_peer_requires_the_fixed_unprivileged_uid_before_native_attestation() {
@@ -350,10 +350,10 @@ mod tests {
     fn id<T, E: std::fmt::Debug>(value: Result<T, E>) -> T {
         value.unwrap_or_else(|error| unreachable!("{error:?}"))
     }
-    fn owned<T: Into<Value<'static>>>(value: T) -> OwnedValue {
-        id(OwnedValue::try_from(value.into()))
+    fn owned<T: Into<Variant<'static>>>(value: T) -> OwnedVariant {
+        id(OwnedVariant::try_from(value.into()))
     }
-    fn properties() -> (HashMap<String, OwnedValue>, HashMap<String, OwnedValue>) {
+    fn properties() -> (HashMap<String, OwnedVariant>, HashMap<String, OwnedVariant>) {
         (
             HashMap::from([
                 ("Id".into(), owned(UNIT)),
@@ -374,8 +374,8 @@ mod tests {
                 ("Type".into(), owned("oneshot")),
                 ("User".into(), owned("")),
                 ("Restart".into(), owned("no")),
-                ("ControlPID".into(), OwnedValue::from(42_u32)),
-                ("MainPID".into(), OwnedValue::from(0_u32)),
+                ("ControlPID".into(), OwnedVariant::from(42_u32)),
+                ("MainPID".into(), OwnedVariant::from(0_u32)),
                 (
                     "ExecStartPre".into(),
                     owned(vec![(
@@ -482,9 +482,9 @@ mod tests {
             ("Type", owned("simple")),
             ("User", owned("1000")),
             ("Restart", owned("always")),
-            ("ControlPID", OwnedValue::from(43_u32)),
-            ("ControlPID", OwnedValue::from(42_u64)),
-            ("MainPID", OwnedValue::from(42_u32)),
+            ("ControlPID", OwnedVariant::from(43_u32)),
+            ("ControlPID", OwnedVariant::from(42_u64)),
+            ("MainPID", OwnedVariant::from(42_u32)),
             ("ExecStartPre", owned(Vec::<ExecCommand>::new())),
             ("SuccessExitStatus", owned((vec![1_i32], Vec::<i32>::new()))),
             (

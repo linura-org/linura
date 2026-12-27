@@ -64,7 +64,7 @@ impl NativeSessionChannel {
         if after < sample.sampled_boot_ms || after - sample.sampled_boot_ms >= 2000 {
             return Err("original restoration sample expired during reservation".into());
         }
-        let grant = zbus::zvariant::OwnedFd::from(grant);
+        let grant = zbus::OwnedFd::from(grant);
         let reply = self.call_with_budget(
             &sample.owner.unique_name,
             ENDPOINT,

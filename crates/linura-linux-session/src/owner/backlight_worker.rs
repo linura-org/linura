@@ -371,7 +371,7 @@ fn enter(window: &Window) -> Result<OwnedFd, BacklightEntryError> {
         // The pinned rustix libc-auxv implementation directly calls glibc
         // getauxval(AT_SECURE). Never temporarily enable dumps to inspect proc.
         stage = Entry::Loader;
-        require(rustix::runtime_448b8ad740e2a26f::linux_secure())?;
+        require(rustix::runtime_5edd8d90a46b646a::linux_secure())?;
         stage = Entry::Isolation;
         check_process()?;
         stage = Entry::Listener;

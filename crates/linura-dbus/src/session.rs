@@ -245,23 +245,23 @@ pub(crate) fn session1_service(
 
 #[derive(Debug)]
 pub struct Session1Client {
-    connection: zbus::blocking::Connection,
+    connection: zbus::Connection,
 }
 
 impl Session1Client {
     pub fn connect() -> Result<Self, TransportError> {
         Ok(Self {
-            connection: zbus::blocking::Connection::session()?,
+            connection: zbus::block_on(zbus::Connection::session())?,
         })
     }
 
-    fn proxy(&self) -> Result<zbus::blocking::Proxy<'_>, TransportError> {
-        zbus::blocking::Proxy::new(
+    fn proxy(&self) -> Result<zbus::Proxy<'_>, TransportError> {
+        zbus::block_on(zbus::Proxy::new(
             &self.connection,
             SERVICE_NAME,
             SESSION_OBJECT_PATH,
             SESSION_INTERFACE_NAME,
-        )
+        ))
         .map_err(TransportError::from)
     }
 
@@ -272,13 +272,11 @@ impl Session1Client {
         volume_percent: u16,
         reason: &str,
     ) -> Result<SessionEffectReceipt, TransportError> {
-        let (wire,): SessionEffectReplyWire = self
-            .proxy()?
-            .call(
-                "SetAudioOutputVolume",
-                &(request_id, node_id, volume_percent, reason),
-            )
-            .map_err(TransportError::from)?;
+        let (wire,): SessionEffectReplyWire = zbus::block_on(self.proxy()?.call(
+            "SetAudioOutputVolume",
+            &(request_id, node_id, volume_percent, reason),
+        ))
+        .map_err(TransportError::from)?;
         receipt_from_wire(wire)
     }
 }

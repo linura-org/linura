@@ -6,7 +6,7 @@ use linura_provider_sdk::ComponentDigest;
 use rustix::event::{PollFd, PollFlags, Timespec};
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 fn unavailable() -> String {
     "native display startup identity unavailable; ordinary presentation remains fenced".into()
@@ -267,7 +267,7 @@ impl NativeSessionChannel {
                 .ok_or_else(unavailable)?
                 .try_clone()
                 .map_err(|_| unavailable())?;
-            let (actual, _): (String, OwnedObjectPath) = zbus::zvariant::Value::from(value)
+            let (actual, _): (String, OwnedObjectPath) = zbus::Variant::from(value)
                 .try_into()
                 .map_err(|_| unavailable())?;
             if &actual != seat {

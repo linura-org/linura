@@ -46,16 +46,14 @@ impl NativeSessionChannel {
     fn power_call(&self, owner: &str, method: &str) -> Result<Option<zbus::Message>, String> {
         let result = async_io::block_on(future::race(
             async {
-                self.connection
-                    .inner()
-                    .call_method(
-                        Some(owner),
-                        LOGIN_MANAGER,
-                        Some(LOGIN_INTERFACE),
-                        method,
-                        &(ROOT_CHECK_INHIBITORS,),
-                    )
-                    .await
+                self.call_with_peer_reply(
+                    owner,
+                    LOGIN_MANAGER,
+                    LOGIN_INTERFACE,
+                    method,
+                    &(ROOT_CHECK_INHIBITORS,),
+                )
+                .await
             },
             async {
                 Timer::after(crate::bus::CALL_BUDGET).await;
