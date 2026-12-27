@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde::Serialize;
-use zbus::zvariant::{DynamicType, Fd};
+use zbus::{DynamicType, Fd};
 
 use super::*;
 
@@ -135,23 +135,23 @@ fn connect_observer(clock: &ProbeClock) -> Result<LogindSessionObserver, Provide
     let end = (boot_time()?, now_unix_ms()?);
     clock.remaining_at(end.0, end.1)?;
     require_elapsed(start, end, connect_timeout)?;
-    let builder = zbus::connection::Builder::async_io_unix_stream(stream)
+    let builder = zbus::connection::Builder::unix_stream(stream)
         .method_timeout(NATIVE_CALL_TIMEOUT)
-        .max_queued(64);
+        .max_queued(const { std::num::NonZeroUsize::new(64).unwrap() });
     let connection =
         async_io::block_on(clock.wait(async { builder.build().await.map_err(|_| unavailable()) }))?;
     clock.remaining()?;
     Ok(LogindSessionObserver {
-        connection: Connection::from(connection),
+        connection,
         sequence: AtomicU64::new(0),
     })
 }
 
 // Preserve the broker dictionary's extensibility while rejecting duplicate
 // fields and bounding entries during decoding, rather than after allocation.
-#[derive(Debug, zbus::zvariant::Type)]
+#[derive(Debug, zbus::Type)]
 #[zvariant(signature = "a{sv}")]
-struct SubjectProperties<const MAX: usize>(HashMap<String, OwnedValue>);
+struct SubjectProperties<const MAX: usize>(HashMap<String, OwnedVariant>);
 
 impl<'de, const MAX: usize> serde::Deserialize<'de> for SubjectProperties<MAX> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -176,7 +176,7 @@ impl<'de, const MAX: usize> serde::Deserialize<'de> for SubjectProperties<MAX> {
                             "invalid native property dictionary",
                         ));
                     }
-                    values.insert(key, map.next_value::<OwnedValue>()?);
+                    values.insert(key, map.next_value::<OwnedVariant>()?);
                 }
                 Ok(SubjectProperties(values))
             }
@@ -185,7 +185,7 @@ impl<'de, const MAX: usize> serde::Deserialize<'de> for SubjectProperties<MAX> {
     }
 }
 
-fn read_credentials(reply: &zbus::Message) -> Result<HashMap<String, OwnedValue>, ProviderError> {
+fn read_credentials(reply: &zbus::Message) -> Result<HashMap<String, OwnedVariant>, ProviderError> {
     require_subject_reply(reply)?;
     reply
         .body()
@@ -202,7 +202,7 @@ struct CallerProcess {
 
 impl CallerProcess {
     fn from_credentials(
-        mut credentials: HashMap<String, OwnedValue>,
+        mut credentials: HashMap<String, OwnedVariant>,
         expected_uid: u32,
         expected_pid: u32,
     ) -> Result<Self, ProviderError> {
@@ -353,12 +353,12 @@ impl BacklightSubjectProbe {
         .deserialize()
         .map_err(|_| invalid())?;
         self.require_session_path(&manager, &path)?;
-        let properties = Proxy::new(
+        let properties = zbus::block_on(Proxy::new(
             &self.observer.connection,
             self.owner.as_str(),
             path.as_str(),
             "org.freedesktop.DBus.Properties",
-        )
+        ))
         .map_err(|_| unavailable())?;
         let reply = bounded_call(&self.clock, &properties, "GetAll", &(SESSION_INTERFACE,))?;
         let SubjectProperties(values) = reply
@@ -452,7 +452,6 @@ fn bounded_call<B: Serialize + DynamicType>(
 ) -> Result<zbus::Message, ProviderError> {
     let reply = async_io::block_on(clock.wait(async {
         proxy
-            .inner()
             .call_method(method, body)
             .await
             .map_err(|_| unavailable())
@@ -656,12 +655,12 @@ mod tests {
         assert!(live.is_some_and(|process| process.require_live().is_err()));
     }
 
-    fn credentials(uid: u32, pid: u32, fd: OwnedFd) -> HashMap<String, OwnedValue> {
-        let value = OwnedValue::try_from(zbus::zvariant::Value::from(Fd::from(fd)))
+    fn credentials(uid: u32, pid: u32, fd: OwnedFd) -> HashMap<String, OwnedVariant> {
+        let value = OwnedVariant::try_from(zbus::Variant::from(Fd::from(fd)))
             .unwrap_or_else(|error| unreachable!("{error}"));
         HashMap::from([
-            ("UnixUserID".into(), OwnedValue::from(uid)),
-            ("ProcessID".into(), OwnedValue::from(pid)),
+            ("UnixUserID".into(), OwnedVariant::from(uid)),
+            ("ProcessID".into(), OwnedVariant::from(pid)),
             ("ProcessFD".into(), value),
         ])
     }
@@ -677,7 +676,7 @@ mod tests {
         };
         assert!(CallerProcess::from_credentials(credentials(1000, pid, fd()), 1000, pid).is_ok());
         let message = zbus::Message::method_call(MANAGER_PATH, "Fixture")
-            .and_then(|builder| builder.build(&credentials(1000, pid, fd())))
+            .build(&credentials(1000, pid, fd()))
             .unwrap_or_else(|error| unreachable!("{error}"));
         assert!(
             CallerProcess::from_credentials(
@@ -712,21 +711,21 @@ mod tests {
         }
         for wrong in ["ProcessID", "UnixUserID", "ProcessFD"] {
             let mut values = credentials(1000, pid, fd());
-            values.insert(wrong.into(), OwnedValue::from(true));
+            values.insert(wrong.into(), OwnedVariant::from(true));
             assert!(CallerProcess::from_credentials(values, 1000, pid).is_err());
         }
         let mut excessive = credentials(1000, pid, fd());
         for n in 0..33 {
-            excessive.insert(format!("other{n}"), OwnedValue::from(true));
+            excessive.insert(format!("other{n}"), OwnedVariant::from(true));
         }
         assert!(CallerProcess::from_credentials(excessive, 1000, pid).is_err());
     }
 
     #[test]
     fn credentials_decode_uses_exact_dictionary_shape_and_rejects_duplicates() {
-        #[derive(zbus::zvariant::Type)]
+        #[derive(zbus::Type)]
         #[zvariant(signature = "a{sv}")]
-        struct Fields(Vec<(String, OwnedValue)>);
+        struct Fields(Vec<(String, OwnedVariant)>);
         impl Serialize for Fields {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 use serde::ser::SerializeMap;
@@ -739,11 +738,11 @@ mod tests {
         }
         let decode = |fields: Fields| {
             let message = zbus::Message::method_call(MANAGER_PATH, "Fixture")
-                .and_then(|builder| builder.build(&fields))
+                .build(&fields)
                 .unwrap_or_else(|error| unreachable!("{error}"));
             read_credentials(&message)
         };
-        let value = || OwnedValue::from(1000_u32);
+        let value = || OwnedVariant::from(1000_u32);
         assert_eq!(
             decode(Fields(vec![("UnixUserID".into(), value())]))
                 .ok()
@@ -768,35 +767,35 @@ mod tests {
 
     #[test]
     fn only_exact_native_method_returns_from_the_pinned_peer_are_evidence() -> zbus::Result<()> {
-        let call = zbus::Message::method_call(MANAGER_PATH, "GetSession")?
-            .sender(":1.2")?
+        let call = zbus::Message::method_call(MANAGER_PATH, "GetSession")
+            .sender(":1.2")
             .build(&("c2",))?;
         let path = OwnedObjectPath::try_from("/org/freedesktop/login1/session/c2")?;
-        let reply = zbus::Message::method_return(&call.header())?
-            .sender(":1.3")?
+        let reply = zbus::Message::method_return(&call.header())
+            .sender(":1.3")
             .build(&path)?;
         assert!(validate_subject_return(&reply, ":1.3", "GetSession").is_ok());
         assert!(validate_subject_return(&reply, ":1.4", "GetSession").is_err());
         assert!(validate_subject_return(&reply, ":1.3", "GetAll").is_err());
         assert!(validate_subject_return(&call, ":1.2", "GetSession").is_err());
-        let properties = HashMap::from([("User", OwnedValue::from(1000u32))]);
-        let reply = zbus::Message::method_return(&call.header())?
-            .sender(":1.3")?
+        let properties = HashMap::from([("User", OwnedVariant::from(1000u32))]);
+        let reply = zbus::Message::method_return(&call.header())
+            .sender(":1.3")
             .build(&properties)?;
         assert!(validate_subject_return(&reply, ":1.3", "GetAll").is_ok());
         let bus = "org.freedesktop.DBus";
-        let reply = zbus::Message::method_return(&call.header())?
-            .sender(bus)?
+        let reply = zbus::Message::method_return(&call.header())
+            .sender(bus)
             .build(&properties)?;
         assert!(validate_subject_return(&reply, bus, "GetConnectionCredentials").is_err());
         let file = File::open("/dev/null")?;
         let values = credentials(1000, 123, file.into());
-        let reply = zbus::Message::method_return(&call.header())?
-            .sender(bus)?
+        let reply = zbus::Message::method_return(&call.header())
+            .sender(bus)
             .build(&values)?;
         assert!(validate_subject_return(&reply, bus, "GetConnectionCredentials").is_ok());
-        let reply = zbus::Message::method_return(&call.header())?
-            .sender(":1.3")?
+        let reply = zbus::Message::method_return(&call.header())
+            .sender(":1.3")
             .build(&values)?;
         assert!(validate_subject_return(&reply, ":1.3", "GetAll").is_err());
         Ok(())
@@ -806,7 +805,7 @@ mod tests {
     fn oversized_native_reply_is_rejected_before_decoding() {
         let message = |bytes| {
             zbus::Message::method_call(MANAGER_PATH, "Fixture")
-                .and_then(|builder| builder.build(&vec![0_u8; bytes]))
+                .build(&vec![0_u8; bytes])
                 .unwrap_or_else(|error| unreachable!("{error}"))
         };
         assert!(require_subject_reply(&message(MAX_SUBJECT_REPLY_BYTES - 4)).is_ok());
@@ -822,8 +821,8 @@ mod tests {
         };
         assert!(process.require_live().is_err());
         let values = HashMap::from([
-            ("UnixUserID".into(), OwnedValue::from(1000_u32)),
-            ("ProcessID".into(), OwnedValue::from(42_u32)),
+            ("UnixUserID".into(), OwnedVariant::from(1000_u32)),
+            ("ProcessID".into(), OwnedVariant::from(42_u32)),
         ]);
         assert!(CallerProcess::from_credentials(values, 1000, 42).is_err());
     }

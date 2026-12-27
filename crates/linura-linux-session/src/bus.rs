@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use async_io::{Async, Timer};
 use futures_lite::future;
-use zbus::blocking::Connection;
-use zbus::zvariant::OwnedValue;
+use zbus::Connection;
+use zbus::OwnedVariant;
 
 const BUS_PATH: &str = "/run/dbus/system_bus_socket";
 const CONTROL_SERVICE: &str = "org.linura.Authority1";
@@ -263,7 +263,16 @@ fn native_call_failure(error: &zbus::Error, method: &str) -> String {
         | zbus::Error::MissingField
         | zbus::Error::IncorrectEndian
         | zbus::Error::ExcessData
-        | zbus::Error::Variant(_) => return native_failure_label("malformed", method),
+        | zbus::Error::IncorrectType
+        | zbus::Error::Utf8(_)
+        | zbus::Error::PaddingNot0(_)
+        | zbus::Error::UnknownFd
+        | zbus::Error::SignatureMismatch(_, _)
+        | zbus::Error::OutOfBounds
+        | zbus::Error::MaxDepthExceeded(_)
+        | zbus::Error::SignatureParse(_)
+        | zbus::Error::EmptyStructure
+        | zbus::Error::InvalidObjectPath => return native_failure_label("malformed", method),
         _ => None,
     };
     native_named_failure(name.unwrap_or_default(), method)
@@ -367,8 +376,7 @@ impl NativeSessionChannel {
         if self.role != NativeSessionRole::DisplayProtection {
             return Err("native channel has the wrong service role".into());
         }
-        self.connection
-            .request_name(DISPLAY_PROTECTION_SERVICE)
+        zbus::block_on(self.connection.request_name(DISPLAY_PROTECTION_SERVICE))
             .map_err(|_| "display protection name publication failed".to_owned())?;
         self.require_role(NativeSessionRole::DisplayProtection)
     }
@@ -466,16 +474,12 @@ fn connect_with_budget(
             let stream = stream
                 .into_inner()
                 .map_err(|_| "native bus descriptor is unavailable".to_owned())?;
-            let builder = zbus::connection::Builder::async_io_unix_stream(stream)
+            let builder = zbus::connection::Builder::unix_stream(stream)
                 .method_timeout(INTERACTION_BUDGET)
-                .max_queued(64);
+                .max_queued(const { std::num::NonZeroUsize::new(64).unwrap() });
             let builder = match role {
-                Some(NativeSessionRole::Control) => builder
-                    .name(CONTROL_SERVICE)
-                    .map_err(|_| "canonical native control name is invalid".to_owned())?,
-                Some(NativeSessionRole::Executor) => builder
-                    .name(EXECUTOR_SERVICE)
-                    .map_err(|_| "canonical native executor name is invalid".to_owned())?,
+                Some(NativeSessionRole::Control) => builder.name(CONTROL_SERVICE),
+                Some(NativeSessionRole::Executor) => builder.name(EXECUTOR_SERVICE),
                 // Type=dbus must not announce readiness before the guard's
                 // complete object is registered on this same connection.
                 Some(NativeSessionRole::DisplayProtection) => builder,
@@ -484,7 +488,7 @@ fn connect_with_budget(
             let connection = builder.build().await.map_err(|_| {
                 "native session bus authentication/name acquisition failed".to_owned()
             })?;
-            Ok::<Connection, String>(Connection::from(connection))
+            Ok::<Connection, String>(connection)
         },
         async {
             Timer::at(deadline).await;
@@ -503,8 +507,94 @@ fn original_login_connect_cannot_renew_expired_budget() {
     assert!(connect_original_user_system_bus(0, CONNECT_BUDGET).is_err());
 }
 
+// zbus 6 converts standard D-Bus errors to FDO variants, discarding the
+// received sender, signature and descriptors. These denials must retain all
+// three. Never classify an unbound error string as a verified negative.
+fn peer_reply(
+    call: &zbus::Message,
+    owner: &str,
+    local: &str,
+    reply: zbus::Message,
+) -> Option<zbus::Result<zbus::Message>> {
+    use zbus::message::Type;
+    let header = reply.header();
+    if !matches!(reply.message_type(), Type::MethodReturn | Type::Error)
+        || header.reply_serial() != Some(call.primary_header().serial_num())
+    {
+        return None;
+    }
+    if header
+        .sender()
+        .is_none_or(|sender| sender.as_str() != owner)
+        || header
+            .destination()
+            .is_none_or(|dest| dest.as_str() != local)
+    {
+        return Some(Err(zbus::Error::InvalidReply));
+    }
+    Some(if reply.message_type() == Type::Error {
+        Err(received_error(reply))
+    } else {
+        Ok(reply)
+    })
+}
+
+fn received_error(reply: zbus::Message) -> zbus::Error {
+    let Some(name) = reply.header().error_name().map(|name| name.to_owned()) else {
+        return zbus::Error::InvalidReply;
+    };
+    let body = reply.body();
+    let detail = if body.len() <= MAX_REPLY_BYTES
+        && body.signature() == "s"
+        && reply.data().fds().is_empty()
+    {
+        body.deserialize::<&str>()
+            .ok()
+            .filter(|text| text.len() + 5 == body.len())
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    zbus::Error::MethodError(name.into(), detail, reply)
+}
+
 impl NativeSessionChannel {
-    pub(crate) fn call<B: serde::Serialize + zbus::zvariant::DynamicType>(
+    // The caller supplies the original outer deadline. Subscribe before the
+    // single send on the already authenticated connection. No retransmission.
+    pub(crate) async fn call_with_peer_reply<B: serde::Serialize + zbus::DynamicType>(
+        &self,
+        owner: &str,
+        path: &str,
+        interface: &str,
+        method: &str,
+        body: &B,
+    ) -> zbus::Result<zbus::Message> {
+        use futures_lite::StreamExt;
+        if !crate::owner::unique_name(owner) {
+            return Err(zbus::Error::InvalidReply);
+        }
+        let local = self
+            .connection
+            .unique_name()
+            .ok_or(zbus::Error::InvalidReply)?;
+        let call = zbus::Message::method_call(path, method)
+            .sender(local)
+            .destination(owner)
+            .interface(interface)
+            .build(body)?;
+        let mut replies = zbus::MessageStream::from(&self.connection);
+        self.connection.send(&call).await?;
+        // Bound work even if unrelated traffic is continuously ready.
+        for _ in 0..self.connection.max_queued().get() {
+            let reply = replies.next().await.ok_or(zbus::Error::InvalidReply)??;
+            if let Some(result) = peer_reply(&call, owner, local.as_str(), reply) {
+                return result;
+            }
+        }
+        Err(zbus::Error::InvalidReply)
+    }
+
+    pub(crate) fn call<B: serde::Serialize + zbus::DynamicType>(
         &self,
         owner: &str,
         path: &str,
@@ -517,7 +607,7 @@ impl NativeSessionChannel {
             .map_err(NativeCallError::label)
     }
 
-    pub(crate) fn call_classified<B: serde::Serialize + zbus::zvariant::DynamicType>(
+    pub(crate) fn call_classified<B: serde::Serialize + zbus::DynamicType>(
         &self,
         owner: &str,
         path: &str,
@@ -545,7 +635,7 @@ impl NativeSessionChannel {
         Ok(reply)
     }
 
-    pub(crate) fn call_with_budget<B: serde::Serialize + zbus::zvariant::DynamicType>(
+    pub(crate) fn call_with_budget<B: serde::Serialize + zbus::DynamicType>(
         &self,
         owner: &str,
         path: &str,
@@ -558,7 +648,7 @@ impl NativeSessionChannel {
             .map_err(NativeCallError::label)
     }
 
-    pub(crate) fn call_with_budget_classified<B: serde::Serialize + zbus::zvariant::DynamicType>(
+    pub(crate) fn call_with_budget_classified<B: serde::Serialize + zbus::DynamicType>(
         &self,
         owner: &str,
         path: &str,
@@ -574,7 +664,7 @@ impl NativeSessionChannel {
         async_io::block_on(self.call_until_async(owner, path, interface, method, body, deadline))
     }
 
-    async fn call_until_async<B: serde::Serialize + zbus::zvariant::DynamicType>(
+    async fn call_until_async<B: serde::Serialize + zbus::DynamicType>(
         &self,
         owner: &str,
         path: &str,
@@ -584,13 +674,20 @@ impl NativeSessionChannel {
         deadline: Instant,
     ) -> Result<zbus::Message, NativeCallError> {
         let reply = bounded_reply(method, deadline, async {
-            self.connection
-                .inner()
-                .call_method(Some(owner), path, Some(interface), method, body)
-                .await
-                .map_err(|error| {
-                    NativeCallError::from_peer(&error, self.role, owner, path, interface, method)
-                })
+            let result = if matches!(
+                method,
+                "ReadOriginal" | "ProtectBeforeSleep" | "ArchiveKeptRetirement"
+            ) {
+                self.call_with_peer_reply(owner, path, interface, method, body)
+                    .await
+            } else {
+                self.connection
+                    .call_method(Some(owner), path, Some(interface), method, body)
+                    .await
+            };
+            result.map_err(|error| {
+                NativeCallError::from_peer(&error, self.role, owner, path, interface, method)
+            })
         })
         .await?;
         let maximum = reply_limit(self.role, path, interface, method);
@@ -623,7 +720,7 @@ impl NativeSessionChannel {
         Ok(reply)
     }
 
-    pub(crate) fn bus_call<B: serde::Serialize + zbus::zvariant::DynamicType>(
+    pub(crate) fn bus_call<B: serde::Serialize + zbus::DynamicType>(
         &self,
         method: &str,
         body: &B,
@@ -667,7 +764,6 @@ impl NativeSessionChannel {
             .chain([role.service(), "org.freedesktop.systemd1"])
             .map(|name| async move {
                 self.connection
-                    .inner()
                     .call_method(
                         Some("org.freedesktop.DBus"),
                         "/org/freedesktop/DBus",
@@ -695,7 +791,7 @@ impl NativeSessionChannel {
         interface: &str,
         names: &[&str],
         started: Instant,
-    ) -> Result<HashMap<String, OwnedValue>, String> {
+    ) -> Result<HashMap<String, OwnedVariant>, String> {
         async_io::block_on(self.fixed_properties_async(owner, path, interface, names, started))
     }
 
@@ -706,7 +802,7 @@ impl NativeSessionChannel {
         interface: &str,
         names: &[&str],
         started: Instant,
-    ) -> Result<HashMap<String, OwnedValue>, String> {
+    ) -> Result<HashMap<String, OwnedVariant>, String> {
         validate_property_batch(names, names.len())?;
         let deadline = batch_deadline(started)?;
         let requests = names
@@ -714,7 +810,6 @@ impl NativeSessionChannel {
             .map(|name| async move {
                 let reply = self
                     .connection
-                    .inner()
                     .call_method(
                         Some(owner),
                         path,
@@ -817,7 +912,7 @@ async fn collect_properties<F>(
     names: &[&str],
     requests: Vec<F>,
     deadline: Instant,
-) -> Result<HashMap<String, OwnedValue>, String>
+) -> Result<HashMap<String, OwnedVariant>, String>
 where
     F: Future<Output = Result<zbus::Message, NativeCallError>>,
 {
@@ -826,7 +921,7 @@ where
         reply
             .map_err(NativeCallError::label)?
             .body()
-            .deserialize::<OwnedValue>()
+            .deserialize::<OwnedVariant>()
             .map_err(|_| "native service properties are malformed".to_owned())
     })
     .await?;
@@ -1074,38 +1169,37 @@ mod diagnostic_tests {
         use super::*;
         let scope = "/org/linura/DisplayProtection1";
         let interface = "org.linura.DisplayProtection1";
-        let root = zbus::Message::method_call(scope, "ReadRootPower")?.build(&(
+        let root = zbus::Message::method_call(scope, "ReadRootPower").build(&(
             vec![0_u8; crate::MAX_NATIVE_DISPLAY_ROOT_RETIREMENT],
             vec![0_u8; MAX_DISPLAY_REPLY_BYTES],
             vec![0_u8; crate::MAX_NATIVE_DISPLAY_CURRENT_COMMIT],
             true,
         ))?;
-        let final_record = zbus::Message::method_call(scope, "ReadFinalRetirement")?.build(&(
+        let final_record = zbus::Message::method_call(scope, "ReadFinalRetirement").build(&(
             vec![0_u8; crate::MAX_NATIVE_DISPLAY_FINAL_RETIREMENT],
             3_u32,
             vec![0_u8; crate::MAX_NATIVE_DISPLAY_FINAL_RETIREMENT + 512],
         ))?;
-        let ordinary_final = zbus::Message::method_call(scope, "ReadOrdinaryFinalRetirement")?
+        let ordinary_final = zbus::Message::method_call(scope, "ReadOrdinaryFinalRetirement")
             .build(&(
                 vec![0_u8; crate::MAX_NATIVE_DISPLAY_ORDINARY_FINAL],
                 3_u32,
                 vec![0_u8; crate::MAX_NATIVE_DISPLAY_ORDINARY_FINAL + 512],
             ))?;
-        let ordinary = zbus::Message::method_call(scope, "ReadOrdinaryOriginal")?
+        let ordinary = zbus::Message::method_call(scope, "ReadOrdinaryOriginal")
             .build(&(vec![0_u8; MAX_DISPLAY_REPLY_BYTES],))?;
-        let ordinary_completion = zbus::Message::method_call(scope, "ReadOrdinaryCompletion")?
+        let ordinary_completion = zbus::Message::method_call(scope, "ReadOrdinaryCompletion")
             .build(&(
                 vec![0_u8; crate::MAX_NATIVE_DISPLAY_ORDINARY_COMPLETION],
                 2_u32,
                 vec![0_u8; MAX_DISPLAY_REPLY_BYTES],
             ))?;
-        let ordinary_root =
-            zbus::Message::method_call(scope, "ReadOrdinaryRootPower")?.build(&(
-                vec![0_u8; crate::MAX_NATIVE_DISPLAY_ORDINARY_ROOT],
-                vec![0_u8; MAX_DISPLAY_REPLY_BYTES],
-                vec![0_u8; crate::MAX_NATIVE_DISPLAY_ORDINARY_CURRENT],
-                true,
-            ))?;
+        let ordinary_root = zbus::Message::method_call(scope, "ReadOrdinaryRootPower").build(&(
+            vec![0_u8; crate::MAX_NATIVE_DISPLAY_ORDINARY_ROOT],
+            vec![0_u8; MAX_DISPLAY_REPLY_BYTES],
+            vec![0_u8; crate::MAX_NATIVE_DISPLAY_ORDINARY_CURRENT],
+            true,
+        ))?;
         for (message, method) in [
             (ordinary_root, "ReadOrdinaryRootPower"),
             (root, "ReadRootPower"),
@@ -1139,11 +1233,11 @@ mod diagnostic_tests {
     }
     use super::*;
 
-    fn property_reply(value: OwnedValue) -> Result<zbus::Message, zbus::Error> {
-        let call = zbus::Message::method_call("/org/freedesktop/systemd1/unit/example", "Get")?
+    fn property_reply(value: OwnedVariant) -> Result<zbus::Message, zbus::Error> {
+        let call = zbus::Message::method_call("/org/freedesktop/systemd1/unit/example", "Get")
             .build(&("org.freedesktop.systemd1.Unit", "Example"))?;
-        zbus::Message::method_return(&call.header())?
-            .sender(":1.2")?
+        zbus::Message::method_return(&call.header())
+            .sender(":1.2")
             .build(&value)
     }
 
@@ -1152,10 +1246,10 @@ mod diagnostic_tests {
         let reply = property_reply(1_u32.into())?;
         assert!(require_sender(&reply, ":1.2", "Get").is_ok());
         assert!(require_sender(&reply, ":1.3", "Get").is_err());
-        let call = zbus::Message::method_call("/org/freedesktop/systemd1/unit/example", "Get")?
+        let call = zbus::Message::method_call("/org/freedesktop/systemd1/unit/example", "Get")
             .build(&())?;
         let missing =
-            zbus::Message::method_return(&call.header())?.build(&OwnedValue::from(1_u32))?;
+            zbus::Message::method_return(&call.header()).build(&OwnedVariant::from(1_u32))?;
         assert!(require_sender(&missing, ":1.2", "Get").is_err());
         Ok(())
     }
@@ -1203,11 +1297,11 @@ mod diagnostic_tests {
     #[test]
     fn service_name_pair_preserves_order_and_rejects_incomplete_or_conflicting_replies()
     -> Result<(), zbus::Error> {
-        let call = zbus::Message::method_call("/org/freedesktop/DBus", "GetNameOwner")?
+        let call = zbus::Message::method_call("/org/freedesktop/DBus", "GetNameOwner")
             .build(&("org.linura.DisplayProtection1",))?;
         let reply = |name: &str| {
-            zbus::Message::method_return(&call.header())?
-                .sender("org.freedesktop.DBus")?
+            zbus::Message::method_return(&call.header())
+                .sender("org.freedesktop.DBus")
                 .build(&name)
         };
         let pair = |first, second| {
@@ -1224,12 +1318,12 @@ mod diagnostic_tests {
         for invalid in ["org.freedesktop.systemd1", "", ":1.42", ":spoof", ":1."] {
             assert!(pair(Ok(reply(":1.42")?), Ok(reply(invalid)?)).is_err());
         }
-        let malformed = zbus::Message::method_return(&call.header())?
-            .sender("org.freedesktop.DBus")?
+        let malformed = zbus::Message::method_return(&call.header())
+            .sender("org.freedesktop.DBus")
             .build(&42_u32)?;
         assert!(pair(Ok(reply(":1.42")?), Ok(malformed)).is_err());
-        let substituted = zbus::Message::method_return(&call.header())?
-            .sender(":1.7")?
+        let substituted = zbus::Message::method_return(&call.header())
+            .sender(":1.7")
             .build(&":1.7")?;
         assert!(pair(Ok(reply(":1.42")?), Ok(substituted)).is_err());
         assert!(
@@ -1343,13 +1437,12 @@ mod diagnostic_tests {
     #[test]
     fn property_batch_rejects_partial_failed_malformed_and_aggregate_oversize_replies()
     -> Result<(), zbus::Error> {
-        let call = zbus::Message::method_call("/org/freedesktop/systemd1/unit/example", "Get")?
+        let call = zbus::Message::method_call("/org/freedesktop/systemd1/unit/example", "Get")
             .build(&())?;
         let malformed =
-            zbus::Message::method_return(&call.header())?.build(&("private-wire-marker",))?;
-        let error =
-            zbus::Message::error(&call.header(), "org.freedesktop.DBus.Error.AccessDenied")?
-                .build(&("private-wire-marker",))?;
+            zbus::Message::method_return(&call.header()).build(&("private-wire-marker",))?;
+        let error = zbus::Message::error(&call.header(), "org.freedesktop.DBus.Error.AccessDenied")
+            .build(&("private-wire-marker",))?;
         let denied = NativeCallError::remote(&zbus::Error::from(error), "Get");
         for second in [Ok(malformed), Err(denied)] {
             let result = async_io::block_on(collect_properties(
@@ -1362,8 +1455,8 @@ mod diagnostic_tests {
             ));
             assert!(matches!(result, Err(ref error) if !error.contains("private-wire-marker")));
         }
-        let payload = zbus::zvariant::Str::from("x".repeat(MAX_REPLY_BYTES / 2));
-        let first = property_reply(OwnedValue::from(payload))?;
+        let payload = zbus::Str::from("x".repeat(MAX_REPLY_BYTES / 2));
+        let first = property_reply(OwnedVariant::from(payload))?;
         assert!(first.body().len() < MAX_REPLY_BYTES);
         let result = async_io::block_on(collect_properties(
             &["First", "Second"],
@@ -1453,19 +1546,65 @@ mod diagnostic_tests {
     }
 
     #[test]
+    fn native_peer_replies_bind_serial_sender_and_destination() -> zbus::Result<()> {
+        let local = ":1.31";
+        let owner = ":1.32";
+        let call = zbus::Message::method_call("/org/linura/SleepGate1", "ProtectBeforeSleep")
+            .sender(local)
+            .destination(owner)
+            .build(&())?;
+        let reply = zbus::Message::method_return(&call.header())
+            .sender(owner)
+            .build(&true)?;
+        let other =
+            zbus::Message::method_call("/org/linura/SleepGate1", "ProtectBeforeSleep").build(&())?;
+        assert!(peer_reply(&other, owner, local, reply.clone()).is_none());
+        assert!(peer_reply(&call, owner, local, other).is_none());
+        assert!(matches!(
+            peer_reply(&call, owner, local, reply.clone()),
+            Some(Ok(_))
+        ));
+        let denied =
+            zbus::Message::error(&call.header(), "org.freedesktop.DBus.Error.AccessDenied")
+                .sender(owner)
+                .build(&("denied",))?;
+        for message in [reply, denied] {
+            for (sender, destination) in [(owner, ":1.33"), (":1.33", local)] {
+                assert!(matches!(
+                    peer_reply(&call, sender, destination, message.clone()),
+                    Some(Err(zbus::Error::InvalidReply))
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn restoration_exit_needs_the_exact_root_denial() -> Result<(), zbus::Error> {
         let path = "/org/linura/DisplayProtection1";
         let method = "ReadOriginal";
         let owner = ":1.31";
         let reason = "original restoration compositor exited";
         let denied = "org.freedesktop.DBus.Error.AccessDenied";
-        let call = zbus::Message::method_call(path, method)?.build(&())?;
+        let call = zbus::Message::method_call(path, method).build(&())?;
         let reply = |name: &str, sender: &str, text: &str| {
-            zbus::Message::error(&call.header(), name)?
-                .sender(sender)?
+            zbus::Message::error(&call.header(), name)
+                .sender(sender)
                 .build(&(text,))
         };
-        let error = zbus::Error::from(reply(denied, owner, reason)?);
+        let collapsed = zbus::Error::from(reply(denied, owner, reason)?);
+        assert!(matches!(
+            NativeCallError::from_peer(
+                &collapsed,
+                NativeSessionRole::Control,
+                owner,
+                path,
+                DISPLAY_PROTECTION_SERVICE,
+                method
+            ),
+            NativeCallError::Failure(_)
+        ));
+        let error = received_error(reply(denied, owner, reason)?);
         let classify = |role, peer: &str, object: &str, interface: &str, op: &str| {
             NativeCallError::from_peer(&error, role, peer, object, interface, op).label()
         };
@@ -1486,13 +1625,19 @@ mod diagnostic_tests {
             reply(denied, ":1.9", reason)?,
             reply("org.freedesktop.DBus.Error.Failed", owner, reason)?,
             reply(denied, owner, &format!("{reason} private-wire-marker"))?,
-            zbus::Message::error(&call.header(), denied)?
-                .sender(owner)?
+            zbus::Message::error(&call.header(), denied)
+                .sender(owner)
                 .build(&(reason, 1_u32))?,
         ] {
-            let label =
-                NativeCallError::from_peer(&message.into(), control, owner, path, service, method)
-                    .label();
+            let label = NativeCallError::from_peer(
+                &received_error(message),
+                control,
+                owner,
+                path,
+                service,
+                method,
+            )
+            .label();
             assert!(!label.contains(reason) && !label.contains("private-wire-marker"));
         }
         Ok(())
@@ -1501,17 +1646,16 @@ mod diagnostic_tests {
     #[test]
     fn sleep_denials_are_bounded_method_specific_hard_failures_with_closed_text()
     -> Result<(), zbus::Error> {
-        let call = zbus::Message::method_call("/org/linura/SleepGate1", "ProtectBeforeSleep")?
-            .build(&())?;
-        let reply =
-            zbus::Message::error(&call.header(), "org.freedesktop.DBus.Error.AccessDenied")?
-                .build(&("private-wire-marker",))?;
+        let call =
+            zbus::Message::method_call("/org/linura/SleepGate1", "ProtectBeforeSleep").build(&())?;
+        let reply = zbus::Message::error(&call.header(), "org.freedesktop.DBus.Error.AccessDenied")
+            .build(&("private-wire-marker",))?;
         let label = "native-sleep-gate-denied stage=attestation reason=unit-contract";
         let wire_reply =
-            zbus::Message::error(&call.header(), "org.freedesktop.DBus.Error.AccessDenied")?
+            zbus::Message::error(&call.header(), "org.freedesktop.DBus.Error.AccessDenied")
                 .build(&(label,))?;
         assert_eq!(
-            NativeCallError::remote(&zbus::Error::from(wire_reply), "ProtectBeforeSleep").label(),
+            NativeCallError::remote(&received_error(wire_reply), "ProtectBeforeSleep").label(),
             label
         );
         let error = zbus::Error::MethodError(
@@ -1554,7 +1698,7 @@ mod diagnostic_tests {
                 .contains(label)
         );
         let oversized =
-            zbus::Message::error(&call.header(), "org.freedesktop.DBus.Error.AccessDenied")?
+            zbus::Message::error(&call.header(), "org.freedesktop.DBus.Error.AccessDenied")
                 .build(&("x".repeat(MAX_REPLY_BYTES + 1),))?;
         let error = zbus::Error::MethodError(
             "org.freedesktop.DBus.Error.AccessDenied".try_into()?,
@@ -1588,7 +1732,7 @@ mod diagnostic_tests {
             ("org.freedesktop.DBus.Error.UnknownMethod", "Introspect", 2),
         ] {
             let message =
-                zbus::Message::method_call("/org/linura/SecurityOwner1", method)?.build(&())?;
+                zbus::Message::method_call("/org/linura/SecurityOwner1", method).build(&())?;
             let error = zbus::Error::MethodError(
                 name.try_into()?,
                 Some("private-wire-marker".into()),
@@ -1615,7 +1759,7 @@ mod diagnostic_tests {
                     NativeCallError::Failure(_)
                 ));
             }
-            let oversized = zbus::Message::method_call("/org/linura/SecurityOwner1", method)?
+            let oversized = zbus::Message::method_call("/org/linura/SecurityOwner1", method)
                 .build(&vec![0_u8; MAX_REPLY_BYTES + 1])?;
             let error = zbus::Error::MethodError(name.try_into()?, None, oversized);
             assert!(matches!(
@@ -1654,7 +1798,7 @@ mod diagnostic_tests {
     #[test]
     fn only_the_typed_bounded_observation_pending_reply_can_settle() -> Result<(), zbus::Error> {
         let message =
-            zbus::Message::method_call("/org/linura/SecurityOwner1", "ObserveLock")?.build(&())?;
+            zbus::Message::method_call("/org/linura/SecurityOwner1", "ObserveLock").build(&())?;
         let pending = zbus::Error::MethodError(
             "org.linura.Private.NativeTransitionPending".try_into()?,
             Some("private-wire-marker".into()),
@@ -1691,7 +1835,7 @@ mod diagnostic_tests {
             assert!(matches!(classified, NativeCallError::Failure(_)));
             assert!(!classified.label().contains("private-wire-marker"));
         }
-        let message = zbus::Message::method_call("/org/linura/SecurityOwner1", "ObserveLock")?
+        let message = zbus::Message::method_call("/org/linura/SecurityOwner1", "ObserveLock")
             .build(&vec![0_u8; MAX_REPLY_BYTES + 1])?;
         let oversized = zbus::Error::MethodError(
             "org.linura.Private.NativeTransitionPending".try_into()?,
@@ -1767,7 +1911,7 @@ mod diagnostic_tests {
             ("org.example.private_wire_marker", "remote-failure"),
         ] {
             let message =
-                zbus::Message::method_call("/org/linura/Diagnostics", "Probe")?.build(&())?;
+                zbus::Message::method_call("/org/linura/Diagnostics", "Probe").build(&())?;
             let error = zbus::Error::MethodError(
                 name.try_into()?,
                 Some("private-wire-marker".into()),

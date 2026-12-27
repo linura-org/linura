@@ -28,8 +28,8 @@ use linura_linux_session::{
 };
 use linura_provider_sdk::ComponentDigest;
 use sha2::Digest;
+use zbus::OwnedFd;
 use zbus::message::Header;
-use zbus::zvariant::OwnedFd;
 
 const INTERFACE_NAME: &str = "org.linura.DisplayProtection1";
 const PATH: &str = "/org/linura/DisplayProtection1";
@@ -3427,14 +3427,16 @@ pub(super) fn serve() -> Result<(), String> {
         transfer_pending: Arc::new(AtomicBool::new(false)),
         live_grants: Arc::new(AtomicUsize::new(0)),
     }));
-    connection
-        .object_server()
-        .at(PATH, service)
-        .map_err(|_| format!("{INTERFACE_NAME} registration failed"))?;
+    if zbus::block_on(connection.object_server().at(PATH, service))
+        .map_err(|_| format!("{INTERFACE_NAME} registration failed"))?
+        .is_some()
+    {
+        return Err("duplicate service registration".into());
+    }
     channel.publish_display_protection()?;
     // Loss of the original bus is irreversible. Exiting closes every original
     // startup lease and retained protection; a new service cannot reacquire it.
-    connection.closed();
+    zbus::block_on(connection.closed());
     Err("original display protection bus was lost; no reconnection".into())
 }
 
@@ -4048,7 +4050,6 @@ mod tests {
     fn original_read_requires_transport_sender_exact_bounded_scope_and_live_port_admission() {
         let service = ProtectionService::new(DenyProtection);
         let anonymous = zbus::Message::method_call(PATH, "ReadOriginal")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         let scope = format!(
@@ -4064,9 +4065,7 @@ mod tests {
             Err(zbus::fdo::Error::AccessDenied(_))
         ));
         let message = zbus::Message::method_call(PATH, "ReadOriginal")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .sender(":1.7")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         for bad in [
@@ -4094,7 +4093,6 @@ mod tests {
         let (_, record) = super::super::display_checkpoint::tests::ordinary_release_fixture(7);
         let bytes = record.canonical_bytes();
         let anonymous = zbus::Message::method_call(PATH, "ReserveOrdinaryRelease")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         assert!(matches!(
@@ -4106,9 +4104,7 @@ mod tests {
             Err(zbus::fdo::Error::AccessDenied(_))
         ));
         let message = zbus::Message::method_call(PATH, "ReserveOrdinaryRelease")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .sender(":1.7")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         for malformed in [
@@ -4151,7 +4147,6 @@ mod tests {
     fn ordinary_original_read_requires_sender_exact_same_scope_and_live_admission() {
         let service = ProtectionService::new(DenyProtection);
         let anonymous = zbus::Message::method_call(PATH, "ReadOrdinaryOriginal")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         let scope = format!(
@@ -4167,9 +4162,7 @@ mod tests {
             Err(zbus::fdo::Error::AccessDenied(_))
         ));
         let message = zbus::Message::method_call(PATH, "ReadOrdinaryOriginal")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .sender(":1.7")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         for bad in [
@@ -4234,7 +4227,6 @@ mod tests {
     fn protection_rpc_requires_transport_sender_and_bounded_correlation() {
         let service = ProtectionService::new(DenyProtection);
         let anonymous = zbus::Message::method_call(PATH, "Begin")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         let digest = ComponentDigest::from_bytes([1; 32]).to_hex();
@@ -4243,9 +4235,7 @@ mod tests {
             Err(zbus::fdo::Error::AccessDenied(_))
         ));
         let message = zbus::Message::method_call(PATH, "Begin")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .sender(":1.7")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         // A current bus sender and valid digest cannot acquire a protection by
@@ -4282,7 +4272,6 @@ mod tests {
         let record = super::super::display_checkpoint::tests::restoration(1, 2);
         let bytes = record.canonical_bytes();
         let anonymous = zbus::Message::method_call(PATH, "ReserveRestoration")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         assert!(matches!(
@@ -4290,9 +4279,7 @@ mod tests {
             Err(zbus::fdo::Error::AccessDenied(_))
         ));
         let message = zbus::Message::method_call(PATH, "ReserveRestoration")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .sender(":1.7")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         assert!(
@@ -4365,7 +4352,6 @@ mod tests {
         let bytes = preparation.canonical_bytes();
         let service = ProtectionService::new(DenyProtection);
         let anonymous = zbus::Message::method_call(PATH, "ReserveNativeRelease")
-            .unwrap_or_else(|error| unreachable!("{error}"))
             .build(&())
             .unwrap_or_else(|error| unreachable!("{error}"));
         assert!(matches!(
@@ -4373,9 +4359,7 @@ mod tests {
             Err(zbus::fdo::Error::AccessDenied(_))
         ));
         let sender = zbus::Message::method_call(PATH, "ReserveNativeRelease")
-            .unwrap_or_else(|error| unreachable!("{error}"))
             .sender(":1.7")
-            .unwrap_or_else(|error| unreachable!("{error}"))
             .build(&())
             .unwrap_or_else(|error| unreachable!("{error}"));
         assert!(
@@ -4412,7 +4396,6 @@ mod tests {
         let bytes = record.canonical_bytes();
         let service = ProtectionService::new(DenyProtection);
         let anonymous = zbus::Message::method_call(PATH, "ReserveCompletionGrant")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         assert!(matches!(
@@ -4420,9 +4403,7 @@ mod tests {
             Err(zbus::fdo::Error::AccessDenied(_))
         ));
         let sender = zbus::Message::method_call(PATH, "ReserveCompletionGrant")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .sender(":1.7")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         for bytes in [
@@ -4569,7 +4550,6 @@ mod tests {
         let (_, record) = super::super::display_checkpoint::tests::terminal(1, 2, 3, "seat0");
         let bytes = record.canonical_bytes();
         let anonymous = zbus::Message::method_call(PATH, "ReserveFinalization")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         assert!(matches!(
@@ -4577,9 +4557,7 @@ mod tests {
             Err(zbus::fdo::Error::AccessDenied(_))
         ));
         let message = zbus::Message::method_call(PATH, "ReserveFinalization")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .sender(":1.7")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         assert!(

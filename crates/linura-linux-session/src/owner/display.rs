@@ -611,7 +611,7 @@ impl NativeSessionChannel {
                 "prepared native display sample has a different authenticated sender".into(),
             );
         }
-        if reply.body().signature().to_string() != "((ssstssb)ss)" {
+        if reply.body().signature().to_string_no_parens() != "((ssstssb)ss)" {
             return Err("prepared native display observation signature mismatch".into());
         }
         let ((sample, digest, recovery_preimage),): ((Wire, String, String),) = reply

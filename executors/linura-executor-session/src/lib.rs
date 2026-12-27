@@ -1144,10 +1144,12 @@ pub fn serve() -> Result<(), String> {
     let service = introspection::SessionContract(SessionExecutor {
         channel: NativeSessionDispatch { channel },
     });
-    connection
-        .object_server()
-        .at(OBJECT_PATH, service)
-        .map_err(|e| e.to_string())?;
+    if zbus::block_on(connection.object_server().at(OBJECT_PATH, service))
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Err("duplicate service registration".into());
+    }
     loop {
         thread::park();
     }
@@ -1232,9 +1234,7 @@ mod tests {
         )
         .unwrap_or_else(|e| unreachable!("{e}"));
         let message = zbus::Message::method_call(OBJECT_PATH, "ExecuteTransition")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .sender(":1.7")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         let service = SessionExecutor {
@@ -1290,9 +1290,7 @@ mod tests {
             ))
         };
         let message = zbus::Message::method_call(OBJECT_PATH, "RestoreOriginalDisplayLayout")
-            .unwrap_or_else(|_| unreachable!())
             .sender(":1.7")
-            .unwrap_or_else(|_| unreachable!())
             .build(&())
             .unwrap_or_else(|_| unreachable!());
         assert!(matches!(
@@ -1300,7 +1298,6 @@ mod tests {
             Err(zbus::fdo::Error::AccessDenied(_))
         ));
         let anonymous = zbus::Message::method_call(OBJECT_PATH, "RestoreOriginalDisplayLayout")
-            .unwrap_or_else(|_| unreachable!())
             .build(&())
             .unwrap_or_else(|_| unreachable!());
         assert!(matches!(
@@ -1353,9 +1350,7 @@ mod tests {
             ))
         };
         let message = zbus::Message::method_call(OBJECT_PATH, "QuiesceOriginalDisplayFinalization")
-            .unwrap_or_else(|_| unreachable!())
             .sender(":1.7")
-            .unwrap_or_else(|_| unreachable!())
             .build(&())
             .unwrap_or_else(|_| unreachable!());
         assert!(matches!(
@@ -1364,7 +1359,6 @@ mod tests {
         ));
         let anonymous =
             zbus::Message::method_call(OBJECT_PATH, "QuiesceOriginalDisplayFinalization")
-                .unwrap_or_else(|_| unreachable!())
                 .build(&())
                 .unwrap_or_else(|_| unreachable!());
         assert!(matches!(
@@ -1558,9 +1552,7 @@ mod tests {
         )
         .unwrap_or_else(|e| unreachable!("{e}"));
         let message = zbus::Message::method_call(OBJECT_PATH, "ApplyDisplayLayout")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .sender(":1.7")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         let service = SessionExecutor {
@@ -1594,7 +1586,6 @@ mod tests {
         for anonymous in [false, true] {
             let message = if anonymous {
                 zbus::Message::method_call(OBJECT_PATH, "ApplySuccessorDisplayLayout")
-                    .unwrap_or_else(|e| unreachable!("{e}"))
                     .build(&())
                     .unwrap_or_else(|e| unreachable!("{e}"))
             } else {
@@ -1625,7 +1616,6 @@ mod tests {
         for anonymous in [false, true] {
             let message = if anonymous {
                 zbus::Message::method_call(OBJECT_PATH, "ApplyOrdinarySuccessorDisplayLayout")
-                    .unwrap_or_else(|e| unreachable!("{e}"))
                     .build(&())
                     .unwrap_or_else(|e| unreachable!("{e}"))
             } else {

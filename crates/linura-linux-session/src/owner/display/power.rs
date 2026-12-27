@@ -182,7 +182,6 @@ impl NativeSessionChannel {
             ])
             .map(|(method, name)| async move {
                 self.connection
-                    .inner()
                     .call_method(
                         Some(BUS),
                         "/org/freedesktop/DBus",
@@ -249,8 +248,7 @@ impl NativeSessionChannel {
         {
             return Err(unavailable());
         }
-        let (fd,): (zbus::zvariant::OwnedFd,) =
-            reply.body().deserialize().map_err(|_| unavailable())?;
+        let (fd,): (zbus::OwnedFd,) = reply.body().deserialize().map_err(|_| unavailable())?;
         let mut fence = NativeDisplayPowerFence {
             dispatch,
             owner,
@@ -420,7 +418,7 @@ fn retired_inhibitor_absent(
 }
 
 fn not_preparing(
-    properties: &std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+    properties: &std::collections::HashMap<String, zbus::OwnedVariant>,
 ) -> Result<(), String> {
     if super::super::property::<bool>(properties, "PreparingForSleep")?
         || super::super::property::<bool>(properties, "PreparingForShutdown")?

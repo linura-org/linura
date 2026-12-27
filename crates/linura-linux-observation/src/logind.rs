@@ -21,8 +21,8 @@ use linura_observation::{
     ObservationAuthority, ObservationEnvelope, ObservedValue, ProviderAvailability, ProviderHealth,
 };
 use linura_provider_sdk::{Observer, ProviderError};
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{Connection, Proxy};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 use crate::{capability, next_sequence, now_unix_ms, provider_id, snapshot_property};
 
@@ -121,8 +121,8 @@ impl LogindSessionObserver {
                 "system bus kernel peer is not root".into(),
             ));
         }
-        let builder = zbus::connection::Builder::async_io_unix_stream(stream)
-            .method_timeout(NATIVE_CALL_TIMEOUT);
+        let builder =
+            zbus::connection::Builder::unix_stream(stream).method_timeout(NATIVE_CALL_TIMEOUT);
         let connection = crate::platform_discovery::build_dbus_connection_with_deadline(
             builder,
             "session observation system bus",
@@ -158,10 +158,9 @@ impl LogindSessionObserver {
         let observed_at_unix_ms = now_unix_ms()?;
         let boot = current_boot()?;
         let owner = self.trusted_owner()?;
-        let path: OwnedObjectPath = self
-            .manager(&owner)?
-            .call("GetSession", &(expected_id,))
-            .map_err(bus_error)?;
+        let path: OwnedObjectPath =
+            zbus::block_on(self.manager(&owner)?.call("GetSession", &(expected_id,)))
+                .map_err(bus_error)?;
         if path.as_str().len() > 256
             || !path
                 .as_str()
@@ -211,21 +210,19 @@ impl LogindSessionObserver {
             ProviderError::Unavailable("native backlight sender has no bus identity".into())
         })?;
         let bus = self.bus()?;
-        let actual_uid: u32 = bus
-            .call("GetConnectionUnixUser", &(own_name.as_str(),))
-            .map_err(bus_error)?;
-        let actual_pid: u32 = bus
-            .call("GetConnectionUnixProcessID", &(own_name.as_str(),))
-            .map_err(bus_error)?;
+        let actual_uid: u32 =
+            zbus::block_on(bus.call("GetConnectionUnixUser", &(own_name.as_str(),)))
+                .map_err(bus_error)?;
+        let actual_pid: u32 =
+            zbus::block_on(bus.call("GetConnectionUnixProcessID", &(own_name.as_str(),)))
+                .map_err(bus_error)?;
         require_probe_deadline(started)?;
         require_backlight_sender_credentials(actual_uid, expected_uid, actual_pid)?;
         let manager = self.manager(&owner)?;
-        let sender_path: OwnedObjectPath = manager
-            .call("GetSessionByPID", &(actual_pid,))
-            .map_err(bus_error)?;
-        let expected_path: OwnedObjectPath = manager
-            .call("GetSession", &(expected_id,))
-            .map_err(bus_error)?;
+        let sender_path: OwnedObjectPath =
+            zbus::block_on(manager.call("GetSessionByPID", &(actual_pid,))).map_err(bus_error)?;
+        let expected_path: OwnedObjectPath =
+            zbus::block_on(manager.call("GetSession", &(expected_id,))).map_err(bus_error)?;
         require_backlight_sender_path(sender_path.as_str(), expected_path.as_str())?;
         self.require_same_owner(&owner)?;
         require_probe_deadline(started)?;
@@ -233,10 +230,11 @@ impl LogindSessionObserver {
         self.require_same_owner(&owner)?;
         // The subject PID can never be inferred merely from a matching UID.
         // Re-check after the native session sample to catch session turnover.
-        let confirmed_path: OwnedObjectPath = self
-            .manager(&owner)?
-            .call("GetSessionByPID", &(actual_pid,))
-            .map_err(bus_error)?;
+        let confirmed_path: OwnedObjectPath = zbus::block_on(
+            self.manager(&owner)?
+                .call("GetSessionByPID", &(actual_pid,)),
+        )
+        .map_err(bus_error)?;
         require_backlight_sender_path(confirmed_path.as_str(), expected_path.as_str())?;
         self.require_same_owner(&owner)?;
         require_probe_deadline(started)?;
@@ -244,12 +242,12 @@ impl LogindSessionObserver {
     }
 
     fn bus(&self) -> Result<Proxy<'_>, ProviderError> {
-        Proxy::new(
+        zbus::block_on(Proxy::new(
             &self.connection,
             "org.freedesktop.DBus",
             "/org/freedesktop/DBus",
             "org.freedesktop.DBus",
-        )
+        ))
         .map_err(bus_error)
     }
 
@@ -284,7 +282,13 @@ impl LogindSessionObserver {
     }
 
     fn manager<'a>(&'a self, owner: &'a str) -> Result<Proxy<'a>, ProviderError> {
-        Proxy::new(&self.connection, owner, MANAGER_PATH, MANAGER_INTERFACE).map_err(bus_error)
+        zbus::block_on(Proxy::new(
+            &self.connection,
+            owner,
+            MANAGER_PATH,
+            MANAGER_INTERFACE,
+        ))
+        .map_err(bus_error)
     }
 
     fn snapshot(
@@ -312,7 +316,7 @@ impl LogindSessionObserver {
         owner: &str,
         path: &str,
         interface: &str,
-    ) -> Result<HashMap<String, OwnedValue>, ProviderError> {
+    ) -> Result<HashMap<String, OwnedVariant>, ProviderError> {
         self.properties_before(owner, path, interface, Instant::now() + NATIVE_CALL_TIMEOUT)
     }
 
@@ -322,13 +326,13 @@ impl LogindSessionObserver {
         path: &str,
         interface: &str,
         deadline: Instant,
-    ) -> Result<HashMap<String, OwnedValue>, ProviderError> {
-        let proxy = Proxy::new(
+    ) -> Result<HashMap<String, OwnedVariant>, ProviderError> {
+        let proxy = zbus::block_on(Proxy::new(
             &self.connection,
             owner,
             path,
             "org.freedesktop.DBus.Properties",
-        )
+        ))
         .map_err(bus_error)?;
         call_before(&proxy, "GetAll", &(interface,), deadline)
     }
@@ -460,26 +464,25 @@ impl LogindSessionObserver {
             ProviderError::Unavailable("native power query has no authenticated bus subject".into())
         })?;
         let bus = self.bus()?;
-        let uid: u32 = bus
-            .call("GetConnectionUnixUser", &(own_name.as_str(),))
+        let uid: u32 = zbus::block_on(bus.call("GetConnectionUnixUser", &(own_name.as_str(),)))
             .map_err(bus_error)?;
-        let pid: u32 = bus
-            .call("GetConnectionUnixProcessID", &(own_name.as_str(),))
-            .map_err(bus_error)?;
+        let pid: u32 =
+            zbus::block_on(bus.call("GetConnectionUnixProcessID", &(own_name.as_str(),)))
+                .map_err(bus_error)?;
         require_probe_deadline(observed_at)?;
         if uid != expected.uid() || pid == 0 {
             return Err(ProviderError::Unsupported(
                 "native power permission query does not belong to the requested owner".into(),
             ));
         }
-        let path: OwnedObjectPath = self
-            .manager(owner)?
-            .call("GetSessionByPID", &(pid,))
-            .map_err(|_| {
-                ProviderError::Unsupported(
-                    "native power permission query is outside the requested login session".into(),
-                )
-            })?;
+        let path: OwnedObjectPath = zbus::block_on(
+            self.manager(owner)?.call("GetSessionByPID", &(pid,)),
+        )
+        .map_err(|_| {
+            ProviderError::Unsupported(
+                "native power permission query is outside the requested login session".into(),
+            )
+        })?;
         if path.as_str().len() > 256
             || !path
                 .as_str()
@@ -502,10 +505,10 @@ impl LogindSessionObserver {
         if expected.boot() != current {
             return Ok(false);
         }
-        let path: OwnedObjectPath = match self
-            .manager(owner)?
-            .call("GetSession", &(expected.session_id(),))
-        {
+        let path: OwnedObjectPath = match zbus::block_on(
+            self.manager(owner)?
+                .call("GetSession", &(expected.session_id(),)),
+        ) {
             Ok(path) => path,
             Err(zbus::Error::MethodError(name, _, _))
                 if name.as_str() == "org.freedesktop.login1.NoSuchSession" =>
@@ -949,19 +952,13 @@ fn call_before<B, R>(
     deadline: Instant,
 ) -> Result<R, ProviderError>
 where
-    B: serde::Serialize + zbus::zvariant::DynamicType,
-    R: for<'de> zbus::zvariant::DynamicDeserialize<'de>,
+    B: serde::Serialize + zbus::DynamicType,
+    R: for<'de> zbus::wire::DynamicDeserialize<'de>,
 {
     let deadline = deadline.min(Instant::now() + NATIVE_CALL_TIMEOUT);
     require_call_deadline(deadline)?;
     let reply = async_io::block_on(futures_lite::future::race(
-        async {
-            proxy
-                .inner()
-                .call_method(method, body)
-                .await
-                .map_err(bus_error)
-        },
+        async { proxy.call_method(method, body).await.map_err(bus_error) },
         async {
             async_io::Timer::at(deadline).await;
             Err(ProviderError::Unavailable(
@@ -999,7 +996,7 @@ fn monotonic_us() -> Result<u64, ProviderError> {
 /// inactivity decision. The supplied clock comes from the local kernel and is
 /// never read from logind or the caller.
 fn decode_idle_properties(
-    properties: &HashMap<String, OwnedValue>,
+    properties: &HashMap<String, OwnedVariant>,
     created_monotonic_us: u64,
     now_monotonic_us: u64,
 ) -> Result<(bool, u64), ProviderError> {
@@ -1027,7 +1024,7 @@ fn require_reply_bound(reply: &zbus::Message) -> Result<(), ProviderError> {
 }
 
 fn bounded_manager_reply(proxy: &Proxy<'_>, method: &str) -> Result<zbus::Message, ProviderError> {
-    let reply = proxy.call_method(method, &()).map_err(bus_error)?;
+    let reply = zbus::block_on(proxy.call_method(method, &())).map_err(bus_error)?;
     require_reply_bound(&reply)?;
     Ok(reply)
 }
@@ -1149,7 +1146,7 @@ struct SessionSnapshot {
 
 impl SessionSnapshot {
     fn from_properties(
-        properties: &HashMap<String, OwnedValue>,
+        properties: &HashMap<String, OwnedVariant>,
         boot: BootId,
     ) -> Result<Self, ProviderError> {
         let id: String = snapshot_property(properties, "Id")?;
@@ -1804,7 +1801,7 @@ mod tests {
     fn native_reply_limit_is_checked_before_decoding_user_controlled_arrays() {
         let message = |bytes: usize| {
             zbus::Message::method_call(MANAGER_PATH, "ListInhibitors")
-                .and_then(|builder| builder.build(&vec![0_u8; bytes]))
+                .build(&vec![0_u8; bytes])
                 .unwrap_or_else(|error| unreachable!("{error}"))
         };
         let exact = message(MAX_NATIVE_REPLY_BODY_BYTES - 4);
@@ -1943,11 +1940,11 @@ mod tests {
         ))
     }
 
-    fn value(value: impl Into<zbus::zvariant::Value<'static>>) -> OwnedValue {
-        id(OwnedValue::try_from(value.into()))
+    fn value(value: impl Into<zbus::Variant<'static>>) -> OwnedVariant {
+        id(OwnedVariant::try_from(value.into()))
     }
 
-    fn native_properties() -> HashMap<String, OwnedValue> {
+    fn native_properties() -> HashMap<String, OwnedVariant> {
         HashMap::from([
             ("Id".into(), value("2")),
             (

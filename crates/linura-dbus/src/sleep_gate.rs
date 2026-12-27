@@ -58,7 +58,7 @@ impl SleepGateService {
 }
 
 pub fn register_native_sleep_gate(
-    connection: &zbus::blocking::Connection,
+    connection: &zbus::Connection,
     handler: impl NativeSleepGateHandler,
 ) -> Result<(), TransportError> {
     if <SleepGateService as zbus::object_server::Interface>::name().as_str()
@@ -72,9 +72,12 @@ pub fn register_native_sleep_gate(
         },
         &ANNOTATIONS,
     );
-    if !connection
-        .object_server()
-        .at(SLEEP_GATE_OBJECT_PATH, service)?
+    if zbus::block_on(
+        connection
+            .object_server()
+            .at(SLEEP_GATE_OBJECT_PATH, service),
+    )?
+    .is_some()
     {
         return Err(TransportError::new(
             "native sleep gate is already registered",
@@ -118,15 +121,13 @@ mod tests {
     }
     #[test]
     fn missing_received_sender_unattested_sender_and_busy_native_gate_deny() {
-        let build = zbus::Message::method_call(SLEEP_GATE_OBJECT_PATH, "ProtectBeforeSleep")
-            .unwrap_or_else(|e| unreachable!("{e}"));
+        let build = zbus::Message::method_call(SLEEP_GATE_OBJECT_PATH, "ProtectBeforeSleep");
         let missing = build
             .clone()
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         let received = build
             .sender(":1.7")
-            .unwrap_or_else(|e| unreachable!("{e}"))
             .build(&())
             .unwrap_or_else(|e| unreachable!("{e}"));
         let service = service();

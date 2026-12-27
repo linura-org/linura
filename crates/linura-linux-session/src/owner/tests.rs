@@ -59,14 +59,14 @@ fn discovery_schedules_recent_unique_names_first_without_selecting_by_age() {
 #[test]
 fn credential_batch_keeps_reply_identity_and_never_retries_a_mixed_failure()
 -> Result<(), zbus::Error> {
-    let call = zbus::Message::method_call("/org/freedesktop/DBus", "GetConnectionCredentials")?
+    let call = zbus::Message::method_call("/org/freedesktop/DBus", "GetConnectionCredentials")
         .build(&(":1.2",))?;
     let reply = |sender: &str, pid: u32| {
-        zbus::Message::method_return(&call.header())?
-            .sender(sender)?
+        zbus::Message::method_return(&call.header())
+            .sender(sender)
             .build(&HashMap::from([
-                ("UnixUserID", OwnedValue::from(1000_u32)),
-                ("ProcessID", OwnedValue::from(pid)),
+                ("UnixUserID", OwnedVariant::from(1000_u32)),
+                ("ProcessID", OwnedVariant::from(pid)),
             ]))
     };
     let collect = |results: Vec<Result<zbus::Message, NativeCallError>>| {
@@ -92,8 +92,8 @@ fn credential_batch_keeps_reply_identity_and_never_retries_a_mixed_failure()
             Ok((1000, 72))
         ]
     ));
-    let malformed = zbus::Message::method_return(&call.header())?
-        .sender("org.freedesktop.DBus")?
+    let malformed = zbus::Message::method_return(&call.header())
+        .sender("org.freedesktop.DBus")
         .build(&(51_u32,))?;
     for failure in [
         Ok(reply(":1.99", 51)?),
@@ -108,13 +108,8 @@ fn credential_batch_keeps_reply_identity_and_never_retries_a_mixed_failure()
 
 #[test]
 fn endpoint_reply_rejects_wrong_wire_type_and_oversized_replies_before_selection() {
-    let call = value(
-        value(zbus::Message::method_call(
-            "/org/linura/SecurityOwner1",
-            "Introspect",
-        ))
-        .build(&()),
-    );
+    let call =
+        value(zbus::Message::method_call("/org/linura/SecurityOwner1", "Introspect").build(&()));
     for (xml, expected) in [
         (
             "<node><interface name=\"org.linura.SecurityOwner1\"></interface></node>",
@@ -125,19 +120,18 @@ fn endpoint_reply_rejects_wrong_wire_type_and_oversized_replies_before_selection
             false,
         ),
     ] {
-        let reply = value(value(zbus::Message::method_return(&call.header())).build(&(xml,)));
+        let reply = value(zbus::Message::method_return(&call.header()).build(&(xml,)));
         assert!(matches!(owner_endpoint_reply(&reply),Ok(found) if found==expected));
     }
     for length in [16 * 1024 + 1, crate::bus::MAX_REPLY_BYTES + 1] {
-        let reply = value(
-            value(zbus::Message::method_return(&call.header())).build(&("x".repeat(length),)),
-        );
+        let reply =
+            value(zbus::Message::method_return(&call.header()).build(&("x".repeat(length),)));
         assert!(matches!(
             owner_endpoint_reply(&reply),
             Err(NativeCallError::Failure(_))
         ));
     }
-    let reply = value(value(zbus::Message::method_return(&call.header())).build(&(42_u64,)));
+    let reply = value(zbus::Message::method_return(&call.header()).build(&(42_u64,)));
     assert!(matches!(
         owner_endpoint_reply(&reply),
         Err(NativeCallError::Failure(_))
@@ -442,7 +436,7 @@ fn protective_setting_wire_scope_cannot_be_reused_for_unlock_or_power() {
     }
 }
 use linura_core::{ResourceId, SessionEpoch};
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 fn value<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
     result.unwrap_or_else(|error| unreachable!("fixture failed: {error:?}"))
@@ -562,34 +556,34 @@ fn properties() -> (Properties, Properties) {
     let unit = Properties::from([
         (
             "InvocationID".into(),
-            value(OwnedValue::try_from(Value::from(invocation))),
+            value(OwnedVariant::try_from(Variant::from(invocation))),
         ),
         (
             "DropInPaths".into(),
-            value(OwnedValue::try_from(Value::from(Vec::<String>::new()))),
+            value(OwnedVariant::try_from(Variant::from(Vec::<String>::new()))),
         ),
         (
             "FragmentPath".into(),
-            value(OwnedValue::try_from(Value::from(FRAGMENT))),
+            value(OwnedVariant::try_from(Variant::from(FRAGMENT))),
         ),
         (
             "ActiveState".into(),
-            value(OwnedValue::try_from(Value::from("active"))),
+            value(OwnedVariant::try_from(Variant::from("active"))),
         ),
         (
             "SubState".into(),
-            value(OwnedValue::try_from(Value::from("running"))),
+            value(OwnedVariant::try_from(Variant::from("running"))),
         ),
     ]);
     let service = Properties::from([
-        ("MainPID".into(), OwnedValue::from(42_u32)),
+        ("MainPID".into(), OwnedVariant::from(42_u32)),
         (
             "User".into(),
-            value(OwnedValue::try_from(Value::from("1000"))),
+            value(OwnedVariant::try_from(Variant::from("1000"))),
         ),
         (
             "ExecStart".into(),
-            value(OwnedValue::try_from(Value::from(vec![launch]))),
+            value(OwnedVariant::try_from(Variant::from(vec![launch]))),
         ),
     ]);
     (unit, service)
@@ -706,13 +700,18 @@ fn attestation_requires_exact_supervised_image_user_invocation_and_launch() {
         (42, identity().invocation)
     );
     for (key, wrong) in [
-        ("MainPID", OwnedValue::from(0_u32)),
-        ("MainPID", OwnedValue::from(42_u64)),
-        ("User", value(OwnedValue::try_from(Value::from("root")))),
-        ("User", value(OwnedValue::try_from(Value::from("01000")))),
+        ("MainPID", OwnedVariant::from(0_u32)),
+        ("MainPID", OwnedVariant::from(42_u64)),
+        ("User", value(OwnedVariant::try_from(Variant::from("root")))),
+        (
+            "User",
+            value(OwnedVariant::try_from(Variant::from("01000"))),
+        ),
         (
             "ExecStart",
-            value(OwnedValue::try_from(Value::from(Vec::<ExecStart>::new()))),
+            value(OwnedVariant::try_from(Variant::from(
+                Vec::<ExecStart>::new(),
+            ))),
         ),
     ] {
         let (_, mut service) = properties();
@@ -725,31 +724,31 @@ fn attestation_requires_exact_supervised_image_user_invocation_and_launch() {
     for (key, wrong) in [
         (
             "InvocationID",
-            value(OwnedValue::try_from(Value::from(vec![0_u8; 16]))),
+            value(OwnedVariant::try_from(Variant::from(vec![0_u8; 16]))),
         ),
         (
             "InvocationID",
-            value(OwnedValue::try_from(Value::from(vec![1_u8; 15]))),
+            value(OwnedVariant::try_from(Variant::from(vec![1_u8; 15]))),
         ),
         (
             "DropInPaths",
-            value(OwnedValue::try_from(Value::from(vec![
+            value(OwnedVariant::try_from(Variant::from(vec![
                 "/etc/override.conf".to_owned(),
             ]))),
         ),
         (
             "FragmentPath",
-            value(OwnedValue::try_from(Value::from(
+            value(OwnedVariant::try_from(Variant::from(
                 "/etc/systemd/system/override.service",
             ))),
         ),
         (
             "ActiveState",
-            value(OwnedValue::try_from(Value::from("activating"))),
+            value(OwnedVariant::try_from(Variant::from("activating"))),
         ),
         (
             "SubState",
-            value(OwnedValue::try_from(Value::from("exited"))),
+            value(OwnedVariant::try_from(Variant::from("exited"))),
         ),
     ] {
         let (mut unit, service) = properties();
@@ -783,31 +782,33 @@ fn supervision_refusals_report_only_closed_stages() {
             "user" => {
                 service.insert(
                     "User".into(),
-                    value(OwnedValue::try_from(Value::from("private-wire-marker"))),
+                    value(OwnedVariant::try_from(Variant::from("private-wire-marker"))),
                 );
             }
             "unit" => {
                 unit.insert(
                     "FragmentPath".into(),
-                    value(OwnedValue::try_from(Value::from("private-wire-marker"))),
+                    value(OwnedVariant::try_from(Variant::from("private-wire-marker"))),
                 );
             }
             "state" => {
                 unit.insert(
                     "ActiveState".into(),
-                    value(OwnedValue::try_from(Value::from("private-wire-marker"))),
+                    value(OwnedVariant::try_from(Variant::from("private-wire-marker"))),
                 );
             }
             "invocation" => {
                 unit.insert(
                     "InvocationID".into(),
-                    value(OwnedValue::try_from(Value::from(vec![0_u8; 16]))),
+                    value(OwnedVariant::try_from(Variant::from(vec![0_u8; 16]))),
                 );
             }
             "launch" => {
                 service.insert(
                     "ExecStart".into(),
-                    value(OwnedValue::try_from(Value::from(Vec::<ExecStart>::new()))),
+                    value(OwnedVariant::try_from(Variant::from(
+                        Vec::<ExecStart>::new(),
+                    ))),
                 );
             }
             _ => immutable_image = false,
@@ -901,7 +902,7 @@ fn exec_start_history_arguments_and_pid_cannot_replace_exact_live_launch() {
         let (unit, mut service) = properties();
         service.insert(
             "ExecStart".into(),
-            value(OwnedValue::try_from(Value::from(vec![launch]))),
+            value(OwnedVariant::try_from(Variant::from(vec![launch]))),
         );
         assert!(bind_supervised(1000, &unit, &service, true, true).is_err());
     }
@@ -1082,23 +1083,26 @@ fn power_approval_wire_cannot_alias_unlock_or_another_transition() {
 
 #[test]
 fn private_wire_signatures_preserve_one_struct_argument_not_flat_fields() {
-    let call = value(value(zbus::Message::method_call(ENDPOINT, "ObserveLock")).build(&()));
-    let reply = value(
-        value(zbus::Message::method_return(&call.header())).build(&((
-            "session:lock:example",
-            true,
-            42_u64,
-        ),)),
-    );
-    assert_eq!(reply.body().signature().to_string(), "(sbt)");
+    let call = value(zbus::Message::method_call(ENDPOINT, "ObserveLock").build(&()));
+    let reply = value(zbus::Message::method_return(&call.header()).build(&((
+        "session:lock:example",
+        true,
+        42_u64,
+    ),)));
+    assert_eq!(reply.body().signature().to_string_no_parens(), "(sbt)");
     let ((resource, secure, sample),): ((String, bool, u64),) = value(reply.body().deserialize());
     assert_eq!(
         (resource.as_str(), secure, sample),
         ("session:lock:example", true, 42)
     );
     assert!(require_observation_signature(&reply).is_ok());
-    // The parsed Signature normalizes top-level grouping; verify the actual
-    // serialized header as well, rather than drawing conclusions from Display.
+    let flat = value(zbus::Message::method_return(&call.header()).build(&(
+        "session:lock:example",
+        true,
+        42_u64,
+    )));
+    assert!(require_observation_signature(&flat).is_err());
+    // Verify the serialized header independently of the parsed signature.
     assert!(
         reply
             .data()
@@ -1106,13 +1110,11 @@ fn private_wire_signatures_preserve_one_struct_argument_not_flat_fields() {
             .windows(6)
             .any(|bytes| bytes == b"(sbt)\0")
     );
-    let wrong_type = value(
-        value(zbus::Message::method_return(&call.header())).build(&((
-            "session:lock:example",
-            true,
-            42_u32,
-        ),)),
-    );
+    let wrong_type = value(zbus::Message::method_return(&call.header()).build(&((
+        "session:lock:example",
+        true,
+        42_u32,
+    ),)));
     assert!(require_observation_signature(&wrong_type).is_err());
 }
 
@@ -1138,47 +1140,56 @@ fn authentication_requires_exact_active_local_wayland_leader_and_epoch() {
         Properties::from([
             (
                 "User".into(),
-                value(OwnedValue::try_from(Value::from((
+                value(OwnedVariant::try_from(Variant::from((
                     1000_u32,
                     value(OwnedObjectPath::try_from(
                         "/org/freedesktop/login1/user/_1000",
                     )),
                 )))),
             ),
-            ("Id".into(), value(OwnedValue::try_from(Value::from("c2")))),
-            ("TimestampMonotonic".into(), OwnedValue::from(42_u64)),
-            ("Leader".into(), OwnedValue::from(51_u32)),
+            (
+                "Id".into(),
+                value(OwnedVariant::try_from(Variant::from("c2"))),
+            ),
+            ("TimestampMonotonic".into(), OwnedVariant::from(42_u64)),
+            ("Leader".into(), OwnedVariant::from(51_u32)),
             (
                 "Type".into(),
-                value(OwnedValue::try_from(Value::from("wayland"))),
+                value(OwnedVariant::try_from(Variant::from("wayland"))),
             ),
             (
                 "Class".into(),
-                value(OwnedValue::try_from(Value::from("user"))),
+                value(OwnedVariant::try_from(Variant::from("user"))),
             ),
             (
                 "State".into(),
-                value(OwnedValue::try_from(Value::from("active"))),
+                value(OwnedVariant::try_from(Variant::from("active"))),
             ),
-            ("Active".into(), OwnedValue::from(true)),
-            ("Remote".into(), OwnedValue::from(false)),
+            ("Active".into(), OwnedVariant::from(true)),
+            ("Remote".into(), OwnedVariant::from(false)),
         ])
     }
     assert_eq!(value(authentication_leader(&lock(), &session())), 51);
     for (key, wrong) in [
-        ("Id", value(OwnedValue::try_from(Value::from("c3")))),
-        ("TimestampMonotonic", OwnedValue::from(43_u64)),
-        ("TimestampMonotonic", OwnedValue::from(42_u32)),
-        ("Leader", OwnedValue::from(0_u32)),
-        ("Leader", OwnedValue::from(u32::MAX)),
-        ("Type", value(OwnedValue::try_from(Value::from("tty")))),
-        ("Class", value(OwnedValue::try_from(Value::from("manager")))),
-        ("State", value(OwnedValue::try_from(Value::from("closing")))),
-        ("Active", OwnedValue::from(false)),
-        ("Remote", OwnedValue::from(true)),
+        ("Id", value(OwnedVariant::try_from(Variant::from("c3")))),
+        ("TimestampMonotonic", OwnedVariant::from(43_u64)),
+        ("TimestampMonotonic", OwnedVariant::from(42_u32)),
+        ("Leader", OwnedVariant::from(0_u32)),
+        ("Leader", OwnedVariant::from(u32::MAX)),
+        ("Type", value(OwnedVariant::try_from(Variant::from("tty")))),
+        (
+            "Class",
+            value(OwnedVariant::try_from(Variant::from("manager"))),
+        ),
+        (
+            "State",
+            value(OwnedVariant::try_from(Variant::from("closing"))),
+        ),
+        ("Active", OwnedVariant::from(false)),
+        ("Remote", OwnedVariant::from(true)),
         (
             "User",
-            value(OwnedValue::try_from(Value::from((
+            value(OwnedVariant::try_from(Variant::from((
                 1001_u32,
                 value(OwnedObjectPath::try_from(
                     "/org/freedesktop/login1/user/_1001",
@@ -1279,16 +1290,16 @@ fn backlight_owner_requires_exact_wire_sender_and_new_security_scope() -> zbus::
         42,
         true,
     );
-    let call = zbus::Message::method_call(ENDPOINT, "ObserveBacklightOwner")?
-        .sender(":1.2")?
+    let call = zbus::Message::method_call(ENDPOINT, "ObserveBacklightOwner")
+        .sender(":1.2")
         .build(&())?;
-    let reply = zbus::Message::method_return(&call.header())?
-        .sender(":1.3")?
+    let reply = zbus::Message::method_return(&call.header())
+        .sender(":1.3")
         .build(&(&wire,))?;
     assert_eq!(value(decode_backlight_owner(&reply, ":1.3")), wire);
     assert!(decode_backlight_owner(&reply, ":1.4").is_err());
-    let flat = zbus::Message::method_return(&call.header())?
-        .sender(":1.3")?
+    let flat = zbus::Message::method_return(&call.header())
+        .sender(":1.3")
         .build(&wire)?;
     assert!(decode_backlight_owner(&flat, ":1.3").is_err());
     let check =

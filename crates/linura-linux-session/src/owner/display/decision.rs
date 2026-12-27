@@ -307,10 +307,10 @@ mod tests {
         owner.uid += 1;
         assert!(require_owner_scope(lock, &owner, boot).is_err());
         owner.uid -= 1;
-        let call = zbus::Message::method_call(ENDPOINT, Call::Ready.method())?.build(&())?;
+        let call = zbus::Message::method_call(ENDPOINT, Call::Ready.method()).build(&())?;
         for (sender, matches_owner) in [(":1.99", false), (":1.12", true)] {
-            let reply = zbus::Message::method_return(&call.header())?
-                .sender(sender)?
+            let reply = zbus::Message::method_return(&call.header())
+                .sender(sender)
                 .build(&(true,))?;
             assert_eq!(
                 decision_reply(&reply, &owner).ok(),

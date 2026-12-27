@@ -136,7 +136,7 @@ impl NativeSessionChannel {
         {
             return Err(unavailable());
         }
-        let (descriptor,): (zbus::zvariant::OwnedFd,) =
+        let (descriptor,): (zbus::OwnedFd,) =
             reply.body().deserialize().map_err(|_| unavailable())?;
         let descriptor: std::os::fd::OwnedFd = descriptor.into();
         let _ = std::io::Write::write_all(
@@ -163,7 +163,7 @@ impl NativeSessionChannel {
             &mut std::io::stderr(),
             b"linura-s21-display: control-ordinary-transfer-owner-call\n",
         );
-        let descriptor = zbus::zvariant::OwnedFd::from(descriptor);
+        let descriptor = zbus::OwnedFd::from(descriptor);
         let reply = self.call_with_budget(
             &owner.unique_name,
             ENDPOINT,

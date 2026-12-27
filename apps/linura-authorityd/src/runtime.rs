@@ -145,14 +145,7 @@ impl ManagedRuntime {
     pub(crate) fn open(
         state_dir: &Path,
         connect_control: impl FnOnce() -> Result<NativeSessionChannel, String>,
-    ) -> Result<
-        (
-            Self,
-            crate::sleep_gate::NativeSleepGate,
-            zbus::blocking::Connection,
-        ),
-        String,
-    > {
+    ) -> Result<(Self, crate::sleep_gate::NativeSleepGate, zbus::Connection), String> {
         prepare_state_dir(state_dir)?;
         // Separate provisioned key and database: retained structured requests
         // are historical material, never approval or privileged credentials.

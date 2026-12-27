@@ -81,7 +81,7 @@ fn decode_native_backlight_candidate(
 
 #[derive(Clone, Debug)]
 pub struct Authority1Client {
-    connection: zbus::blocking::Connection,
+    connection: zbus::Connection,
 }
 
 impl Authority1Client {
@@ -167,13 +167,13 @@ impl Authority1Client {
                 let stream = stream
                     .into_inner()
                     .map_err(|_| TransportError::new("system bus descriptor is unavailable"))?;
-                let connection = zbus::connection::Builder::async_io_unix_stream(stream)
+                let connection = zbus::connection::Builder::unix_stream(stream)
                     .method_timeout(CALL_BUDGET)
-                    .max_queued(32)
+                    .max_queued(const { std::num::NonZeroUsize::new(32).unwrap() })
                     .build()
                     .await
                     .map_err(TransportError::from)?;
-                Ok(zbus::blocking::Connection::from(connection))
+                Ok(connection)
             },
             async {
                 Timer::after(Duration::from_secs(2)).await;
@@ -185,18 +185,18 @@ impl Authority1Client {
         Ok(Self { connection })
     }
 
-    fn call<B: serde::Serialize + zbus::zvariant::DynamicType>(
+    fn call<B: serde::Serialize + zbus::DynamicType>(
         &self,
         method: &str,
         body: &B,
     ) -> Result<zbus::Message, TransportError> {
-        let reply = self.connection.call_method(
+        let reply = zbus::block_on(self.connection.call_method(
             Some(AUTHORITY_SERVICE_NAME),
             AUTHORITY_OBJECT_PATH,
             Some(AUTHORITY_INTERFACE_NAME),
             method,
             body,
-        )?;
+        ))?;
         let limit = if method == "GetOwnDisplaySnapshot" {
             crate::authority_display::MAX_DISPLAY_REPLY_BYTES
         } else {
@@ -219,7 +219,6 @@ impl Authority1Client {
         let reply = async_io::block_on(future::race(
             async {
                 self.connection
-                    .inner()
                     .call_method(
                         Some(AUTHORITY_SERVICE_NAME),
                         AUTHORITY_OBJECT_PATH,
@@ -236,7 +235,7 @@ impl Authority1Client {
             },
         ))?;
         if reply.message_type() != zbus::message::Type::MethodReturn
-            || reply.body().signature() != <u32 as zbus::zvariant::Type>::SIGNATURE
+            || reply.body().signature() != <u32 as zbus::Type>::SIGNATURE
             || reply.body().len() != 4
             || !reply.data().fds().is_empty()
             || std::time::Instant::now() >= end
@@ -272,7 +271,7 @@ impl Authority1Client {
     /// or hidden retries; clients must refresh expired reports before use.
     pub fn own_display_snapshot(&self) -> Result<linura_protocol::DisplaySnapshot, TransportError> {
         let reply = self.call("GetOwnDisplaySnapshot", &())?;
-        if reply.body().signature().to_string() != "(sstta(ttba(uuu)b))" {
+        if reply.body().signature().to_string_no_parens() != "(sstta(ttba(uuu)b))" {
             return Err(TransportError::new(
                 "display snapshot reply signature mismatch",
             ));
@@ -544,7 +543,7 @@ fn decode_display_reply(
     reply: zbus::Message,
     expected: &RequestId,
 ) -> Result<linura_protocol::DisplayLayoutReceipt, TransportError> {
-    if reply.body().signature().to_string() != "(sssst)" {
+    if reply.body().signature().to_string_no_parens() != "(sssst)" {
         return Err(TransportError::new(
             "display lifecycle reply has a different wire shape",
         ));
@@ -967,19 +966,18 @@ mod tests {
             "display:topology:11111111-1111-4111-8111-111111111111:1000:c2:42:seat0:33333333-3333-4333-8333-333333333333:3".into(),
             "awaiting-confirmation".into(), 15000,
         );
-        let message = value(zbus::Message::method_call("/org/linura/Fixture", "Receipt"));
+        let message = zbus::Message::method_call("/org/linura/Fixture", "Receipt");
         let message = value(message.build(&(wire.clone(),)));
-        assert_eq!(message.body().signature().to_string(), "(sssst)");
+        assert_eq!(message.body().signature().to_string_no_parens(), "(sssst)");
         let decoded = value(decode_display_reply(message, &expected));
         assert_eq!(
             decoded.state,
             linura_protocol::DisplayLayoutState::AwaitingConfirmation
         );
         assert_eq!(decoded.confirmation_expires_at_unix_ms, 15000);
-        let message = value(zbus::Message::method_call("/org/linura/Fixture", "Receipt"));
-        // A one-tuple wrapper is intentionally transparent to zvariant. Use
-        // an actually different wire type, rather than mistaking that Rust
-        // spelling for a distinct D-Bus signature.
+        let message = zbus::Message::method_call("/org/linura/Fixture", "Receipt");
+        let flat = value(message.clone().build(&wire));
+        assert!(decode_display_reply(flat, &expected).is_err());
         let wrong_shape = value(message.build(&(
             wire.0.clone(),
             wire.1.clone(),
@@ -987,7 +985,10 @@ mod tests {
             wire.3.clone(),
             wire.4.to_string(),
         )));
-        assert_eq!(wrong_shape.body().signature().to_string(), "(sssss)");
+        assert_eq!(
+            wrong_shape.body().signature().to_string_no_parens(),
+            "sssss"
+        );
         assert!(decode_display_reply(wrong_shape, &expected).is_err());
         for field in 0..5 {
             let mut substituted = wire.clone();

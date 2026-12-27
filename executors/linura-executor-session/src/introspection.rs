@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 use zbus::message::Header;
-use zbus::object_server::{DispatchResult2, Interface, SignalEmitter};
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::object_server::{DispatchResult, Interface, SignalEmitter};
+use zbus::{OwnedVariant, Variant};
 
 #[derive(Debug)]
 pub(crate) struct SessionContract<T>(pub T);
@@ -25,7 +25,7 @@ impl<T: Interface + 'static> Interface for SessionContract<T> {
         connection: &zbus::Connection,
         header: Option<&Header<'_>>,
         emitter: &SignalEmitter<'_>,
-    ) -> Option<zbus::fdo::Result<OwnedValue>> {
+    ) -> Option<Result<OwnedVariant, zbus::BoxDBusError>> {
         self.0.get(name, server, connection, header, emitter).await
     }
     async fn get_all(
@@ -34,29 +34,29 @@ impl<T: Interface + 'static> Interface for SessionContract<T> {
         connection: &zbus::Connection,
         header: Option<&Header<'_>>,
         emitter: &SignalEmitter<'_>,
-    ) -> zbus::fdo::Result<HashMap<String, OwnedValue>> {
+    ) -> zbus::fdo::Result<HashMap<String, OwnedVariant>> {
         self.0.get_all(server, connection, header, emitter).await
     }
     fn set<'a>(
         &'a self,
         name: &'a str,
-        value: &'a Value<'_>,
+        value: &'a Variant<'_>,
         server: &'a zbus::ObjectServer,
         connection: &'a zbus::Connection,
         header: Option<&'a Header<'_>>,
         emitter: &'a SignalEmitter<'_>,
-    ) -> DispatchResult2<'a> {
+    ) -> DispatchResult<'a> {
         self.0.set(name, value, server, connection, header, emitter)
     }
     async fn set_mut(
         &mut self,
         name: &str,
-        value: &Value<'_>,
+        value: &Variant<'_>,
         server: &zbus::ObjectServer,
         connection: &zbus::Connection,
         header: Option<&Header<'_>>,
         emitter: &SignalEmitter<'_>,
-    ) -> Option<zbus::fdo::Result<()>> {
+    ) -> Option<Result<(), zbus::BoxDBusError>> {
         self.0
             .set_mut(name, value, server, connection, header, emitter)
             .await
@@ -67,7 +67,7 @@ impl<T: Interface + 'static> Interface for SessionContract<T> {
         connection: &'a zbus::Connection,
         message: &'a zbus::Message,
         name: zbus::names::MemberName<'a>,
-    ) -> DispatchResult2<'a> {
+    ) -> DispatchResult<'a> {
         self.0.call(server, connection, message, name)
     }
     fn call_mut<'a>(
@@ -76,7 +76,7 @@ impl<T: Interface + 'static> Interface for SessionContract<T> {
         connection: &'a zbus::Connection,
         message: &'a zbus::Message,
         name: zbus::names::MemberName<'a>,
-    ) -> DispatchResult2<'a> {
+    ) -> DispatchResult<'a> {
         self.0.call_mut(server, connection, message, name)
     }
     fn introspect_to_writer(&self, writer: &mut dyn Write, level: usize) {

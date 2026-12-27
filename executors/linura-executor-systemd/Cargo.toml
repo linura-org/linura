@@ -10,7 +10,7 @@ repository.workspace = true
 blocking = "1.6"
 linura-core = { path = "../../crates/linura-core" }
 linura-provider-sdk = { path = "../../crates/linura-provider-sdk" }
-zbus = "5.19.0"
+zbus = { version = "=6.9.0", default-features = false, features = ["default-rt", "proxy", "service"] }
 
 [lints]
 workspace = true

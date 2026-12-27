@@ -130,25 +130,25 @@ fn non_fifo_and_non_cloexec_handles_never_become_protection() {
 
 #[test]
 fn preparation_missing_unknown_and_wrong_types_fail_closed() {
-    use zbus::zvariant::OwnedValue;
+    use zbus::OwnedVariant;
     for (sleep, shutdown) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut fields = std::collections::HashMap::from([
-            ("PreparingForSleep".to_owned(), OwnedValue::from(sleep)),
+            ("PreparingForSleep".to_owned(), OwnedVariant::from(sleep)),
             (
                 "PreparingForShutdown".to_owned(),
-                OwnedValue::from(shutdown),
+                OwnedVariant::from(shutdown),
             ),
         ]);
         assert_eq!(not_preparing(&fields).is_ok(), !sleep && !shutdown);
         fields.remove("PreparingForSleep");
         assert!(not_preparing(&fields).is_err());
-        fields.insert("PreparingForSleep".into(), OwnedValue::from(0u32));
+        fields.insert("PreparingForSleep".into(), OwnedVariant::from(0u32));
         assert!(not_preparing(&fields).is_err());
     }
     let mut fields =
-        std::collections::HashMap::from([("PreparingForSleep".into(), OwnedValue::from(false))]);
+        std::collections::HashMap::from([("PreparingForSleep".into(), OwnedVariant::from(false))]);
     assert!(not_preparing(&fields).is_err());
-    fields.insert("PreparingForShutdown".into(), OwnedValue::from(0u32));
+    fields.insert("PreparingForShutdown".into(), OwnedVariant::from(0u32));
     assert!(not_preparing(&fields).is_err());
 }
 
@@ -240,20 +240,20 @@ fn parked_power_probes_wake_on_a_missing_reply_and_cannot_renew_the_budget() {
 fn retained_power_batches_require_both_names_and_the_original_root_connection()
 -> Result<(), zbus::Error> {
     use std::collections::HashMap;
-    use zbus::{Message, zvariant::OwnedValue};
-    let call = Message::method_call("/org/freedesktop/DBus", "GetNameOwner")?.build(&())?;
+    use zbus::{Message, OwnedVariant};
+    let call = Message::method_call("/org/freedesktop/DBus", "GetNameOwner").build(&())?;
     let name = |sender: &str, owner: &str| {
-        Message::method_return(&call.header())?
-            .sender(sender)?
+        Message::method_return(&call.header())
+            .sender(sender)
             .build(&(owner,))
     };
     let credentials = |sender: &str, uid: u32, pid: Option<u32>| {
-        let mut fields = HashMap::from([("UnixUserID", OwnedValue::from(uid))]);
+        let mut fields = HashMap::from([("UnixUserID", OwnedVariant::from(uid))]);
         if let Some(pid) = pid {
-            fields.insert("ProcessID", OwnedValue::from(pid));
+            fields.insert("ProcessID", OwnedVariant::from(pid));
         }
-        Message::method_return(&call.header())?
-            .sender(sender)?
+        Message::method_return(&call.header())
+            .sender(sender)
             .build(&fields)
     };
     let service = name(BUS, ":1.31")?;
@@ -279,8 +279,8 @@ fn retained_power_batches_require_both_names_and_the_original_root_connection()
         name(BUS, ":1.43")?,
         name(":1.42", ":1.42")?,
         name(BUS, "org.freedesktop.login1")?,
-        Message::method_return(&call.header())?
-            .sender(BUS)?
+        Message::method_return(&call.header())
+            .sender(BUS)
             .build(&42_u32)?,
     ] {
         assert!(check(vec![service.clone(), wrong.clone(), root.clone()]).is_err());

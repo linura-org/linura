@@ -25,9 +25,9 @@ use linura_linux_observation::backlight::verification::review_native_preconditio
 use linura_linux_session::BacklightReservationReview;
 use linura_provider_sdk::ComponentDigest;
 use rustix::process::{geteuid, getuid};
-use zbus::blocking::Connection;
-use zbus::zvariant::OwnedObjectPath;
-use zbus::zvariant::{DynamicType, Type};
+use zbus::Connection;
+use zbus::OwnedObjectPath;
+use zbus::{DynamicType, Type};
 
 const BUS_NAME: &str = "org.freedesktop.DBus";
 const BUS_PATH: &str = "/org/freedesktop/DBus";
@@ -499,7 +499,7 @@ impl OriginalUserBacklightWorker {
             .ok_or(OriginalUserBacklightError::UntrustedBus)?
             .as_str()
             .to_owned();
-        let bus_guid = connection.server_guid().to_owned();
+        let bus_guid = connection.server_guid().to_string();
         let pid = std::process::id();
         Ok(Self {
             connection,
@@ -555,7 +555,6 @@ impl OriginalUserBacklightWorker {
     {
         let reply = async_io::block_on(deadline.wait(async {
             self.connection
-                .inner()
                 .call_method(Some(destination), path, Some(interface), method, body)
                 .await
                 .map_err(|_| OriginalUserBacklightError::ProviderUnavailable)
@@ -956,28 +955,28 @@ mod tests {
     fn native_replies_are_bounded_and_cannot_smuggle_descriptors() {
         let message = |bytes| {
             zbus::Message::method_call(MANAGER_PATH, "Fixture")
-                .and_then(|builder| builder.build(&vec![0_u8; bytes]))
+                .build(&vec![0_u8; bytes])
                 .unwrap_or_else(|e| unreachable!("{e}"))
         };
         assert!(require_native_reply(&message(MAX_NATIVE_REPLY_BYTES - 4)).is_ok());
         assert!(require_native_reply(&message(MAX_NATIVE_REPLY_BYTES - 3)).is_err());
         let fd = std::fs::File::open("/dev/null").unwrap_or_else(|e| unreachable!("{e}"));
         let reply = zbus::Message::method_call(MANAGER_PATH, "Fixture")
-            .and_then(|builder| builder.build(&zbus::zvariant::Fd::from(&fd)))
+            .build(&zbus::Fd::from(&fd))
             .unwrap_or_else(|e| unreachable!("{e}"));
         assert!(require_native_reply(&reply).is_err());
     }
 
     #[test]
     fn acknowledgement_requires_an_empty_return_from_the_original_owner() -> zbus::Result<()> {
-        let call = zbus::Message::method_call(MANAGER_PATH, "SetBrightness")?
-            .sender(":1.2")?
+        let call = zbus::Message::method_call(MANAGER_PATH, "SetBrightness")
+            .sender(":1.2")
             .build(&())?;
-        let reply = zbus::Message::method_return(&call.header())?
-            .sender(":1.3")?
+        let reply = zbus::Message::method_return(&call.header())
+            .sender(":1.3")
             .build(&())?;
-        let unexpected = zbus::Message::method_return(&call.header())?
-            .sender(":1.3")?
+        let unexpected = zbus::Message::method_return(&call.header())
+            .sender(":1.3")
             .build(&true)?;
         assert_eq!(decode_native_return::<()>(&reply, ":1.3"), Ok(()));
         for (message, peer) in [(&reply, ":1.4"), (&unexpected, ":1.3"), (&call, ":1.2")] {

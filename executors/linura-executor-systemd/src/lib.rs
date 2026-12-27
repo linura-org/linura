@@ -8,8 +8,8 @@ use linura_core::{ProviderId, ResourceId};
 use linura_provider_sdk::{
     ComponentDigest, EffectDescriptor, ExecutionBinding, ExecutionDisposition, ExecutionOutcome,
 };
+use zbus::OwnedObjectPath;
 use zbus::message::Header;
-use zbus::zvariant::OwnedObjectPath;
 
 pub const SERVICE_NAME: &str = "org.linura.Executor.Systemd1";
 pub const OBJECT_PATH: &str = "/org/linura/Executor/Systemd1";
@@ -380,15 +380,14 @@ impl SystemdExecutorService {
 }
 
 pub fn serve() -> Result<(), ExecutorError> {
-    let _connection = zbus::blocking::connection::Builder::system()
-        .map_err(|error| ExecutorError::Transport(error.to_string()))?
-        .method_timeout(SYSTEMD_METHOD_TIMEOUT)
-        .name(SERVICE_NAME)
-        .map_err(|error| ExecutorError::Transport(error.to_string()))?
-        .serve_at(OBJECT_PATH, SystemdExecutorService)
-        .map_err(|error| ExecutorError::Transport(error.to_string()))?
-        .build()
-        .map_err(|error| ExecutorError::Transport(error.to_string()))?;
+    let _connection = zbus::block_on(
+        zbus::connection::Builder::system()
+            .method_timeout(SYSTEMD_METHOD_TIMEOUT)
+            .name(SERVICE_NAME)
+            .serve_at(OBJECT_PATH, SystemdExecutorService)
+            .build(),
+    )
+    .map_err(|error| ExecutorError::Transport(error.to_string()))?;
     loop {
         std::thread::park();
     }

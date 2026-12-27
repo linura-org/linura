@@ -1260,20 +1260,24 @@ fn authority1_service(
 }
 
 pub fn serve_authority1(
-    connection: zbus::blocking::Connection,
+    connection: zbus::Connection,
     handler: impl Authority1Handler,
 ) -> Result<(), TransportError> {
     // The composition root establishes/authenticates this connection and owns
     // the fixed service name before constructing native integrations. Keeping
     // this exact connection is essential: peer identity is a unique bus sender,
     // not merely the daemon's PID/UID. Do not reconnect inside this adapter.
-    let owner: String = zbus::blocking::Proxy::new(
-        &connection,
-        "org.freedesktop.DBus",
-        "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
-    )?
-    .call("GetNameOwner", &(AUTHORITY_SERVICE_NAME,))?;
+    let owner: String = zbus::block_on(async {
+        zbus::Proxy::new(
+            &connection,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+        )
+        .await?
+        .call("GetNameOwner", &(AUTHORITY_SERVICE_NAME,))
+        .await
+    })?;
     if connection
         .unique_name()
         .is_none_or(|name| name.as_str() != owner)
@@ -1286,9 +1290,15 @@ pub fn serve_authority1(
     #[cfg(feature = "s21-display-qualification")]
     qualification::register(&connection, &authority)?;
     let service = ContractAnnotatedInterface::new(authority, &AUTHORITY_CONTRACT_ANNOTATIONS);
-    connection
-        .object_server()
-        .at(AUTHORITY_OBJECT_PATH, service)?;
+    if zbus::block_on(
+        connection
+            .object_server()
+            .at(AUTHORITY_OBJECT_PATH, service),
+    )?
+    .is_some()
+    {
+        return Err(TransportError::new("Authority1 is already registered"));
+    }
     loop {
         thread::park();
     }

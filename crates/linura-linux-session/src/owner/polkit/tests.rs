@@ -1,12 +1,12 @@
 use super::*;
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 fn value<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
     result.unwrap_or_else(|error| unreachable!("fixture failed: {error:?}"))
 }
 
-fn owned<T: Into<Value<'static>>>(data: T) -> OwnedValue {
-    value(OwnedValue::try_from(data.into()))
+fn owned<T: Into<Variant<'static>>>(data: T) -> OwnedVariant {
+    value(OwnedVariant::try_from(data.into()))
 }
 
 fn launch() -> ExecStart {
@@ -135,10 +135,10 @@ fn polkit_launch_cannot_substitute_image_argv_pid_or_finished_generation() {
 
 #[test]
 fn backlight_requires_the_pinned_noninteractive_challenge() -> zbus::Result<()> {
-    let call = zbus::Message::method_call("/org/linura/Test", "Probe")?.build(&())?;
+    let call = zbus::Message::method_call("/org/linura/Test", "Probe").build(&())?;
     for (authorized, challenge) in [(false, true), (false, false), (true, false), (true, true)] {
-        let reply = zbus::Message::method_return(&call.header())?
-            .sender(":1.57")?
+        let reply = zbus::Message::method_return(&call.header())
+            .sender(":1.57")
             .build(&((authorized, challenge, HashMap::<String, String>::new()),))?;
         assert_eq!(
             require_challenge_reply(&reply, ":1.57").is_ok(),
@@ -146,8 +146,8 @@ fn backlight_requires_the_pinned_noninteractive_challenge() -> zbus::Result<()> 
         );
         assert!(require_challenge_reply(&reply, ":1.58").is_err());
     }
-    let wrong = zbus::Message::method_return(&call.header())?
-        .sender(":1.57")?
+    let wrong = zbus::Message::method_return(&call.header())
+        .sender(":1.57")
         .build(&(false, true))?;
     assert!(require_challenge_reply(&wrong, ":1.57").is_err());
     Ok(())

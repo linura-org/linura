@@ -27,7 +27,7 @@ use linura_core::{
 };
 use linura_observation::{ObservationAuthority, ObservationEnvelope, ObservedValue};
 use linura_provider_sdk::ComponentDigest;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 use crate::bus::NativeCallError;
 use crate::{NativeSessionChannel, NativeSessionRole};
@@ -186,7 +186,7 @@ fn owner_reply_budget(elapsed: Duration) -> Result<Duration, String> {
         .filter(|remaining| !remaining.is_zero())
         .ok_or_else(|| "native owner probe deadline expired".into())
 }
-type Properties = HashMap<String, OwnedValue>;
+type Properties = HashMap<String, OwnedVariant>;
 type ExecStart = (String, Vec<String>, bool, u64, u64, u64, u64, u32, i32, i32);
 type ApprovalWire = (String, String, String, String, String, String, String, u32);
 
@@ -546,7 +546,6 @@ impl NativeSessionChannel {
                 .iter()
                 .map(|name| async move {
                     self.connection
-                        .inner()
                         .call_method(
                             Some("org.freedesktop.DBus"),
                             "/org/freedesktop/DBus",
@@ -897,14 +896,11 @@ impl NativeSessionChannel {
         let cancellation = format!("{domain}:{}", request.as_str());
         let details = HashMap::<String, String>::new();
         let facts = HashMap::from([
-            ("pid", zbus::zvariant::Value::U32(subject.pid)),
-            (
-                "start-time",
-                zbus::zvariant::Value::U64(subject.start_ticks),
-            ),
+            ("pid", zbus::Variant::U32(subject.pid)),
+            ("start-time", zbus::Variant::U64(subject.start_ticks)),
             (
                 "uid",
-                zbus::zvariant::Value::I32(
+                zbus::Variant::I32(
                     i32::try_from(subject.uid).map_err(|_| "authentication UID is unsupported")?,
                 ),
             ),
@@ -940,7 +936,7 @@ impl NativeSessionChannel {
             .header()
             .sender()
             .is_none_or(|sender| sender.as_str() != daemon.unique_name)
-            || reply.body().signature().to_string() != "(bba{ss})"
+            || reply.body().signature().to_string_no_parens() != "(bba{ss})"
         {
             return Err("native authentication reply identity/shape mismatch".into());
         }
@@ -998,7 +994,7 @@ impl NativeSessionChannel {
             &(resource.as_str(),),
             started,
         )?;
-        if reply.body().signature().to_string() != "(sst)" {
+        if reply.body().signature().to_string_no_parens() != "(sst)" {
             return Err("native permission observation has a noncanonical signature".into());
         }
         let ((received_resource, availability, sampled_boot_ms),): ((String, String, u64),) = reply
@@ -1237,7 +1233,7 @@ fn power_permission_observation(
 
 fn property<'a, T>(properties: &'a Properties, name: &str) -> Result<T, String>
 where
-    T: TryFrom<&'a OwnedValue>,
+    T: TryFrom<&'a OwnedVariant>,
 {
     properties
         .get(name)
@@ -1247,8 +1243,8 @@ where
 
 fn array_property<T>(properties: &Properties, name: &str) -> Result<Vec<T>, String>
 where
-    for<'a> T: TryFrom<zbus::zvariant::Value<'a>>,
-    for<'a> <T as TryFrom<zbus::zvariant::Value<'a>>>::Error: Into<zbus::zvariant::Error>,
+    for<'a> T: TryFrom<zbus::Variant<'a>>,
+    for<'a> <T as TryFrom<zbus::Variant<'a>>>::Error: Into<zbus::Error>,
 {
     let value = properties
         .get(name)
@@ -1413,10 +1409,8 @@ fn validate_backlight_owner_sample(
 }
 
 fn require_observation_signature(reply: &zbus::Message) -> Result<(), String> {
-    // zvariant normalizes the top-level body grouping; this check pins the
-    // semantic field types before decoding. Emitted wire grouping is tested
-    // independently against the canonical XML contract.
-    if reply.body().signature().to_string() != "(sbt)" {
+    // Remove only the argument list wrapper. The single struct must remain.
+    if reply.body().signature().to_string_no_parens() != "(sbt)" {
         return Err("native lock observation has a noncanonical wire signature".into());
     }
     Ok(())
@@ -1428,7 +1422,7 @@ fn authentication_leader(lock: &SessionLockId, properties: &Properties) -> Resul
         .ok_or("native authentication owner is absent")?
         .try_clone()
         .map_err(|_| "native authentication owner is malformed".to_owned())?;
-    let (uid, _user_path): (u32, OwnedObjectPath) = zbus::zvariant::Value::from(user_value)
+    let (uid, _user_path): (u32, OwnedObjectPath) = zbus::Variant::from(user_value)
         .try_into()
         .map_err(|_| "native authentication owner has the wrong type".to_owned())?;
     let pid: u32 = property(properties, "Leader")?;

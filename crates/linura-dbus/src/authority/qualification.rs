@@ -275,7 +275,7 @@ impl Service {
 }
 
 pub(super) fn register(
-    connection: &zbus::blocking::Connection,
+    connection: &zbus::Connection,
     authority: &Authority1Service,
 ) -> Result<(), TransportError> {
     let eligible = authority
@@ -298,9 +298,12 @@ pub(super) fn register(
         },
         &ANNOTATIONS,
     );
-    if !connection
-        .object_server()
-        .at(S21_QUALIFICATION_OBJECT_PATH, service)?
+    if zbus::block_on(
+        connection
+            .object_server()
+            .at(S21_QUALIFICATION_OBJECT_PATH, service),
+    )?
+    .is_some()
     {
         return Err(TransportError::new(
             "S21 qualification is already registered",
