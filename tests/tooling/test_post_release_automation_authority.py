@@ -11,7 +11,7 @@ PROMOTION_WORKFLOW = ROOT / ".github/workflows/release-promotion.yml"
 PROBE_TOOL = "tools/probe_release_automation_authority.py"
 NATIVE_GATES = "tools/release_native_gates.py"
 CLEANUP_TOOL = "tools/release_branch_cleanup.py"
-APP_ACTION = "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
+APP_ACTION = "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e"
 
 
 class PostReleaseAutomationAuthorityTests(unittest.TestCase):

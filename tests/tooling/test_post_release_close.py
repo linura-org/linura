@@ -496,7 +496,7 @@ No widened claim.
             '--crates-io-run-id "$CRATES_IO_RUN_ID"',
             '--crate-version "$CRATE_VERSION"',
             '--crate-package-sha256 "$CRATE_PACKAGE_SHA256"',
-            "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
+            "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e",
             "--credential-source github-app",
             "tools/release_native_gates.py",
             "pulls/$PR_NUMBER/merge",
