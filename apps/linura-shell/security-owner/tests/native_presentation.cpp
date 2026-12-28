@@ -231,7 +231,8 @@ int main(int argc, char **argv)
          std::array{ApprovalPurpose::AuthenticateUnlock, ApprovalPurpose::AuthenticateSuspend,
                     ApprovalPurpose::AuthenticateLogout, ApprovalPurpose::AuthenticateReboot,
                     ApprovalPurpose::AuthenticatePowerOff, ApprovalPurpose::EnableProtectiveLock,
-                    ApprovalPurpose::RevokeProtectiveLock}) {
+                    ApprovalPurpose::RevokeProtectiveLock,
+                    ApprovalPurpose::AuthenticateNetworkCredential}) {
         presentation.presentAuthentication(purpose);
         assert(presentation.ready() && presentation.paint(frame));
         assert(previous.isNull() || previous != frame);
@@ -251,6 +252,18 @@ int main(int argc, char **argv)
         }
         entry.cancelNativePrompt();
     }
+    // Account authentication and a one-use network password must never
+    // present the same prompt, even after a cancellation and re-arm.
+    const auto account = presentation.assistiveProjection(true);
+    assert(account.heading == QStringLiteral("Authenticate your account"));
+    presentation.presentNetworkPassword();
+    assert(presentation.paint(frame) && frame != previous);
+    const auto wifi = presentation.assistiveProjection(true);
+    assert(wifi.heading == QStringLiteral("Enter Wi-Fi password"));
+    assert(wifi.description.contains(QStringLiteral("without saving")));
+    presentation.presentAuthentication(ApprovalPurpose::AuthenticateNetworkCredential);
+    assert(presentation.assistiveProjection(true).heading == account.heading);
+    assert(presentation.paint(frame) && frame == previous);
     const auto displayLock = NativeLockIdentity::parse(
         QStringLiteral("session:lock:11111111-1111-4111-8111-111111111111:1000:c2:42:22222222-2222-"
                        "4222-8222-222222222222:1"));
