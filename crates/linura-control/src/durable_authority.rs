@@ -687,6 +687,12 @@ where
         request: PlanDesiredStateRequest,
     ) -> Result<(linura_planner::ReconciliationPlan, ObservationEnvelope), DurableAuthorityError>
     {
+        crate::network_authority::require_inactive_route_excluded(
+            request.provider.as_str(),
+            request.resource.as_str(),
+            request.observation_capability.as_str(),
+        )
+        .map_err(|_| DurableAuthorityError::CandidateBlocked)?;
         if request.provider.as_str() != crate::backlight_contract::PROVIDER {
             return Ok(previews.authority_candidate(principal, actor, request)?);
         }
@@ -778,6 +784,12 @@ where
         risk_floor: Option<TrustedRiskFloor>,
         protective: Option<crate::protective_lock_execution::ProtectiveLockContext>,
     ) -> Result<DurableAuthorityCandidate, DurableAuthorityError> {
+        crate::network_authority::require_inactive_route_excluded(
+            plan.provider.as_str(),
+            plan.resource.as_str(),
+            plan.observation_capability.as_str(),
+        )
+        .map_err(|_| DurableAuthorityError::CandidateBlocked)?;
         if plan.status != linura_planner::PlanStatus::ChangeProposed
             || plan.changes.is_empty()
             || plan.execution_authorized()
@@ -2436,7 +2448,9 @@ fn digest_envelope(
     digest.finish()
 }
 
-fn digest_review(review: &TrustedPolicyReview) -> Result<ContentDigest, DurableAuthorityError> {
+pub(crate) fn digest_review(
+    review: &TrustedPolicyReview,
+) -> Result<ContentDigest, DurableAuthorityError> {
     let subject = review.subject();
     let binding = review.binding();
     let mut digest = CanonicalHasher::new("linura.control.trusted-review.v1")?;

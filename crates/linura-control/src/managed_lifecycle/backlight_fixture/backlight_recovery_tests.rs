@@ -406,6 +406,34 @@ fn transaction() -> TransactionId {
     )
 }
 
+// Exercise the public durable candidate entry with the same recording store
+// and observer used by the positive fixture below. No network registration.
+#[test]
+fn s18_network_substitution_cannot_borrow_a_qualified_durable_route() {
+    let fixture = Fixture::new();
+    let mut control = fixture.open();
+    let mut previews = fixture.previews();
+    for field in 0..3 {
+        let mut substituted = request();
+        match field {
+            0 => substituted.provider = valid(ProviderId::new("networkmanager")),
+            1 => substituted.resource = valid(ResourceId::new("networkmanager:manager")),
+            _ => {
+                substituted.observation_capability =
+                    valid(CapabilityId::new("networkmanager.manager.observe"))
+            }
+        }
+        assert!(matches!(
+            control.candidate(&mut previews, principal(), actor(), substituted),
+            Err(DurableAuthorityError::CandidateBlocked)
+        ));
+    }
+    let store = valid(fixture.stored.lock());
+    assert!(store.binding.is_none());
+    assert!(store.snapshot.is_none());
+    assert_eq!(store.handoffs, 0);
+}
+
 #[test]
 fn reservation_retains_the_original_plan_level_and_exclusive_authority_window() {
     use crate::backlight_contract::{BacklightReservation, ProposedBacklightChange};
