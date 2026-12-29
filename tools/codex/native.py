@@ -460,6 +460,28 @@ def manual_packages(commands: Commands, distribution: str) -> list[str]:
     return sorted({name.removesuffix(":amd64").removesuffix(":all") for name in names})
 
 
+def arch_target(commands: Commands, name: str) -> dict[str, str]:
+    try:
+        info = commands.query(["/usr/bin/pacman", "-Si", name]).decode("ascii")
+    except PreparationError as exc:
+        if name == "openssl-3":
+            raise PreparationError("arch_openssl_3_package_unavailable") from exc
+        raise
+    matches = re.findall(r"^Version\s*:\s*(\S+)\s*$", info, re.MULTILINE)
+    if len(matches) != 1:
+        raise PreparationError("invalid_package_metadata")
+    return package_pair(name, matches[0])
+
+
+def arch_openssl(version: str) -> str:
+    match = re.fullmatch(
+        r"(?:[0-9]+:)?([34]\.[0-9]+\.[0-9]+)-[0-9]+(?:\.[0-9]+)?", version
+    )
+    if match is None:
+        raise PreparationError("unsupported_arch_openssl_version")
+    return match[1]
+
+
 def system_plan(
     commands: Commands, distribution: str, names: list[str], repair: bool
 ) -> dict[str, Any]:
@@ -521,13 +543,23 @@ def system_plan(
         pending = commands.run(["/usr/bin/pacman", "-Qu"])
         if pending.code not in (0, 1) or pending.output:
             raise PreparationError("arch_full_system_upgrade_required")
+        # Resolve from the same sync databases as the planned transaction.
+        # Neither pkg-config nor the development files need to exist yet.
+        targets = [arch_target(commands, name) for name in names]
+        candidates = {p["name"]: p["version"] for p in targets}
+        if arch_openssl(candidates.get("openssl", "")).startswith("4."):
+            compat = arch_target(commands, "openssl-3")
+            if not arch_openssl(compat["version"]).startswith("3."):
+                raise PreparationError("invalid_arch_openssl_3_package")
+            targets.append(compat)
+            targets.sort(key=lambda package: package["name"])
         args = [
             "/usr/bin/pacman",
             "-Sp",
             *([] if repair else ["--needed"]),
             "--print-format",
             "%n\t%v\t%h",
-            *names,
+            *[p["name"] for p in targets],
         ]
         data = commands.query(args, timeout=120)
         transaction = []
@@ -543,13 +575,6 @@ def system_plan(
         ) != len(transaction):
             raise PreparationError("package_inventory_limit")
         transaction.sort(key=lambda package: package["name"])
-        targets = []
-        for name in names:
-            info = commands.query(["/usr/bin/pacman", "-Si", name]).decode("ascii")
-            matches = re.findall(r"^Version\s*:\s*(\S+)\s*$", info, re.MULTILINE)
-            if len(matches) != 1:
-                raise PreparationError("invalid_package_metadata")
-            targets.append(package_pair(name, matches[0]))
         for package in [*targets, *transaction]:
             if package["name"] in versions:
                 compared = commands.query(
@@ -619,6 +644,11 @@ def plan(
     system = system_plan(commands, distribution["id"], names, repair)
     if source_state(commands) != source or input_identity(root) != inputs:
         raise PreparationError("source_changed_during_planning")
+    ssl_packages = {
+        p["name"]: p["version"]
+        for p in system["requested"]
+        if p["name"] in {"openssl", "openssl-3", "libssl-dev"}
+    }
     payload = {
         "schema_version": 1,
         "kind": "native-development-preparation",
@@ -629,7 +659,8 @@ def plan(
         "repair": repair,
         "host": distribution,
         "source_digest": source,
-        "input_digest": inputs,
+        "input_digest": digest([inputs, ssl_packages]),
+        "python_ssl": ssl_packages,
         "system": system,
         "user_tools": {key: pins[key] for key in sorted(pins)},
         "typecheck_lock_digest": hashlib.sha256(
@@ -767,4 +798,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # Use the same PreparationError type as native_install for receipt codes.
+    from tools.codex.native import main as cli_main
+
+    raise SystemExit(cli_main())

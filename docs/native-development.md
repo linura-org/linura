@@ -124,6 +124,29 @@ and replan. Arch explicitly [does not support partial upgrades](https://wiki.arc
 Preparation never sets Linura's direct-pacman break-glass flag or bypasses a native
 package-manager protection.
 
+## Private Python and OpenSSL
+
+The pinned native Python requires OpenSSL 3. On Arch the planner reads the
+repository candidate for `openssl` before simulating the transaction. With
+OpenSSL 4 it adds `openssl-3` to the same reviewed package set, even on a clean
+host. Arch with OpenSSL 3 and both supported Ubuntu releases use their normal
+development packages. System Python and the default OpenSSL stay in place.
+
+Only private Python configure receives the compatibility pkg-config path.
+CPython derives include and library flags for its SSL and hashing extensions.
+Do not export build flags in shell startup files. The selected package versions
+participate in cache identity. Preparation verifies the modules and OpenSSL
+before installation, after installation and before reusing a cached generation.
+
+For `arch_openssl_3_*` errors, inspect repository availability, run
+`pacman -Qkk openssl-3` if installed and check the headers in
+`/usr/include/openssl-3` and library links and metadata in `/usr/lib/openssl-3`.
+Resolve package inconsistencies through reviewed host maintenance and replan.
+For a failed `user_tools` phase, inspect the private receipt and retry ordinary
+preparation after resolving the reported stage. Leave retained generations
+intact. The package review override below is for interrupted package changes.
+A successful rebuild establishes no qualification level.
+
 ## Pinned tools and verification
 
 [versions.env](../tools/codex/versions.env) owns the native Python/Node versions

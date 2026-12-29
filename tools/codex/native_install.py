@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import asdict
 import datetime as dt
 import fcntl
@@ -318,14 +319,71 @@ def download(commands: native.Commands, url: str, expected: str, target: Path) -
         raise native.PreparationError("download_digest_mismatch")
 
 
-def python_works(commands: native.Commands, binary: Path, release: str) -> bool:
+def python_configure(
+    commands: native.Commands, packages: dict[str, str]
+) -> native.Commands:
+    if "openssl-3" not in packages:
+        return commands
+    include = Path("/usr/include/openssl-3")
+    lib = Path("/usr/lib/openssl-3")
+    if not all(
+        (include / "openssl" / h).is_file() for h in ("ssl.h", "opensslv.h", "evp.h")
+    ):
+        raise native.PreparationError("arch_openssl_3_headers_missing")
+    for name in ("libssl.so", "libcrypto.so"):
+        link = lib / name
+        if not link.is_file() or link.resolve() != lib.parent / (name + ".3"):
+            raise native.PreparationError("arch_openssl_3_library_mismatch")
+    # CPython emits per-extension flags from pkg-config. Global CPPFLAGS
+    # and LDFLAGS would also be recorded in sysconfig for future builds.
+    configure = copy(commands)
+    configure.env = {**commands.env, "PKG_CONFIG_PATH": str(lib / "pkgconfig")}
+    version = ssl_version(packages)
+    pkg = "/usr/bin/pkg-config"
+    try:
+        reported = configure.query(
+            [pkg, "--modversion", "openssl", "libssl", "libcrypto"]
+        ).splitlines()
+        flags = configure.query([pkg, "--cflags", "--libs", "openssl"]).split()
+    except native.PreparationError as exc:
+        raise native.PreparationError("arch_openssl_3_metadata_missing") from exc
+    if reported != [version.encode()] * 3 or flags != [
+        b"-I/usr/include/openssl-3",
+        b"-L/usr/lib/openssl-3",
+        b"-lssl",
+        b"-lcrypto",
+    ]:
+        raise native.PreparationError("arch_openssl_3_metadata_mismatch")
+    return configure
+
+
+def ssl_version(packages: dict[str, str]) -> str:
+    if "openssl" not in packages:
+        return ""
+    return native.arch_openssl(packages.get("openssl-3", packages["openssl"]))
+
+
+def verify_python(
+    commands: native.Commands, binary: Path, release: str, version: str
+) -> None:
     if not binary.is_file():
-        return False
+        raise native.PreparationError("private_python_binary_missing")
     code = (
-        "import sys,ssl,hashlib,zlib,bz2,lzma,sqlite3,ctypes,readline,venv,ensurepip; assert '.'.join(map(str,sys.version_info[:3])) == "
-        + repr(release)
+        "import sys,ssl,_ssl,_hashlib,hashlib,zlib,bz2,lzma,sqlite3,ctypes,readline,venv,ensurepip\n"
+        "assert '.'.join(map(str,sys.version_info[:3])) == sys.argv[1]\n"
+        "assert hashlib.sha256 is _hashlib.openssl_sha256\n"
+        "runtime = ssl.OPENSSL_VERSION_INFO\n"
+        "expected = sys.argv[2]\n"
+        "if runtime[0] != 3 or _ssl._OPENSSL_API_VERSION[0] != 3: sys.exit(42)\n"
+        # CPython decodes OpenSSL 3 patch numbers in the fourth tuple field.
+        "if expected and (runtime != _ssl._OPENSSL_API_VERSION or "
+        "'.'.join(str(runtime[i]) for i in (0,1,3)) != expected): sys.exit(42)"
     )
-    return commands.run([str(binary), "-I", "-S", "-c", code]).code == 0
+    result = commands.run([str(binary), "-I", "-S", "-c", code, release, version])
+    if result.code == 42:
+        raise native.PreparationError("private_python_ssl_runtime_mismatch")
+    if result.code:
+        raise native.PreparationError("private_python_modules_missing")
 
 
 def tree_manifest(generation: Path) -> dict[str, Any]:
@@ -376,35 +434,51 @@ def tree_manifest(generation: Path) -> dict[str, Any]:
 
 
 def build_python(
-    commands: native.Commands, generation: Path, pins: dict[str, str]
+    commands: native.Commands,
+    generation: Path,
+    pins: dict[str, str],
+    configure: native.Commands,
+    version: str,
 ) -> Path:
     release = pins["NATIVE_PYTHON_RELEASE"]
     archive = generation / "python.tar.xz"
-    download(
-        commands,
-        f"https://www.python.org/ftp/python/{release}/Python-{release}.tar.xz",
-        pins["NATIVE_PYTHON_SHA256"],
-        archive,
-    )
+    try:
+        download(
+            commands,
+            f"https://www.python.org/ftp/python/{release}/Python-{release}.tar.xz",
+            pins["NATIVE_PYTHON_SHA256"],
+            archive,
+        )
+    except native.PreparationError as exc:
+        if str(exc) == "download_digest_mismatch":
+            raise
+        raise native.PreparationError("private_python_download_failed") from exc
     source = extract_archive(archive, generation, "Python-" + release)
     prefix = generation / "python"
-    commands.effect(
-        [
-            str(source / "configure"),
-            "--prefix=" + str(prefix),
-            "--with-ensurepip=install",
-            "--disable-test-modules",
-        ],
-        timeout=300,
-        cwd=source,
-    )
-    commands.effect(["/usr/bin/make", "-j2"], timeout=3600, cwd=source)
-    if not python_works(commands, source / "python", release):
-        raise native.PreparationError("private_python_build_modules_missing")
-    commands.effect(["/usr/bin/make", "altinstall"], timeout=1800, cwd=source)
+    try:
+        configure.effect(
+            [
+                str(source / "configure"),
+                "--prefix=" + str(prefix),
+                "--with-ensurepip=install",
+                "--disable-test-modules",
+            ],
+            timeout=300,
+            cwd=source,
+        )
+    except native.PreparationError as exc:
+        raise native.PreparationError("private_python_configure_failed") from exc
+    try:
+        commands.effect(["/usr/bin/make", "-j2"], timeout=3600, cwd=source)
+    except native.PreparationError as exc:
+        raise native.PreparationError("private_python_compilation_failed") from exc
+    verify_python(commands, source / "python", release, version)
+    try:
+        commands.effect(["/usr/bin/make", "altinstall"], timeout=1800, cwd=source)
+    except native.PreparationError as exc:
+        raise native.PreparationError("private_python_installation_failed") from exc
     binary = prefix / "bin/python3.12"
-    if not python_works(commands, binary, release):
-        raise native.PreparationError("private_python_verification_failed")
+    verify_python(commands, binary, release, version)
     return binary
 
 
@@ -509,6 +583,10 @@ def user_tools(
     commands: native.Commands, base: Path, payload: dict[str, Any]
 ) -> dict[str, str]:
     pins = payload["user_tools"]
+    # Recheck compatibility files even on a cache hit. Package versions alone
+    # cannot detect a partial local removal.
+    configure = python_configure(commands, payload["python_ssl"])
+    version = ssl_version(payload["python_ssl"])
     current = base / "user-tools.json"
     if current.exists() and not payload["repair"]:
         try:
@@ -551,9 +629,14 @@ def user_tools(
                             commands.root / "tools/python-typecheck/package.json"
                         )
                     )["devDependencies"]["pyright"]
+                    verify_python(
+                        commands,
+                        python,
+                        pins["NATIVE_PYTHON_RELEASE"],
+                        version,
+                    )
                     if (
-                        python_works(commands, python, pins["NATIVE_PYTHON_RELEASE"])
-                        and commands.query([str(node), "--version"]).strip()
+                        commands.query([str(node), "--version"]).strip()
                         == ("v" + pins["NATIVE_NODE_VERSION"]).encode()
                         and commands.query(
                             [str(node), str(pyright), "--version"]
@@ -595,7 +678,7 @@ def user_tools(
             "state": "building",
         },
     )
-    python = build_python(commands, generation, pins)
+    python = build_python(commands, generation, pins, configure, version)
     node, pyright = install_typing(commands, generation, pins)
     launchers = generation / "bin"
     launchers.mkdir(mode=0o700)
@@ -712,6 +795,7 @@ def _prepare(
         "plan_digest": current["plan_digest"],
         "profiles": payload["profiles"],
         "source_digest": before,
+        "python_ssl": payload["python_ssl"],
         "status": "in_progress",
         "phase": "system_packages",
         "system": payload["system"],
@@ -816,7 +900,10 @@ def _prepare(
             raise native.PreparationError("selected_profile_verification_failed")
         if (
             native.source_state(commands) != before
-            or native.input_identity(commands.root) != payload["input_digest"]
+            or native.digest(
+                [native.input_identity(commands.root), payload["python_ssl"]]
+            )
+            != payload["input_digest"]
         ):
             raise native.PreparationError("preparation_changed_source")
         receipt.update(

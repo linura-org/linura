@@ -4,10 +4,12 @@ from contextlib import ExitStack
 import copy
 import datetime as dt
 import fcntl
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import runpy
 import sys
 import tarfile
 import tempfile
@@ -36,6 +38,7 @@ class PackageHost(native.Commands):
         self.repository = b"authenticated-index"
         self.broken = False
         self.pending_upgrade = False
+        self.arch_versions = {"openssl": "3.5.10-1", "openssl-3": "3.5.10-1"}
         self.extra_simulation = ""
         self.fail_effect = False
         self.mutate_source = False
@@ -113,13 +116,15 @@ class PackageHost(native.Commands):
                 return native.Completed(
                     0,
                     "".join(
-                        f"{n}\t1.0\t{'a' * 64}\n"
+                        f"{n}\t{self.arch_versions.get(n, '1.0')}\t{'a' * 64}\n"
                         for n in names
-                        if self.installed.get(n) != "1.0" or "--needed" not in args
+                        if self.installed.get(n) != self.arch_versions.get(n, "1.0")
+                        or "--needed" not in args
                     ).encode(),
                 )
             if "-Si" in args:
-                return native.Completed(0, b"Version : 1.0\n")
+                version = self.arch_versions.get(args[-1], "1.0")
+                return native.Completed(0, f"Version : {version}\n".encode())
         if binary == "node":
             pins = native.tool_pins(ROOT / "tools/codex/versions.env")
             return native.Completed(
@@ -154,7 +159,7 @@ class PackageHost(native.Commands):
             self.manual.difference_update(args[args.index("--asdeps") + 1 :])
 
 
-def fake_python(commands, generation, pins):
+def fake_python(commands, generation, pins, configure=None, version=None):
     binary = generation / "python/bin/python3.12"
     binary.parent.mkdir(parents=True)
     binary.write_text("fixture Python")
@@ -479,6 +484,216 @@ class NativePreparationTests(unittest.TestCase):
                 native.PreparationError, "dependency_inventory_drift"
             ):
                 native.load_spec()
+
+    def test_arch_openssl_selection_revalidation_and_cache(self):
+        self.stack.enter_context(
+            patch.object(native, "host", return_value={"id": "arch"})
+        )
+        self.stack.enter_context(
+            patch.object(native, "repository_state", return_value="a" * 64)
+        )
+        build = self.fake_preparation()
+        self.stack.enter_context(
+            patch.object(install, "python_configure", return_value=self.commands)
+        )
+        old = self.make_plan()
+        self.assertEqual(old["payload"]["python_ssl"], {"openssl": "3.5.10-1"})
+        self.assertNotIn(
+            "openssl-3", {p["name"] for p in old["payload"]["system"]["requested"]}
+        )
+        install.prepare(old, self.commands)
+        self.commands.arch_versions["openssl"] = "4.1.1-1"
+        current = self.make_plan()
+        with self.assertRaises(native.PreparationError):
+            native.validate_saved_plan(old, current)
+        self.assertNotEqual(
+            old["payload"]["input_digest"], current["payload"]["input_digest"]
+        )
+        self.assertIn(
+            {"name": "openssl-3", "version": "3.5.10-1"},
+            current["payload"]["system"]["requested"],
+        )
+        receipt = install.prepare(current, self.commands)
+        self.assertEqual(receipt["python_ssl"], current["payload"]["python_ssl"])
+        self.assertEqual(self.commands.installed["openssl-3"], "3.5.10-1")
+        self.assertEqual(build.call_count, 2)
+        cached = self.make_plan()
+        self.assertFalse(cached["payload"]["system"]["transaction"])
+        install.prepare(cached, self.commands)
+        self.assertEqual(build.call_count, 2)
+        with patch.object(
+            install,
+            "verify_python",
+            side_effect=native.PreparationError("private_python_ssl_runtime_mismatch"),
+        ):
+            install.prepare(self.make_plan(), self.commands)
+        self.assertEqual(build.call_count, 3)
+        self.commands.arch_versions["openssl-3"] = "4.0.0-1"
+        with self.assertRaisesRegex(native.PreparationError, "invalid_arch_openssl"):
+            self.make_plan()
+
+    def test_arch_openssl_malformed_or_unsupported(self):
+        for version in ("", "4", "4.1.1bad-1", "5.0.0-1", "3.1-1"):
+            with (
+                self.subTest(version=version),
+                self.assertRaises(native.PreparationError),
+            ):
+                native.arch_openssl(version)
+        self.assertEqual(native.arch_openssl("1:4.1.1-2"), "4.1.1")
+
+    def test_ubuntu_python_keeps_default_configuration(self):
+        for release in ("24.04", "26.04"):
+            with patch.object(
+                native, "host", return_value={"id": "ubuntu", "version": release}
+            ):
+                packages = self.make_plan()["payload"]["python_ssl"]
+                self.assertEqual(packages, {"libssl-dev": "1.0"})
+                self.assertIs(
+                    install.python_configure(self.commands, packages), self.commands
+                )
+
+    def test_openssl_compatibility_inputs_and_isolation(self):
+        packages = {"openssl": "4.1.1-1"}
+        default = {"openssl": "3.5.10-1"}
+        self.assertIs(install.python_configure(self.commands, default), self.commands)
+        packages["openssl-3"] = "3.5.10-1"
+        with patch.object(Path, "is_file", return_value=False):
+            with self.assertRaisesRegex(native.PreparationError, "headers_missing"):
+                install.python_configure(self.commands, packages)
+        with (
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(Path, "resolve", return_value=Path("/usr/lib/libssl.so.4")),
+            self.assertRaisesRegex(native.PreparationError, "library_mismatch"),
+        ):
+            install.python_configure(self.commands, packages)
+        with (
+            patch.object(Path, "is_file", side_effect=[True, True, True, False]),
+            self.assertRaisesRegex(native.PreparationError, "library_mismatch"),
+        ):
+            install.python_configure(self.commands, packages)
+        ambient = dict(PKG_CONFIG_PATH="bad", CPPFLAGS="bad", LDFLAGS="bad")
+        with patch.dict(os.environ, ambient):
+            commands = native.Commands()
+        flags = b"-I/usr/include/openssl-3 -L/usr/lib/openssl-3 -lssl -lcrypto"
+        with (
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(
+                Path,
+                "resolve",
+                autospec=True,
+                side_effect=lambda p: Path("/usr/lib") / (p.name + ".3"),
+            ),
+            patch.object(
+                commands,
+                "query",
+                side_effect=[b"3.5.10\n" * 3, flags, b"3.5.10\n3.5.10\n4.1.1", flags],
+            ),
+        ):
+            configured = install.python_configure(commands, packages)
+            self.assertEqual(
+                configured.env,
+                {**commands.env, "PKG_CONFIG_PATH": "/usr/lib/openssl-3/pkgconfig"},
+            )
+            self.assertFalse(set(ambient) & commands.env.keys())
+            with self.assertRaisesRegex(native.PreparationError, "metadata_mismatch"):
+                install.python_configure(commands, packages)
+
+    def test_direct_script_preserves_installer_diagnostic(self):
+        output = io.StringIO()
+        with (
+            patch.object(
+                sys, "argv", ["native.py", "prepare", "--refresh", "--profile", "core"]
+            ),
+            patch.object(sys, "dont_write_bytecode", True),
+            patch.object(sys, "path", sys.path.copy()),
+            patch("sys.stdout", output),
+            patch.object(
+                install,
+                "refresh_metadata",
+                side_effect=native.PreparationError(
+                    "arch_requires_separate_full_system_maintenance"
+                ),
+            ),
+            self.assertRaises(SystemExit) as result,
+        ):
+            runpy.run_path(str(ROOT / "tools/codex/native.py"), run_name="__main__")
+        self.assertEqual(result.exception.code, 2)
+        self.assertEqual(
+            json.loads(output.getvalue()),
+            {
+                "ok": False,
+                "qualification_evidence": False,
+                "error": "arch_requires_separate_full_system_maintenance",
+            },
+        )
+
+    def test_python_failure_receipt_and_retry(self):
+        build = self.fake_preparation()
+        build.side_effect = native.PreparationError("private_python_compilation_failed")
+        with self.assertRaisesRegex(native.PreparationError, "compilation_failed"):
+            install.prepare(self.make_plan(), self.commands)
+        base = self.home / ".local/linura-tools/native"
+        failed = json.loads((base / "last-run.json").read_text())
+        self.assertEqual(failed["phase"], "user_tools")
+        self.assertEqual(failed["error"], "private_python_compilation_failed")
+        self.assertEqual(failed["status"], "failed_reobserve_required")
+        self.assertFalse((base / "user-tools.json").exists())
+        build.side_effect = fake_python
+        self.assertEqual(
+            install.prepare(self.make_plan(), self.commands)["status"], "ready"
+        )
+        self.assertEqual(len(list((base / "generations").iterdir())), 2)
+        self.assertEqual(
+            json.loads(next((base / "history").glob("*.json")).read_text()), failed
+        )
+
+    def test_private_build_closed_failure_codes(self):
+        pins = native.tool_pins(ROOT / "tools/codex/versions.env")
+        stages = ("download", "configure", "compilation", "installation")
+        for index, stage in enumerate(stages):
+            with (
+                self.subTest(stage=stage),
+                patch.object(install, "extract_archive", return_value=self.home),
+                patch.object(install, "verify_python"),
+                patch.object(
+                    self.commands,
+                    "effect",
+                    side_effect=[None] * index
+                    + [native.PreparationError("command_timeout")],
+                ),
+                patch.object(native, "read_regular", return_value=b"fixture"),
+                self.assertRaisesRegex(
+                    native.PreparationError, f"private_python_{stage}_failed"
+                ),
+            ):
+                pins["NATIVE_PYTHON_SHA256"] = hashlib.sha256(b"fixture").hexdigest()
+                install.build_python(self.commands, self.home, pins, self.commands, "")
+
+    def test_unavailable_compat_package_stops_planning(self):
+        with (
+            patch.object(native, "host", return_value={"id": "arch"}),
+            patch.object(native, "repository_state", return_value="a" * 64),
+            patch.object(self.commands, "query", wraps=self.commands.query) as query,
+        ):
+            self.commands.arch_versions["openssl"] = "4.1.1-1"
+
+            def unavailable(args, **kwargs):
+                if args[-1] == "openssl-3":
+                    raise native.PreparationError("native_query_failed")
+                return native.Commands.query(self.commands, args, **kwargs)
+
+            query.side_effect = unavailable
+            with self.assertRaisesRegex(native.PreparationError, "package_unavailable"):
+                self.make_plan()
+            self.assertFalse(self.commands.effects)
+
+    def test_python_probe_detects_wrong_ssl_and_missing_modules(self):
+        binary = Path(sys.executable)
+        release = ".".join(map(str, sys.version_info[:3]))
+        with self.assertRaisesRegex(native.PreparationError, "ssl_runtime_mismatch"):
+            install.verify_python(native.Commands(), binary, release, "3.999.999")
+        with self.assertRaisesRegex(native.PreparationError, "modules_missing"):
+            install.verify_python(native.Commands(), binary, "invalid", "")
 
     def test_arch_pending_upgrade_fails_before_effects(self):
         self.commands.pending_upgrade = True
