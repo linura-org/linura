@@ -304,6 +304,51 @@ impl NetworkLink {
     }
 }
 
+/// Own the exact registration and kernel link until the native attempt ends.
+/// It cannot be cloned, serialized or converted to effect authorization.
+#[must_use = "dropping the registration cancels this exact credential scope"]
+pub struct ArmedNetworkCredential<'a> {
+    channel: &'a NativeSessionChannel,
+    network: NativeNetworkSubjectRequest,
+    original: NativeNetworkSubjectCorrelation,
+    link: NetworkLink,
+    pending: bool,
+}
+
+impl std::fmt::Debug for ArmedNetworkCredential<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ArmedNetworkCredential")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ArmedNetworkCredential<'_> {
+    pub fn revalidate(&self) -> Result<(), String> {
+        self.link.check(&self.network.device)?;
+        if self
+            .channel
+            .observe_original_network_subject(&self.network)?
+            != self.original
+        {
+            return Err("original network subject changed while armed".into());
+        }
+        self.link.check(&self.network.device)
+    }
+
+    pub fn cancel(mut self) -> Result<(), String> {
+        self.pending = false;
+        self.channel.cancel_original_network_agent(&self.network)
+    }
+}
+
+impl Drop for ArmedNetworkCredential<'_> {
+    fn drop(&mut self) {
+        if self.pending {
+            let _ = self.channel.cancel_original_network_agent(&self.network);
+        }
+    }
+}
+
 impl NativeSessionChannel {
     fn arm_original_network_agent(
         &self,
@@ -572,7 +617,7 @@ impl NativeSessionChannel {
         network: &NativeNetworkSubjectRequest,
         approval: &NativeApprovalRequest,
         budget: Duration,
-    ) -> Result<(), String> {
+    ) -> Result<ArmedNetworkCredential<'_>, String> {
         self.require_role(NativeSessionRole::Control)?;
         network.bind_original_approval(approval)?;
         network.origin.live()?;
@@ -618,15 +663,15 @@ impl NativeSessionChannel {
             let _ = self.cancel_original_network_agent(network);
             return Err("native original NetworkManager SecretAgent registration failed".into());
         }
-        if self.observe_original_network_subject(network).as_ref() != Ok(&original)
-            || link.check(&network.device).is_err()
-        {
-            // A registered agent is NOT authorization. Revoke on any late
-            // session, owner, device or profile change. No replay after ambiguity.
-            let _ = self.cancel_original_network_agent(network);
-            return Err("native network identity changed after agent registration".into());
-        }
-        Ok(())
+        let armed = ArmedNetworkCredential {
+            channel: self,
+            network: network.clone(),
+            original,
+            link,
+            pending: true,
+        };
+        armed.revalidate()?;
+        Ok(armed)
     }
 
     /// Read-only original subject correlation. This method has no Polkit

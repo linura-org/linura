@@ -194,6 +194,7 @@ fn assess_fixture(
             observation,
             source: &native(operation, plan.resource.as_str()),
             device,
+            access_point: None,
             saved_profile: None,
         },
         NetworkReadWindow {
@@ -656,6 +657,7 @@ fn sample<'a>(
         source,
         observation,
         device: None,
+        access_point: None,
         saved_profile: None,
     }
 }
@@ -968,6 +970,78 @@ fn profile_removal_requires_exact_revision_and_exclusive_ownership() {
 }
 
 #[test]
+fn join_requires_its_own_access_point_source_and_generation() {
+    let op = NetworkOperation::WifiJoin;
+    let resource = "networkmanager:profile:9";
+    let p = plan(op, resource, "true");
+    let ap = checked(NetworkAccessPointId::new(
+        device(),
+        checked(NetworkObjectId::from_path(
+            NetworkObjectKind::AccessPoint,
+            "/org/freedesktop/NetworkManager/AccessPoint/6",
+        )),
+        7,
+    ));
+    let revision = profile();
+    let target = NetworkTarget::WifiJoin {
+        access_point: &ap,
+        profile: &revision,
+    };
+    let mut sample = native(NetworkOperation::WifiScan, "networkmanager:ap:wlan0:6");
+    sample.sequence = 7;
+    sample.attributes.extend([
+        (
+            "object_path".into(),
+            ObservedValue::Text(ap.object().native_path()),
+        ),
+        (
+            "device_path".into(),
+            ObservedValue::Text(ap.device().object().native_path()),
+        ),
+        ("ssid_present".into(), ObservedValue::Bool(true)),
+        ("mode".into(), ObservedValue::U64(2)),
+    ]);
+    let review = |access_point: Option<&ObservationEnvelope>| {
+        assess_network_candidate(
+            &principal(),
+            &p,
+            op,
+            target,
+            NetworkEvidence {
+                access_point,
+                source: &native(op, resource),
+                observation: &observation(),
+                device: Some(&device_sample()),
+                saved_profile: None,
+            },
+            window(&epoch()),
+            safe_impact(),
+        )
+    };
+    assert_eq!(
+        checked(review(Some(&sample))).disposition(),
+        NetworkReviewDisposition::AwaitingSeparateNativeQualification
+    );
+    assert!(review(None).is_err());
+    assert!(
+        expected_resource(
+            op,
+            NetworkTarget::Profile {
+                device: Some(ap.device()),
+                profile: &revision
+            }
+        )
+        .is_err()
+    );
+    assert!(expected_resource(NetworkOperation::ConnectionActivate, target).is_err());
+    sample.sequence += 1;
+    assert!(review(Some(&sample)).is_err());
+    sample.sequence -= 1;
+    sample.attributes.remove("device_path");
+    assert!(review(Some(&sample)).is_err());
+}
+
+#[test]
 fn deactivation_binds_the_saved_profile_and_active_device_together() {
     let op = NetworkOperation::ConnectionDeactivate;
     let resource = "networkmanager:active:11";
@@ -1007,6 +1081,7 @@ fn deactivation_binds_the_saved_profile_and_active_device_together() {
                 source: &source,
                 observation: &observation(),
                 device: Some(&device_sample()),
+                access_point: None,
                 saved_profile: Some(saved),
             },
             window(&epoch()),
@@ -1044,6 +1119,7 @@ fn deactivation_binds_the_saved_profile_and_active_device_together() {
                 source,
                 observation: &checked(NetworkObservationId::new(epoch(), 7, 11_000)),
                 device: Some(&link),
+                access_point: None,
                 saved_profile: Some(&later_saved),
             },
             window(&epoch()),

@@ -68,4 +68,5 @@ pub fn display_request(
 /// Original-session ports gated on registration and physical qualification.
 pub mod backlight_handoff;
 pub mod display_approval;
+pub mod network_join;
 pub mod original_user_backlight;

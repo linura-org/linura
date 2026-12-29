@@ -363,6 +363,35 @@ if(BUILD_TESTING)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 20
     )
 
+    # S18-7 fixed native activation/deactivation method encoder does NOT
+    # transmit. Keep its negative-target/wire regression independently
+    # testable without a real NetworkManager daemon or a privileged session.
+    add_executable(linura-security-owner-connection-method-tests
+        tests/native_connection_method.cpp
+        native_connection_method.cpp native_connection_method.h)
+    target_link_libraries(linura-security-owner-connection-method-tests PRIVATE
+        linura-security-owner-mechanisms)
+    target_compile_options(linura-security-owner-connection-method-tests PRIVATE
+        -UNDEBUG -Wall -Wextra -Wpedantic -Werror
+    )
+    add_test(NAME security-owner-connection-method-contract
+        COMMAND linura-security-owner-connection-method-tests)
+    set_tests_properties(security-owner-connection-method-contract PROPERTIES TIMEOUT 20)
+
+    # Keep the draft sender out of the protected owner. Only a separately
+    # attested original-user worker may eventually dispatch a join.
+    add_executable(linura-security-owner-connection-dispatch-tests
+        tests/native_connection_dispatch.cpp
+        native_connection_method.cpp native_connection_method.h
+        native_connection_dispatch.cpp native_connection_dispatch.h)
+    target_link_libraries(linura-security-owner-connection-dispatch-tests PRIVATE
+        linura-security-owner-input)
+    target_compile_options(linura-security-owner-connection-dispatch-tests PRIVATE
+        -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME security-owner-connection-dispatch-contract
+        COMMAND linura-security-owner-connection-dispatch-tests)
+    set_tests_properties(security-owner-connection-dispatch-contract PROPERTIES TIMEOUT 20)
+
     # S18-4 protected input component remains independently testable. The
     # native SecretAgent has a separate on-wire contract and scope suite.
     add_executable(linura-security-owner-network-credentials-tests
@@ -495,6 +524,8 @@ if(BUILD_TESTING)
     set_tests_properties(security-owner-launch-wire-boundary PROPERTIES TIMEOUT 20)
 
     find_program(LINURA_TEST_DBUS_DAEMON dbus-daemon REQUIRED)
+    target_compile_definitions(linura-security-owner-connection-dispatch-tests PRIVATE
+        LINURA_TEST_DBUS_DAEMON="${LINURA_TEST_DBUS_DAEMON}")
     add_executable(linura-security-owner-display-startup-reply-tests tests/native_display_startup_reply.cpp)
     target_link_libraries(linura-security-owner-display-startup-reply-tests PRIVATE linura-security-owner-mechanisms)
     target_compile_definitions(linura-security-owner-display-startup-reply-tests PRIVATE

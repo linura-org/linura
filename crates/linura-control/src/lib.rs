@@ -22,6 +22,7 @@ mod backlight_display;
 pub use backlight_display::BacklightDisplayReview;
 #[cfg(feature = "s21-backlight-storage-fixture")]
 pub use managed_lifecycle::qualify_backlight_storage;
+pub mod connection_lifecycle;
 mod display_checkpoint;
 mod display_finalization_intent;
 mod display_finalization_plan;

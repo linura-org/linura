@@ -17,6 +17,8 @@ pub struct NetworkEvidence<'a> {
     pub device: Option<&'a ObservationEnvelope>,
     /// Deactivation must also bind the full current saved profile revision.
     pub saved_profile: Option<&'a ObservationEnvelope>,
+    /// Independent, sequence-bound native AP envelope for Wi-Fi joins only.
+    pub access_point: Option<&'a ObservationEnvelope>,
 }
 
 impl std::fmt::Debug for NetworkEvidence<'_> {
@@ -134,9 +136,14 @@ fn checked_device(
 
 impl<'a> NetworkEvidence<'a> {
     fn samples(self) -> impl Iterator<Item = &'a ObservationEnvelope> {
-        [Some(self.source), self.device, self.saved_profile]
-            .into_iter()
-            .flatten()
+        [
+            Some(self.source),
+            self.device,
+            self.saved_profile,
+            self.access_point,
+        ]
+        .into_iter()
+        .flatten()
     }
 
     pub(super) fn latest_timestamp(self) -> u64 {
@@ -199,7 +206,34 @@ impl<'a> NetworkEvidence<'a> {
             (NetworkTarget::Activation(_), _) | (_, Some(_)) => return Err(InvalidObservation),
             (_, None) => {}
         }
+        match (target, self.access_point) {
+            (NetworkTarget::WifiJoin { access_point, .. }, Some(ap)) => {
+                let d = access_point.device();
+                native(
+                    ap,
+                    &format!(
+                        "networkmanager:ap:{}:{}",
+                        d.interface().as_str(),
+                        access_point.object().sequence()
+                    ),
+                    NetworkOperation::WifiScan.observation_capability(),
+                    window,
+                )?;
+                if !text(ap, "object_path", &access_point.object().native_path())
+                    || !text(ap, "device_path", &d.object().native_path())
+                    || ap.attributes.get("ssid_present") != Some(&ObservedValue::Bool(true))
+                    || ap.attributes.get("mode") != Some(&ObservedValue::U64(2))
+                {
+                    return Err(NetworkReviewError::TargetMismatch);
+                }
+            }
+            (NetworkTarget::WifiJoin { .. }, None) | (_, Some(_)) => {
+                return Err(InvalidObservation);
+            }
+            (_, None) => {}
+        }
         let device = match target {
+            NetworkTarget::WifiJoin { access_point, .. } => Some(access_point.device()),
             NetworkTarget::WifiDevice(d) => Some(d),
             NetworkTarget::Profile { device, .. } => device,
             NetworkTarget::Activation(active) => Some(active.device()),
@@ -252,7 +286,9 @@ impl<'a> NetworkEvidence<'a> {
                 // A scan request is an edge, not the state of the last scan.
                 Ok(false)
             }
-            NetworkTarget::Profile { profile, .. } if matches_profile(source, profile) => {
+            NetworkTarget::Profile { profile, .. } | NetworkTarget::WifiJoin { profile, .. }
+                if matches_profile(source, profile) =>
+            {
                 // Presence contradicts removal. Activation additionally requires
                 // an explicit inactive-on-device impact check before review.
                 Ok(false)
@@ -339,6 +375,7 @@ impl NetworkAuthorityAssessment {
             (Some(original.source), Some(fresh.source)),
             (original.device, fresh.device),
             (original.saved_profile, fresh.saved_profile),
+            (original.access_point, fresh.access_point),
         ] {
             match (old, new) {
                 (Some(a), Some(b))

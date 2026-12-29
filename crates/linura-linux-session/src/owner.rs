@@ -16,7 +16,8 @@ mod polkit;
 mod sleep_fence;
 
 pub use network_credential::{
-    NativeNetworkOrigin, NativeNetworkSubjectCorrelation, NativeNetworkSubjectRequest,
+    ArmedNetworkCredential, NativeNetworkOrigin, NativeNetworkSubjectCorrelation,
+    NativeNetworkSubjectRequest,
 };
 
 use std::collections::HashMap;

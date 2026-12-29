@@ -290,7 +290,7 @@ fn bounded_unique(
     Ok(paths)
 }
 
-fn ip_row(
+pub(super) fn ip_row(
     values: &HashMap<String, OwnedVariant>,
     family: u8,
     is_route: bool,
@@ -674,7 +674,7 @@ impl NetworkSnapshot<'_> {
         )
     }
 
-    fn wireless_index(
+    pub(super) fn wireless_index(
         &self,
         owner: &str,
         device: &OwnedObjectPath,
@@ -690,7 +690,10 @@ impl NetworkSnapshot<'_> {
         native_index(paths, NetworkObjectKind::AccessPoint, MAX_ACCESS_POINTS)
     }
 
-    fn active_index(&self, owner: &str) -> Result<BTreeMap<u64, OwnedObjectPath>, ProviderError> {
+    pub(super) fn active_index(
+        &self,
+        owner: &str,
+    ) -> Result<BTreeMap<u64, OwnedObjectPath>, ProviderError> {
         let props = bounded_props(self, owner, NM_PATH, NM_INTERFACE)?;
         let paths: Vec<OwnedObjectPath> = snapshot_property(&props, "ActiveConnections")?;
         native_index(
@@ -700,7 +703,10 @@ impl NetworkSnapshot<'_> {
         )
     }
 
-    fn profile_index(&self, owner: &str) -> Result<BTreeMap<u64, OwnedObjectPath>, ProviderError> {
+    pub(super) fn profile_index(
+        &self,
+        owner: &str,
+    ) -> Result<BTreeMap<u64, OwnedObjectPath>, ProviderError> {
         let reply = self.read(
             owner,
             NM_SETTINGS_PATH,
@@ -735,11 +741,23 @@ impl NetworkSnapshot<'_> {
         Ok(version)
     }
 
-    fn profile_revision(
+    pub(super) fn profile_revision(
         &self,
         epoch: &NetworkManagerEpoch,
         path: &OwnedObjectPath,
         old_properties: &HashMap<String, OwnedVariant>,
+    ) -> Result<NetworkProfileRevision, ProviderError> {
+        self.checked_profile_revision(epoch, path, old_properties, |_| Ok(()))
+    }
+
+    pub(super) fn checked_profile_revision(
+        &self,
+        epoch: &NetworkManagerEpoch,
+        path: &OwnedObjectPath,
+        old_properties: &HashMap<String, OwnedVariant>,
+        validate: impl FnOnce(
+            &HashMap<String, HashMap<String, OwnedVariant>>,
+        ) -> Result<(), ProviderError>,
     ) -> Result<NetworkProfileRevision, ProviderError> {
         let owner = epoch.owner().as_str();
         let before = Self::profile_version(old_properties)?;
@@ -759,6 +777,7 @@ impl NetworkSnapshot<'_> {
             .map(|(name, NativeMap(fields))| (name, fields))
             .collect();
         let (uuid, fingerprint) = profile_fingerprint(&settings)?;
+        validate(&settings)?;
         let new_properties = bounded_props(self, owner, path.as_str(), NM_PROFILE_INTERFACE)?;
         let old_unsaved: bool = snapshot_property(old_properties, "Unsaved")?;
         let new_unsaved: bool = snapshot_property(&new_properties, "Unsaved")?;
