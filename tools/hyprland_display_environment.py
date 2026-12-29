@@ -293,16 +293,10 @@ def main() -> None:
     subprocess.run(
         [
             "ssh",
+            "-F",
+            str(args.ssh_key) + ".config",
             "-i",
             str(args.ssh_key),
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "StrictHostKeyChecking=no",
-            "-o",
-            "UserKnownHostsFile=/dev/null",
-            "-o",
-            "ConnectTimeout=3",
             "-p",
             "2223",
             "linura@127.0.0.1",

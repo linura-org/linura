@@ -1710,3 +1710,12 @@ replacement or changed recovery evidence invalidates approval. Control reconstru
 level from a journal companion whose digest must match the signed
 precondition. The restart verifier receives no execution port. No generation has an accepted calibration or independent
 recovery probe in the production catalog.
+
+## Disposable guest transport
+
+A loopback port may belong to a different process. The prepared substrate
+builder and interactive launcher bind SSH to the guest public key obtained
+from a private QEMU UART before sending inputs. The host account, QEMU,
+verified boot inputs and guarded run directory remain trusted. A missing
+or mismatched key stops provisioning. See [ADR 0054](adr/0054-disposable-guest-ssh.md)
+for scope and residual risk.

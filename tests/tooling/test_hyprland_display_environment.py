@@ -230,6 +230,7 @@ else:raise AssertionError('unexpected fixture command')
         assert call is not None
         command = call.args[0]
         self.assertEqual(command[0], "ssh")
+        self.assertEqual(command[1:3], ["-F", "/private/guest-key.config"])
         self.assertIn("linura@127.0.0.1", command)
         self.assertIn("2223", command)
         self.assertEqual(command[-2:], ["bash", "-s"])
