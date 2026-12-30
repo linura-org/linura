@@ -74,6 +74,9 @@ A QualificationEnvironment may later inform a PlatformProfile, but promotion req
 
 Domain maturity D0–D7 and profile/environment qualification answer different questions. A domain capability can be mature in implementation while remaining unqualified on a specific PlatformProfile or QualificationEnvironment.
 
+Use the [resource qualification plan](resource-qualification.md) for capacity
+claims within these scopes. A fixture allocation alone establishes no minimum.
+
 ## Class-specific qualification concerns
 
 ### Workstation

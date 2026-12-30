@@ -16,6 +16,16 @@ Linura changes host state **and** interprets user intent, so correctness require
 10. Profile/hardware/support matrices — required only when a release actually claims a platform/machine/hardware boundary.
 11. Supply-chain/release verification — SBOM, checksums, provenance/attestations, byte reproduction and published-asset verification.
 
+For [resource experiments](resource-qualification.md), keep the prescribed
+A/B/C lanes intact. For example, the S21 display and interactive launchers
+require 4 vCPUs and 6144 MiB. Use separately identified diagnostic variants
+for constrained automated or interactive guests. Preserve real operator and
+maintained physical evidence where required. Optional external fixture services
+such as Linura Lab may supply observations. Product runners, acceptance,
+independent verification and release decisions remain here.
+
+For a proposed upgrade guarantee, use the [service continuity experiments](resource-qualification.md#service-continuity-experiments) to distinguish availability to new clients, survival of active work and correct recovery. Retain the independently observed failures alongside timing results.
+
 ## Required negative paths for managed mutation
 
 Mutation work is incomplete without coverage appropriate to the capability for:

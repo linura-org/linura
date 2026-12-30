@@ -119,6 +119,7 @@ These documents are **non-normative**. They explain how Linura relates to neighb
 - [Installer and bootstrap](installer-bootstrap.md)
 - [Migrations](migrations.md)
 - [Managed configuration and drift](managed-configuration.md)
+- [Resource qualification proposal](resource-qualification.md)
 - [Hardware validation](hardware-validation.md)
 - [Disposable VM acceptance](vm-acceptance.md)
 - [Visual and interaction testing](visual-testing.md)

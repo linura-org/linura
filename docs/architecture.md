@@ -329,6 +329,23 @@ Dependencies point inward. UI, Library adapters and agents do not import privile
 
 The v0.6 `linura-authorityd` runtime is therefore a composition boundary, not a new semantic layer. Its `main.rs` is intentionally small; its runtime/systemd adapter modules wire inward Control contracts to concrete observation/persistence/executor infrastructure.
 
+## Resource constraints and recovery (design target)
+
+Design for the smallest target that can complete each declared workload safely.
+[Resource qualification](resource-qualification.md) separates target requirements
+from the capacity needed to build, run and observe a test. The same authority
+rules apply at every operating point.
+
+Control owns admission and bounded concurrency across providers. Its decisions
+use fresh observations through the existing observation and compatibility path.
+Protect capacity for verification, audit, reconciliation and local recovery before
+admitting optional work. If a required precondition becomes uncertain, stop new
+dependent mutations. More available resources may increase useful concurrency
+within policy. They cannot increase authority. Optional predictions remain
+advisory and local recovery must work without them.
+
+For optional [diagnostic workloads](resource-qualification.md#diagnostic-workloads), measure the impact on concurrent foreground work and recovery. Use the existing observation and accounting paths. Report estimated and measured cost separately, including uncertainty and incomplete observations. Missing measurements cannot justify higher admission limits.
+
 ## Persistence boundary
 
 The v0.6 authority path has real local durable SQLite/WAL state for authority transactions, request identity/binding, recovery and audit/integrity evidence. That database is authoritative for Linura's durable control records, **not** for current Linux machine state.

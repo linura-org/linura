@@ -396,6 +396,27 @@ The canonical target classes are `workstation`, `server` and `edge`, as defined 
 
 Declaring a target class does not claim that any profile in that class is currently supported. Exact support comes only from release-qualified machine/platform profiles and evidence.
 
+### Resource qualification across machine classes
+
+Apply the [measurement plan](resource-qualification.md) within existing
+hardware and resilience work. The sequence below changes no milestone,
+slice dependency, approved guest or support claim.
+
+1. **Characterize.** Use existing case inventories to establish typical cost
+   and a bounded diagnostic sweep. Start with workstation display recovery.
+   Record the smallest tested configurations, failures and unknowns.
+2. **Qualify the claimed scope.** Translate the Stable resource-bounds
+   requirement into reviewed per-workload budgets. Confirm minimum and typical
+   behavior, overload safety, recovery and soak on the required evidence tier
+   before claiming the corresponding support.
+3. **Extend by evidence.** Reapply the method to server, edge and larger
+   workloads as each is proposed. Compare scaling and optional adaptive
+   behavior against a fixed baseline before adopting an optimization.
+
+For services that later claim [continuity during replacement](resource-qualification.md#service-continuity-experiments), qualify the resource floor during overlap and recovery as well as steady operation. Apply this only to the proposed service and mode. Existing workstation scenarios and evidence tiers stay unchanged.
+
+When a domain proposes [diagnostic workloads](resource-qualification.md#diagnostic-workloads), establish the foreground baseline first, then qualify concurrent investigation, cancellation and recovery on the same profile. Evaluate cost predictions separately from correctness and resource isolation. Repeat for each proposed provider combination before extending a claim.
+
 ## Domain maturity levels
 
 System domains use a capability maturity scale independent of release numbering:
