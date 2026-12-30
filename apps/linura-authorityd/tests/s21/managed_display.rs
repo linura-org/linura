@@ -47,6 +47,7 @@ fn original_probe_overlaps(
 #[derive(Debug, Default)]
 struct Machine {
     checked_history_reads: usize,
+    provider_reads: usize,
     original_intent_sync_fault: Option<bool>,
     original_intent_synced_at: Option<u64>,
     original_intent_layout_samples: Vec<u64>,
@@ -478,14 +479,14 @@ impl Observer for LiveFixtureObserver {
         resource: &ResourceId,
         capability: &CapabilityId,
     ) -> Result<ObservationEnvelope, ProviderError> {
-        assert_eq!(
-            self.machine
-                .lock()
-                .unwrap_or_else(|_| unreachable!())
-                .checked_history_reads,
-            0,
-            "history snapshot crossed an observation boundary"
-        );
+        {
+            let mut machine = self.machine.lock().unwrap_or_else(|_| unreachable!());
+            assert_eq!(
+                machine.checked_history_reads, 0,
+                "history snapshot crossed an observation boundary"
+            );
+            machine.provider_reads += 1;
+        }
         if matches!(
             capability.as_str(),
             linura_observation::DISPLAY_OUTPUTS_CAPABILITY

@@ -141,6 +141,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             terminal_request,
             expected_spend,
             inherited_expiry,
+            true,
         )?;
         let terminal = &inspection.context;
         let principal_id = PrincipalId::new(principal.as_str()).map_err(|_| invalid())?;
@@ -250,7 +251,7 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         principal: AuthenticatedPrincipal,
         terminal_request: &RequestId,
     ) -> Result<OriginalDisplayNativeHandoffInspection, ManagedLifecycleError> {
-        self.inspect_native_handoff_inner(principal, terminal_request, None, None)
+        self.inspect_native_handoff_inner(principal, terminal_request, None, None, false)
     }
 
     fn inspect_native_handoff_inner(
@@ -259,10 +260,11 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
         terminal_request: &RequestId,
         expected_spend: Option<&NativeReleaseSpendPrepared>,
         inherited_expiry: Option<u64>,
+        verifying: bool,
     ) -> Result<OriginalDisplayNativeHandoffInspection, ManagedLifecycleError> {
         // Authenticate all immutable history before probing any current source.
         let principal_id = PrincipalId::new(principal.as_str()).map_err(|_| invalid())?;
-        let (terminal, history, anchors) = {
+        let (terminal, history, anchors, expiry) = {
             let checked = self.checked_display_history()?;
             let terminal =
                 self.terminal_context_from_checked(&principal, terminal_request, &checked)?;
@@ -274,7 +276,27 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
                 &checked,
             )?;
             let anchors = self.native_handoff_anchors(&principal_id, &terminal)?;
-            (terminal, history, anchors)
+            // Never launch a late verification probe for an already expired
+            // first frame. A separate current inspection may still compare it.
+            let deadline = if verifying {
+                NativeHandoffVerified::verification_deadline(
+                    checked.journal,
+                    &principal_id,
+                    &terminal.request,
+                    &terminal.snapshot,
+                    terminal
+                        .receipt
+                        .dispatch_digest
+                        .as_deref()
+                        .ok_or_else(invalid)?,
+                    &anchors.spent,
+                    now_ms()?,
+                )?
+            } else {
+                anchors.spent.expiry()
+            };
+            let expiry = inherited_expiry.unwrap_or(deadline).min(deadline);
+            (terminal, history, anchors, expiry)
         };
         if expected_spend.is_some_and(|expected| expected != &anchors.spent) {
             return Err(unavailable_at("exact spent record readback"));
@@ -283,9 +305,6 @@ impl<S: TransactionStore> ManagedLifecycleControl<S> {
             .map_err(|_| invalid())?;
         let restoration = material.restoration();
         let scope = material.recovery_scope().map_err(|_| invalid())?;
-        let expiry = inherited_expiry
-            .unwrap_or(anchors.spent.expiry())
-            .min(anchors.spent.expiry());
         if material.terminal_link() != history.link.digest().hex()
             || material.restoration_text() != history.restoration.desired_state["restore_original"]
             || Some(material.restoration_dispatch())
