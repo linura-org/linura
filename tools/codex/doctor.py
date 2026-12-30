@@ -177,13 +177,20 @@ def pinned_python_ready(tool_root: Path, env: dict[str, str], major_minor: str) 
             return False
     except (OSError, RuntimeError):
         return False
+    ssl_check = ""
+    if target.is_relative_to(tool_root / "native/generations"):
+        ssl_check = (
+            "import ssl,_hashlib,_ssl; "
+            "assert ssl.OPENSSL_VERSION_INFO[0] == _ssl._OPENSSL_API_VERSION[0] == 3; "
+        )
     result = probe(
         [
             str(selected),
             "-I",
             "-S",
             "-c",
-            "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')",
+            ssl_check
+            + "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')",
         ],
         env,
     )
