@@ -28,3 +28,5 @@ When workflow execution is activated:
 - resources, permissions and causal ownership participate in the same system graph, provenance and retirement analysis as other managed capabilities.
 
 A workflow engine must never become a generic shell runner or a way to bundle several low-level effects into one opaque authority grant.
+
+[ADR 0056](adr/0056-adaptive-compute-and-execution-boundary.md) distinguishes declarative Linura workflow composition and typed effect semantics from general task scheduling. A future optional qualified Evolunor adapter may arrange ready computation steps, share pure results or propose bounded concurrency, but a workflow graph or scheduler completion cannot authorize a native operation, conceal a required observation dependency, or substitute for independent verification. Each effect remains classified and admitted by Control; unavailable advice must not prevent ordinary local operation or recovery.

@@ -35,6 +35,14 @@ Enterprise features extend the local control model; they do not replace it. A st
 - remote diagnostics with explicit user/admin policy;
 - update rings and rollback coordination.
 
+### Fleet coordination and local traffic
+
+A fleet ring selects eligible machines. Each host separately controls [local service replacement](adr/0056-adaptive-compute-and-execution-boundary.md#local-service-replacement). Track verified exposure and unknown exposure separately. Charge unreachable hosts and unresolved attempts against the worst permitted disruption in each affected failure domain. Count old sessions still serving vulnerable code. Before expanding, recheck the cohort revision and current headroom across overlapping rings. A stale approval cannot expand a newer wave. Pause expansion on stale inventory, lost contact or incomplete verification. Reconcile each host's original attempt on reconnect before issuing further changes. Local recovery remains available offline.
+
+## Optional compute pools
+
+A compute pool is not the fleet authority service or a new machine class. Under [ADR 0056](adr/0056-adaptive-compute-and-execution-boundary.md), an optional workload coordinator may discover scoped host offers, translate placement proposals, transfer authorized inputs/results and reconcile attempt/lease state. Local Control separately admits and enforces resources and effects; general scheduling/optimization is an optional qualified Evolunor integration, not a parallel enterprise scheduler. Partition, tenant separation, charge/budget authorization and local break-glass recovery must be independently qualified. Remote availability or a remote result receipt never establishes local machine truth.
+
 ## Non-negotiable properties
 
 - Remote authority is explicit and revocable.

@@ -17,6 +17,10 @@ Any stage may transition to `recovery-required` with an attributable reason. Upd
 
 Native package-manager recovery must remain possible even when `linurad`, the shell, or a model provider is unavailable.
 
+### Future service replacement during updates
+
+At restart assessment, identify services whose installed bytes differ from the running build. Use the [service replacement contract](adr/0056-adaptive-compute-and-execution-boundary.md#local-service-replacement) only for a separately qualified provider and build pair. Retain the last compatible recovery material through migration and restart verification. Report a deferred patch as pending while affected old code can still serve. A successful package transaction or routing change alone cannot prove remediation. This leaves the host update stages and release proof unchanged.
+
 ## Release claim and proof
 
 See [Release contracts, claims and evidence](release-contracts.md) and [Release engineering](release-engineering.md).

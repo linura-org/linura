@@ -299,6 +299,20 @@ D-Bus object paths, interfaces, signals, Unix file descriptors and wire values r
 
 Cached observations, context projections and retrieval/RAG may improve efficiency or reasoning, but they do not become current machine truth merely by being available. Retrieval cannot manufacture observed state or grant authority.
 
+## Adaptive execution and compute boundary (post-v1 strategic)
+
+[ADR 0056](adr/0056-adaptive-compute-and-execution-boundary.md) defines the proposed ownership and qualification boundary for adaptive execution. Linura owns local machine truth, resource admission, policy, execution identity, the native effect lifecycle and independent verification. It does not own a second general computation scheduler or incremental-execution engine.
+
+The context query plane may refine provider/resource dependency tracking, scoped observation and invalidation of derived projections and plans, and resource/deadline-aware probe prioritization. These optimizations must preserve authoritative observation validity, exact review binding and fresh independent verification. Missing dependencies or uncertain freshness require conservative re-observation. Provisional read-only work is bounded and cancellable; an effect must follow its registered operation class.
+
+For [diagnostic investigations](adr/0056-adaptive-compute-and-execution-boundary.md#diagnostic-investigations), domains describe questions and evidence requirements. Control evaluates admitted queries and returns scoped findings through the existing observation and [Explain](explainability.md) paths. Clients present available questions and distinguish observed facts from hypotheses. A deterministic local investigation must remain useful with every model disconnected.
+
+A future optional `linura-compute` subsystem owns workload and placement contracts, host offers, attempt/lease/fencing and transport/recovery semantics. An optional qualified Evolunor adapter may propose generic DAG readiness, incremental computation, critical-path scheduling and resource allocation; the proposal grants no native authority. Compute translates eligible placements into typed Control requests; each participating host independently admits/enforces/verifies its local allocation and effects. Portable isolated execution may use linura-substrate where qualified. Explicit placement or safe deferral remains possible without a scheduling engine; ordinary local Linura operation and recovery never depend on Compute, Evolunor, a model or cloud.
+
+For [local service replacement](adr/0056-adaptive-compute-and-execution-boundary.md#local-service-replacement), supervision manages process lifetime and native adapters handle operating-system resources. Control independently authorizes and verifies changes to routing, resource ownership, restart selection and retirement. An application defines its safe points and state compatibility. These responsibilities remain local even when a remote scheduler suggests a transition.
+
+This is a future architecture boundary, not a deployed runtime, a dependency on Evolunor's development branches, a new machine class or a milestone-support claim.
+
 ## Layering
 
 The practical dependency boundary is encoded in `contracts/layering.toml`; prose is explanatory and must not override that machine contract.
