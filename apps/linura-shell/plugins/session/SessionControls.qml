@@ -15,6 +15,43 @@ ColumnLayout {
         id: theme
     }
 
+    readonly property bool inputActive: visible && !!root.Window.window && root.Window.window.active
+    Shortcut {
+        sequence: "Ctrl+D"
+        enabled: root.inputActive && !root.controller.busy && !root.controller.hasPending
+        onActivated: displays.focusDisclosure()
+    }
+    Shortcut {
+        sequence: "Ctrl+P"
+        enabled: root.inputActive && !root.controller.busy && !root.controller.hasPending
+        onActivated: power.focusPreview()
+    }
+    Shortcut {
+        sequence: "Ctrl+R"
+        enabled: root.inputActive && recovery.visible && recovery.enabled
+        onActivated: recovery.forceActiveFocus(Qt.ShortcutFocusReason)
+    }
+
+    Connections {
+        target: root.Window.window
+        function onActiveChanged() {
+            if (root.Window.window && !root.Window.window.active)
+                root.controller.resetPresentation();
+        }
+        function onScreenChanged() {
+            if (root.inputActive)
+                root.controller.resetPresentation();
+        }
+    }
+
+    Connections {
+        target: root.controller
+        function onContextInvalidated() {
+            if (forgetDialog.opened)
+                forgetDialog.reject();
+        }
+    }
+
     LinuraDivider {
         Layout.fillWidth: true
     }
@@ -23,6 +60,15 @@ ColumnLayout {
         Layout.fillWidth: true
         text: qsTr("Session security")
         role: "title"
+        Accessible.name: text
+    }
+
+    LinuraText {
+        Layout.fillWidth: true
+        text: root.controller.hasPending ? qsTr("Ctrl+R focuses recovery.") : qsTr("Ctrl+D focuses displays. Ctrl+P focuses power.")
+        muted: true
+        role: "caption"
+        wrapMode: Text.Wrap
         Accessible.name: text
     }
 
@@ -37,7 +83,65 @@ ColumnLayout {
         Accessible.description: qsTr("Request a native purpose-bound confirmation and independently verified managed lock.")
     }
 
+    LinuraStatus {
+        Layout.fillWidth: true
+        visible: root.controller.busy || root.controller.hasPending
+        text: root.controller.busy ? qsTr("Checking with Control…") : qsTr("Recovery needs attention")
+        tone: root.controller.busy ? "accent" : "warning"
+    }
+
+    LinuraText {
+        Layout.fillWidth: true
+        text: root.controller.statusText
+        wrapMode: Text.WordWrap
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
+    }
+
+    LinuraText {
+        Layout.fillWidth: true
+        visible: root.controller.requestId.length > 0
+        text: qsTr("Retained request: %1").arg(root.controller.requestId)
+        role: "caption"
+        wrapMode: Text.WrapAnywhere
+        Accessible.name: text
+    }
+
+    LinuraButton {
+        id: recovery
+        objectName: "sessionRecovery"
+        Layout.fillWidth: true
+        visible: root.controller.hasPending
+        enabled: !root.controller.busy && root.controller.requestId.length > 0
+        text: qsTr("Check recovery — never repeat action")
+        onClicked: root.controller.recover()
+        onActiveFocusChanged: if (activeFocus)
+            root.focusEntered(this)
+        Accessible.name: text
+    }
+
+    LinuraButton {
+        id: forgetButton
+        Layout.fillWidth: true
+        visible: root.controller.hasPending
+        enabled: !root.controller.busy
+        text: qsTr("Forget local tracking…")
+        onClicked: forgetDialog.open()
+        onActiveFocusChanged: if (activeFocus)
+            root.focusEntered(this)
+        Accessible.name: text
+        Accessible.description: qsTr("Does not cancel a durable request, unlock the session, or release a native power fence.")
+    }
+
+    DisplayControls {
+        id: displays
+        Layout.fillWidth: true
+        controller: root.controller
+        onFocusEntered: item => root.focusEntered(item)
+    }
+
     Power.PowerControls {
+        id: power
         Layout.fillWidth: true
         controller: root.controller
         idleAdvisory: root.idleAdvisory
@@ -91,47 +195,6 @@ ColumnLayout {
         Accessible.role: Accessible.StaticText
         Accessible.name: text
         Accessible.description: qsTr("Read-only historical sleep diagnostics. Never proof that the computer is asleep or presently protected.")
-    }
-
-    LinuraText {
-        Layout.fillWidth: true
-        text: root.controller.statusText
-        wrapMode: Text.WordWrap
-        Accessible.role: Accessible.StaticText
-        Accessible.name: text
-    }
-
-    LinuraText {
-        Layout.fillWidth: true
-        visible: root.controller.requestId.length > 0
-        text: qsTr("Retained request: %1").arg(root.controller.requestId)
-        role: "caption"
-        wrapMode: Text.WrapAnywhere
-        Accessible.name: text
-    }
-
-    LinuraButton {
-        Layout.fillWidth: true
-        visible: root.controller.hasPending
-        enabled: !root.controller.busy && root.controller.requestId.length > 0
-        text: qsTr("Check recovery — never repeat action")
-        onClicked: root.controller.recover()
-        onActiveFocusChanged: if (activeFocus)
-            root.focusEntered(this)
-        Accessible.name: text
-    }
-
-    LinuraButton {
-        id: forgetButton
-        Layout.fillWidth: true
-        visible: root.controller.hasPending
-        enabled: !root.controller.busy
-        text: qsTr("Forget local tracking…")
-        onClicked: forgetDialog.open()
-        onActiveFocusChanged: if (activeFocus)
-            root.focusEntered(this)
-        Accessible.name: text
-        Accessible.description: qsTr("Does not cancel a durable request, unlock the session, or release a native power fence.")
     }
 
     LinuraDialog {

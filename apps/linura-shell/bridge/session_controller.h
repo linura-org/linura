@@ -4,6 +4,7 @@
 #include <QDBusMessage>
 #include <QObject>
 #include <QString>
+#include <QVariantList>
 #include <QtQml/qqmlregistration.h>
 
 #include <functional>
@@ -14,6 +15,9 @@ class SessionController : public QObject
 {
     Q_OBJECT
     QML_ELEMENT
+    Q_PROPERTY(QVariantList displayOutputs READ displayOutputs NOTIFY displayChanged)
+    Q_PROPERTY(QString displayStatus READ displayStatus NOTIFY displayChanged)
+    Q_PROPERTY(bool displayBusy READ displayBusy NOTIFY displayChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool hasPending READ hasPending NOTIFY changed)
     Q_PROPERTY(QString statusText READ statusText NOTIFY changed)
@@ -76,6 +80,22 @@ class SessionController : public QObject
     {
         return idlePreferenceStatus_;
     }
+    [[nodiscard]] QVariantList displayOutputs() const
+    {
+        return displayOutputs_;
+    }
+    [[nodiscard]] QString displayStatus() const
+    {
+        return displayStatus_;
+    }
+    [[nodiscard]] bool displayBusy() const
+    {
+        return displayBusy_;
+    }
+    Q_INVOKABLE void resetPresentation();
+    Q_INVOKABLE void refreshDisplays();
+    Q_INVOKABLE void inspectDisplayRequest(const QString &request);
+    Q_INVOKABLE void dismissDisplayReport();
     Q_INVOKABLE void refreshIdleAdvisoryPreference();
     Q_INVOKABLE void setIdleAdvisorySeconds(int seconds);
     // Read-only, bounded and coalesced. Never locks, enrolls, retries or sleeps.
@@ -89,6 +109,8 @@ class SessionController : public QObject
 
   signals:
     void changed();
+    void displayChanged();
+    void contextInvalidated();
     void nativeSleepStatusChanged();
     void nativeIdleStatusChanged();
     void idlePreferenceChanged();
@@ -100,6 +122,7 @@ class SessionController : public QObject
     enum RequestKind { LockRequest, TransitionRequest, ProtectiveSettingRequest };
     void call(const QString &method, const QVariantList &arguments,
               std::function<void(const QDBusMessage &)> finished, int timeoutMs = 100'000);
+    void queryDisplay(const QString &request);
     void convergeLock(Action action);
     void convergeTransition(Action action, const QString &lock);
     void invalidateIdle();
@@ -122,6 +145,11 @@ class SessionController : public QObject
     QString idleEpoch_;
     QString idleSeat_;
     quint64 authorityGeneration_ = 0;
+    quint64 displayGeneration_ = 0;
+    bool displayBusy_ = false;
+    bool sleepRefreshDeferred_ = false;
+    QString displayStatus_;
+    QVariantList displayOutputs_;
     bool lastSleepDenied_ = false;
     bool nativeSleepQueryPending_ = false;
     bool nativeIdleQueryPending_ = false;

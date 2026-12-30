@@ -10,6 +10,37 @@
 
 struct SessionTrackingTestAccess
 {
+    static bool displayRaces(SessionController &controller)
+    {
+        const auto initial = controller.displayGeneration_;
+        controller.busy_ = true;
+        controller.refreshDisplays();
+        controller.inspectDisplayRequest("request:v010:display-layout:test");
+        if (controller.displayBusy_ || controller.displayGeneration_ != initial)
+            return false;
+        controller.busy_ = false;
+        controller.nativeIdleQueryPending_ = true;
+        controller.refreshDisplays();
+        if (controller.displayBusy_ || controller.displayStatus_.isEmpty())
+            return false;
+        controller.nativeIdleQueryPending_ = false;
+        controller.displayBusy_ = true;
+        controller.displayOutputs_.append("previous");
+        const auto reading = controller.displayGeneration_;
+        controller.refreshNativeSleepStatus();
+        controller.inspectDisplayRequest("request:v010:display-layout:test");
+        if (controller.nativeSleepQueryPending_ || !controller.sleepRefreshDeferred_ ||
+            controller.displayGeneration_ != reading)
+            return false;
+        controller.resetPresentation();
+        const auto safe = controller.displayOutputs_.isEmpty() && controller.displayBusy_ &&
+                          controller.displayGeneration_ != reading && !controller.hasPending();
+        controller.displayBusy_ = false;
+        controller.sleepRefreshDeferred_ = false;
+        controller.inspectDisplayRequest("request:v010:session-lock:foreign");
+        return safe && !controller.displayBusy_ && !controller.hasPending();
+    }
+
     static bool advisoryRaces(SessionController &controller)
     {
         auto *timer = controller.findChild<QTimer *>();
@@ -200,6 +231,8 @@ int main(int argc, char **argv)
     SessionController empty;
     if (!SessionTrackingTestAccess::advisoryRaces(empty))
         return 28;
+    if (!SessionTrackingTestAccess::displayRaces(empty))
+        return 29;
     empty.recover();
     if (empty.busy() || empty.hasPending())
         return 7;

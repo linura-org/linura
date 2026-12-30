@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Wayland
 import org.linura.ShellBridge 1.0
 import org.linura.UI 1.0
+import "../session" as Session
 
 PanelWindow {
     id: root
@@ -12,6 +13,7 @@ PanelWindow {
     screen: root.targetScreen
 
     required property var controller
+    required property var sessionController
     property int topInset: 0
     readonly property int availableOverlayHeight: root.targetScreen ? Math.max(theme.controlMd, root.targetScreen.height - root.topInset - theme.spacingLg * 2) : 520
     readonly property int availableOverlayWidth: root.targetScreen ? Math.max(theme.controlMd, root.targetScreen.width - theme.spacingLg * 2) : 420
@@ -331,6 +333,13 @@ PanelWindow {
                             Accessible.name: text
                         }
                     }
+                }
+
+                Session.SessionControls {
+                    Layout.fillWidth: true
+                    controller: root.sessionController
+                    idleAdvisory: qsTr("Open Quick Settings to view the compositor inactivity hint.")
+                    onFocusEntered: item => root.ensureVisible(item)
                 }
 
                 LinuraText {
