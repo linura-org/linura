@@ -748,6 +748,37 @@ for the current implementation status.
   multi-output/hotplug, authentication/account denial and visual/interaction
   evidence are required before activation or final review.
 
+### S18 NetworkManager identity substitution, credential leakage and network lockout
+
+A stale interface alias, profile UUID, AP or well-known service name may
+retarget a previously reviewed effect, leak Wi-Fi secrets or destroy the sole
+network path needed to recover the machine.
+- Bind the live unique NetworkManager system-bus owner, boot, device and
+  connection/profile generations, authenticated principal and real native
+  Polkit subject; no interface name or D-Bus path is an executor credential.
+- Bound native reads and reject ambiguous duplicate names, changed AP/profile,
+  mixed provider epochs, missing IP/DNS/routes or oversized input.
+- Treat active Wi-Fi scanning as an external effect, not a passive query.
+  Keep proposed effects unregistered and unsupported until reviewed.
+- Never place PSK, EAP or secret-agent challenge material in audit, plans,
+  logs, model context or retained qualification data.
+- Deny disruptive changes without a proven offline local recovery path;
+  uncertain dispatch must re-observe before retry, with no blind replay.
+- Preserve S17 secure-owner and S21 display/power boundaries, First Boot
+  nonauthorizing bootstrap, and independently verified postconditions.
+- See proposed [ADR 0055](adr/0055-s18-networkmanager-authority.md) and
+  [S18 security qualification](qualification/v0.10.0-s18-security.md).
+
+A caller-controlled bus address, forged reply sender or oversized declared
+frame must fail before observation can reach Control. Connect to the fixed
+system socket, authenticate the kernel peer and unique NetworkManager owner,
+and bound headers and bodies before allocation. Include fragmented and
+coalesced frames in negative tests. Reject a substituted process even if
+its numeric user matches. A read followed by an unconditional settings
+write leaves a race and cannot implement revision checking.
+
+**S18-1 architecture-stage threat gate:** [the contract-first scope](development/v010-s18-1-network-architecture-contracts.md) requires fail-closed, non-authorizing network identity correlation across kernel boot, system-bus incarnation, unique NM owner, kernel namespace/ifindex, device generation, AP/active connection and profile revision. A copied identity, matching non-secret settings hash or returned D-Bus method result cannot substitute for an authenticated original principal/Polkit subject, fresh native re-observation, durable prepared plan, last-link recovery or independent verification. An active Wi-Fi scan is a proposed effect; passive cached AP inventory is not. A credential challenge must be purpose-bound, protected from logs/model/audit, cancelled across lock/seat/owner changes and separated from durable profile secret persistence. Architecture fixtures and virtual NICs remain ineligible for Q11 physical Wi-Fi promotion; these executable/physical obligations are assigned to S18-2 through S18-10, not certified by S18-1.
+
 ### S21 device identity substitution, insecure output topology and media loss
 
 Lost first-frame comparison replies must not become permission to replay a
