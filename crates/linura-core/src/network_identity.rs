@@ -606,6 +606,12 @@ impl NetworkObservationId {
         self.generation
     }
 
+    /// Time of measurement in the source boot's monotonic clock domain.
+    #[must_use]
+    pub const fn observed_monotonic_us(&self) -> u64 {
+        self.observed_monotonic_us
+    }
+
     /// The caller supplies a monotonic clock from the *same kernel boot* and
     /// rechecks the live provider epoch separately. A timestamp cannot attest
     /// an epoch; unknown/current time going backward is denied.

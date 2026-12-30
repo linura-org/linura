@@ -22,6 +22,7 @@ mod schema;
 #[allow(clippy::too_many_arguments)]
 mod store;
 mod idle_preferences;
+mod network_scan_attempts;
 mod protective_lock_settings;
 mod request_journal;
 mod storage_error;
@@ -34,6 +35,10 @@ mod validation_base;
 
 pub use idle_preferences::{IdleAdvisoryPreference, SqliteIdleAdvisoryPreferenceStore};
 pub use integrity::SqliteIntegrityKey;
+pub use network_scan_attempts::{
+    SqliteWifiScanAttemptJournal, WifiScanAttempt, WifiScanAttemptState, WifiScanAttemptStatus,
+    WifiScanNativeEvidence,
+};
 pub use protective_lock_settings::SqliteProtectiveLockSettingStore;
 pub use request_journal::SqliteApprovedRequestJournal;
 pub use storage_error::is_physical_storage_exhaustion;
