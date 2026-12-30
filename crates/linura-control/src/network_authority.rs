@@ -6,8 +6,8 @@
 //! managed lifecycle is the *only* future durable-authority route.
 
 use linura_core::{
-    ActorKind, NetworkActiveConnectionId, NetworkDeviceId, NetworkManagerEpoch,
-    NetworkObservationId, NetworkProfileRevision, OperationClass, RiskClass,
+    ActorKind, NetworkAccessPointId, NetworkActiveConnectionId, NetworkDeviceId,
+    NetworkManagerEpoch, NetworkObservationId, NetworkProfileRevision, OperationClass, RiskClass,
 };
 use linura_observation::{ObservationAuthority, ObservationEnvelope, ObservedValue};
 use linura_planner::{PlanStatus, ReconciliationPlan};
@@ -89,8 +89,7 @@ impl NetworkOperation {
             Self::WifiScan => "scan_requested",
             Self::NetworkingEnabled => "networking_enabled",
             Self::WifiEnabled => "wireless_enabled",
-            Self::ConnectionActivate | Self::ConnectionDeactivate => "active",
-            Self::WifiJoin => "joined",
+            Self::ConnectionActivate | Self::ConnectionDeactivate | Self::WifiJoin => "active",
             Self::ProfileCreate | Self::ProfileUpdate => "typed_profile",
             Self::ProfileDelete => "removed",
         }
@@ -129,6 +128,10 @@ pub enum NetworkTarget<'a> {
         device: Option<&'a NetworkDeviceId>,
         profile: &'a NetworkProfileRevision,
     },
+    WifiJoin {
+        access_point: &'a NetworkAccessPointId,
+        profile: &'a NetworkProfileRevision,
+    },
     Activation(&'a NetworkActiveConnectionId),
     Settings(&'a NetworkManagerEpoch),
 }
@@ -138,7 +141,7 @@ impl NetworkTarget<'_> {
         match self {
             Self::Manager(epoch) | Self::Settings(epoch) => epoch,
             Self::WifiDevice(device) => device.epoch(),
-            Self::Profile { profile, .. } => profile.epoch(),
+            Self::Profile { profile, .. } | Self::WifiJoin { profile, .. } => profile.epoch(),
             Self::Activation(activation) => activation.device().epoch(),
         }
     }
@@ -258,6 +261,8 @@ pub struct NetworkAuthorityAssessment {
     observation: NetworkObservationId,
     source_digest: ContentDigest,
     device_digest: Option<ContentDigest>,
+    access_point_digest: Option<ContentDigest>,
+    selected_access_point: Option<NetworkAccessPointId>,
     activation_generation: Option<u64>,
     activation_profile_digest: Option<ContentDigest>,
     sample_unix_ms: u64,
@@ -337,8 +342,9 @@ fn expected_resource(
             NetworkOperation::NetworkingEnabled | NetworkOperation::WifiEnabled,
             NetworkTarget::Manager(_),
         ) => Ok("networkmanager:manager".into()),
-        (
-            NetworkOperation::ConnectionActivate | NetworkOperation::WifiJoin,
+        (NetworkOperation::WifiJoin, NetworkTarget::WifiJoin { profile, .. })
+        | (
+            NetworkOperation::ConnectionActivate,
             NetworkTarget::Profile {
                 device: Some(_),
                 profile,
@@ -429,6 +435,13 @@ pub fn assess_network_candidate(
         current_epoch
             .require_same(profile.epoch())
             .map_err(|_| NetworkReviewError::IdentityEpochChanged)?;
+    }
+    if let NetworkTarget::WifiJoin { access_point, .. } = target
+        && evidence
+            .access_point
+            .is_none_or(|ap| ap.sequence != access_point.observation_generation())
+    {
+        return Err(NetworkReviewError::InvalidObservation);
     }
     if plan.provider.as_str() != NETWORK_PROVIDER {
         return Err(NetworkReviewError::UnexpectedProvider);
@@ -528,6 +541,11 @@ pub fn assess_network_candidate(
         observation: observation.clone(),
         source_digest: evidence::digest(evidence.source)?,
         device_digest: evidence.device.map(evidence::digest).transpose()?,
+        access_point_digest: evidence.access_point.map(evidence::digest).transpose()?,
+        selected_access_point: match target {
+            NetworkTarget::WifiJoin { access_point, .. } => Some(access_point.clone()),
+            _ => None,
+        },
         activation_generation: match target {
             NetworkTarget::Activation(active) => Some(active.activation_generation()),
             _ => None,
@@ -535,10 +553,13 @@ pub fn assess_network_candidate(
         activation_profile_digest: evidence.saved_profile.map(evidence::digest).transpose()?,
         sample_unix_ms: evidence.latest_timestamp(),
         selected_profile: match target {
-            NetworkTarget::Profile { profile, .. } => Some(profile.clone()),
+            NetworkTarget::Profile { profile, .. } | NetworkTarget::WifiJoin { profile, .. } => {
+                Some(profile.clone())
+            }
             _ => None,
         },
         selected_device: match target {
+            NetworkTarget::WifiJoin { access_point, .. } => Some(access_point.device().clone()),
             NetworkTarget::WifiDevice(device)
             | NetworkTarget::Profile {
                 device: Some(device),

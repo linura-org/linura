@@ -77,7 +77,7 @@ pub use display_kernel::{NativeDisplayKernelSubscription, NativeDisplayKernelWit
 pub use display_observer::NativeDisplayObserver;
 pub use observer::{NativeLockObserver, NativePowerPermissionObserver};
 pub use owner::{
-    KeptAdoptionPresentation, NativeApprovalPurpose, NativeApprovalRequest,
+    ArmedNetworkCredential, KeptAdoptionPresentation, NativeApprovalPurpose, NativeApprovalRequest,
     NativeAuthenticationSubject, NativeDisplayApprovalBinding, NativeDisplayApprovalPurpose,
     NativeDisplayApprovalRequest, NativeDisplayContinuation, NativeDisplayDecisionBinding,
     NativeDisplayDecisionRequest, NativeDisplayPowerFence, NativeDisplayRecoveryCheckpoint,
