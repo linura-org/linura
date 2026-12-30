@@ -16,9 +16,14 @@ run_id="${LINURA_RUN_ID:-}"
 source_root="${LINURA_SOURCE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 qmp_socket=""
 display_bus_socket=""
+host_key_serial=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --host-key-serial)
+            host_key_serial=1
+            shift
+            ;;
         --run-id)
             run_id="$2"
             shift 2
@@ -220,6 +225,20 @@ TMPDIR="$(python3 "$source_root/tools/development_storage.py" "${storage_args[@]
 }
 export TMPDIR
 
+serial_args=()
+if ((host_key_serial)); then
+    # The seed belongs to the checked, private, run-specific VM directory.
+    # Refuse reuse, including a dangling symlink, before opening the UART.
+    serial="$seed.hostkey"
+    [[ ! -e "$serial" && ! -L "$serial" && "$serial" != *,* ]] || exit 1
+    (
+        umask 077
+        set -C
+        : >"$serial"
+    )
+    serial_args=(-serial "file:$serial")
+fi
+
 exec "$qemu" \
     -machine "q35,accel=$acceleration" \
     -cpu max \
@@ -233,5 +252,5 @@ exec "$qemu" \
     -nic "user,model=virtio-net-pci,mac=$nic_mac,hostfwd=tcp:127.0.0.1:$ssh_port-:22" \
     "${display_args[@]}" \
     "${qmp_args[@]}" \
-    -serial mon:stdio \
+    -serial mon:stdio "${serial_args[@]}" \
     "${snapshot_args[@]}"

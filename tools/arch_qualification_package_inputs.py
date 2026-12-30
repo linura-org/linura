@@ -492,16 +492,10 @@ def stage_inputs(data: dict, directory: Path, ssh_key: Path) -> None:
         subprocess.run(
             [
                 "ssh",
+                "-F",
+                str(ssh_key) + ".config",
                 "-i",
                 str(ssh_key),
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "StrictHostKeyChecking=no",
-                "-o",
-                "UserKnownHostsFile=/dev/null",
-                "-o",
-                "ConnectTimeout=3",
                 "-p",
                 "2223",
                 "linura@127.0.0.1",

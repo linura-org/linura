@@ -298,6 +298,11 @@ users:
     ssh_authorized_keys:
       - $public_key
 ssh_pwauth: false
+ssh_deletekeys: true
+ssh_genkeytypes: [ed25519]
+ssh_publish_hostkeys: {enabled: false}
+runcmd:
+  - [sh, -ec, 'cut -d " " -f 1,2 /etc/ssh/ssh_host_ed25519_key.pub > /dev/ttyS1']
 disable_root: true
 package_update: false
 growpart:
@@ -323,6 +328,7 @@ ethernets:
     dhcp4: true
     dhcp6: false
 EOF
+[[ ! -e "$seed_image.hostkey" && ! -L "$seed_image.hostkey" ]] || fail "guest identity output exists"
 cloud-localds --network-config="$work_root/network-config"     "$seed_image" "$work_root/user-data" "$work_root/meta-data"
 
 launcher_args=(
@@ -330,6 +336,7 @@ launcher_args=(
     --acceleration kvm
     --display "$display_backend"
     --image "$vm_image"
+    --host-key-serial
     --seed "$seed_image"
     --memory 6144
     --cpus 4
@@ -342,24 +349,10 @@ fi
 bash "$build_root/qualification/v010/shell-runtime/start-vm.sh" "${launcher_args[@]}" >"$vm_log" 2>&1 &
 vm_pid="$!"
 
-ssh_common=(
-    -i "$ssh_key"
-    -o BatchMode=yes
-    -o StrictHostKeyChecking=no
-    -o UserKnownHostsFile=/dev/null
-    -o ConnectTimeout=3
-)
-ready=0
-deadline=$((SECONDS + 420))
-while (( SECONDS < deadline )); do
-    kill -0 "$vm_pid" 2>/dev/null || { cat "$vm_log" >&2; fail "interactive VM exited before SSH readiness"; }
-    if ssh "${ssh_common[@]}" -p "$ssh_port" linura@127.0.0.1 true >/dev/null 2>&1; then
-        ready=1
-        break
-    fi
-    sleep 2
-done
-[[ "$ready" -eq 1 ]] || fail "interactive VM SSH readiness deadline exceeded"
+bash "$build_root/qualification/v010/shell-runtime/guest-ssh.sh" \
+    "$ssh_key" "$ssh_port" "$seed_image.hostkey" "$vm_pid" ||
+    fail "authenticated guest SSH readiness failed"
+ssh_common=(-F "$ssh_key.config" -i "$ssh_key")
 ssh "${ssh_common[@]}" -p "$ssh_port" linura@127.0.0.1 'timeout 240 cloud-init status --wait --long'
 
 scp "${ssh_common[@]}" -P "$ssh_port" "$source_archive" linura@127.0.0.1:/tmp/linura-source.tar.gz

@@ -855,6 +855,7 @@ sys.exit(1 if fault=='os' else 0)
 
             def ssh(command, **kwargs):
                 self.assertEqual(command[0], "ssh")
+                self.assertEqual(command[1:3], ["-F", "/private/fixture-key.config"])
                 self.assertIn("linura@127.0.0.1", command)
                 self.assertIn("2223", command)
                 self.assertIn("300", command)

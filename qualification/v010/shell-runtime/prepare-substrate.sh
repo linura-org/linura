@@ -142,6 +142,11 @@ users:
     ssh_authorized_keys:
       - $public_key
 ssh_pwauth: false
+ssh_deletekeys: true
+ssh_genkeytypes: [ed25519]
+ssh_publish_hostkeys: {enabled: false}
+runcmd:
+  - [sh, -ec, 'cut -d " " -f 1,2 /etc/ssh/ssh_host_ed25519_key.pub > /dev/ttyS1']
 disable_root: true
 package_update: false
 growpart:
@@ -168,6 +173,7 @@ ethernets:
     dhcp6: false
 EOF
 
+[[ ! -e "$seed_image.hostkey" && ! -L "$seed_image.hostkey" ]] || fail "guest identity output exists"
 cloud-localds --network-config="$network_config" "$seed_image" "$user_data" "$meta_data"
 
 vm_pid=""
@@ -198,6 +204,7 @@ bash qualification/v010/shell-runtime/start-vm.sh \
     --display none \
     --acceleration "${VM_ACCELERATION:-tcg}" \
     --image "$guest_image" \
+    --host-key-serial \
     --seed "$seed_image" \
     --memory 6144 \
     --cpus 4 \
@@ -206,32 +213,10 @@ bash qualification/v010/shell-runtime/start-vm.sh \
     >"$vm_log" 2>&1 &
 vm_pid="$!"
 
-ssh_common=(
-    -i "$ssh_key"
-    -o BatchMode=yes
-    -o StrictHostKeyChecking=no
-    -o UserKnownHostsFile=/dev/null
-    -o ConnectTimeout=3
-)
-
-ready=0
-deadline=$((SECONDS + 420))
-while ((SECONDS < deadline)); do
-    if ! kill -0 "$vm_pid" 2>/dev/null; then
-        cat "$vm_log" >&2
-        fail "substrate VM exited before SSH readiness"
-    fi
-    if ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 true >/dev/null 2>&1; then
-        ready=1
-        break
-    fi
-    sleep 2
-done
-[[ "$ready" -eq 1 ]] || {
-    cat "$vm_log" >&2
-    fail "substrate VM SSH readiness deadline exceeded"
-}
-
+bash "$source_root/qualification/v010/shell-runtime/guest-ssh.sh" \
+    "$ssh_key" 2223 "$seed_image.hostkey" "$vm_pid" ||
+    fail "authenticated guest SSH readiness failed"
+ssh_common=(-F "$ssh_key.config" -i "$ssh_key")
 ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 'timeout 240 cloud-init status --wait --long'
 ssh "${ssh_common[@]}" -p 2223 linura@127.0.0.1 \
     "printf '%s\n' 'Server = $ARCH_ARCHIVE_URL_CONTRACT' | sudo -n tee /etc/pacman.d/mirrorlist >/dev/null"
@@ -269,7 +254,7 @@ done
 [[ -f "$work_root/archive-package-inputs/cache-port" ]] || fail "pinned package cache readiness exceeded"
 read -r package_cache_port <"$work_root/archive-package-inputs/cache-port"
 [[ "$package_cache_port" =~ ^[1-9][0-9]{0,4}$ ]] && ((package_cache_port >= 1024 && package_cache_port <= 65535)) || fail "invalid pinned package cache port"
-ssh -F /dev/null "${ssh_common[@]}" -o ExitOnForwardFailure=yes -p 2223 \
+ssh "${ssh_common[@]}" -o ExitOnForwardFailure=yes -p 2223 \
     -N -R "127.0.0.1:2290:127.0.0.1:$package_cache_port" linura@127.0.0.1 \
     >"$work_root/package-cache-tunnel.log" 2>&1 &
 package_cache_tunnel_pid="$!"
