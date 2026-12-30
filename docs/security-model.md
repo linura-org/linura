@@ -1026,7 +1026,12 @@ join. The record binds the exact signed terminal generation/version/binding,
 request and spend ancestry, all contributor digests, complete first-frame/KMS
 tuple and original wall/BOOTTIME deadlines. Retention failure or contradictory
 history refuses; reconciliation preserves the first proof and cannot refresh its
-time or create another spend. A missing spend reply can be reconciled by fresh
+time or create another spend. Before verification starts any provider read,
+Control checks for a retained proof in the authenticated history snapshot.
+Its original expiry can only shorten the spend window. Expired or contradictory
+proof history blocks verification before any probe starts. Current inspection
+remains separate and still needs fresh, independent native observations.
+A missing spend reply can be reconciled by fresh
 observation after restart, without reconstructing approval or effect authority.
 The signed terminal remains Indeterminate: terminal durable
 completion, final fence retirement, ordinary release, committed adoption,

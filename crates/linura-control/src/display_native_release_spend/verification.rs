@@ -63,6 +63,17 @@ fn frame_bytes(facts: &DisplayNativeHandoffFacts) -> Result<Vec<u8>, ManagedLife
     Ok(bytes)
 }
 
+// Parsed history only. Never construct a verification without comparing the
+// retained frame to an independently observed, authenticated native frame.
+struct RetainedHandoff {
+    record: RetainedRequest,
+    frame_offset: usize,
+    wall: u64,
+    boot: u64,
+    observed_at: u64,
+    expiry: u64,
+}
+
 impl NativeHandoffVerified {
     /// Historical comparison only, against a fresh independently authenticated
     /// Root lifetime. Expired first-frame history cannot become current native
@@ -77,19 +88,70 @@ impl NativeHandoffVerified {
         parent: &NativeReleaseSpendPrepared,
         first: &DisplayNativeHandoffFacts,
     ) -> Result<Self, ManagedLifecycleError> {
+        if first.lineage().terminal_transaction != snapshot.transaction_id.as_str()
+            || first.lineage().terminal_dispatch != dispatch
+        {
+            return Err(invalid());
+        }
+        let retained = Self::read_history(journal, principal, request, snapshot, dispatch, parent)?
+            .ok_or_else(invalid)?;
+        if retained.wall > first.window().observed_unix_ms
+            || retained.boot > first.window().observed_boot_ms
+            || retained.expiry > first.window().deadline_unix_ms
+            || retained.record.canonical()[retained.frame_offset..] != frame_bytes(first)?
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            principal: principal.clone(),
+            request: request.request_id.clone(),
+            canonical: retained.record.canonical().to_vec(),
+            observed_at: retained.observed_at,
+            expiry: retained.expiry,
+        })
+    }
+
+    /// A prior verification can only narrow the probe window. It cannot supply
+    /// a frame, replace reconciliation or authorize a continuation.
+    pub(crate) fn verification_deadline(
+        journal: &dyn ApprovedRequestJournal,
+        principal: &PrincipalId,
+        request: &PlanDesiredStateRequest,
+        snapshot: &TransactionSnapshot,
+        dispatch: &str,
+        parent: &NativeReleaseSpendPrepared,
+        now: u64,
+    ) -> Result<u64, ManagedLifecycleError> {
+        match Self::read_history(journal, principal, request, snapshot, dispatch, parent)? {
+            None => Ok(parent.expiry()),
+            Some(stored) if stored.observed_at <= now && now < stored.expiry => Ok(stored.expiry),
+            Some(_) => Err(invalid()),
+        }
+    }
+
+    fn read_history(
+        journal: &dyn ApprovedRequestJournal,
+        principal: &PrincipalId,
+        request: &PlanDesiredStateRequest,
+        snapshot: &TransactionSnapshot,
+        dispatch: &str,
+        parent: &NativeReleaseSpendPrepared,
+    ) -> Result<Option<RetainedHandoff>, ManagedLifecycleError> {
         if snapshot.principal != *principal
             || snapshot.request_id != request.request_id
             || snapshot.state != TransactionState::Indeterminate
             || snapshot.transaction_id
                 != linura_transaction::TransactionId::for_namespace(principal, &request.request_id)
-            || first.lineage().terminal_transaction != snapshot.transaction_id.as_str()
-            || first.lineage().terminal_dispatch != dispatch
         {
             return Err(invalid());
         }
         journal.integrity_check().map_err(|_| invalid())?;
         let key = Self::key(&request.request_id)?;
-        let retained = journal.load(principal, &key).map_err(|_| invalid())?;
+        let retained = match journal.load(principal, &key) {
+            Ok(record) => record,
+            Err(TransactionStoreError::NotFound) => return Ok(None),
+            Err(_) => return Err(invalid()),
+        };
         if retained.principal() != principal
             || retained.request_id() != &key
             || retained.canonical().len() > MAX_BYTES
@@ -125,26 +187,24 @@ impl NativeHandoffVerified {
         let boot = number(field(&mut rest, 20)?)?;
         let observed_at = number(field(&mut rest, 20)?)?;
         let expiry = number(field(&mut rest, 20)?)?;
-        let bytes = frame_bytes(first)?;
-        if field(&mut rest, 256)? != digest_bytes(FRAME_DOMAIN, &bytes).as_str()
-            || rest != bytes
+        let frame_digest = field(&mut rest, 256)?;
+        if rest.is_empty()
+            || frame_digest != digest_bytes(FRAME_DOMAIN, rest).as_str()
             || wall > observed_at
             || observed_at >= expiry
             || expiry > parent.expiry()
             || expiry - wall > 2000
-            || wall > first.window().observed_unix_ms
-            || boot > first.window().observed_boot_ms
-            || expiry > first.window().deadline_unix_ms
         {
             return Err(invalid());
         }
-        Ok(Self {
-            principal: principal.clone(),
-            request: request.request_id.clone(),
-            canonical: retained.canonical().to_vec(),
+        Ok(Some(RetainedHandoff {
+            frame_offset: retained.canonical().len() - rest.len(),
+            record: retained,
+            wall,
+            boot,
             observed_at,
             expiry,
-        })
+        }))
     }
 
     fn key(request: &RequestId) -> Result<RequestId, ManagedLifecycleError> {

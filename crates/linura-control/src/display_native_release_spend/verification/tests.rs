@@ -358,6 +358,53 @@ fn truncation_trailing_data_and_every_immutable_field_substitution_are_rejected(
 }
 
 #[test]
+fn retry_deadline_is_only_a_veto_and_never_extends_retained_history() {
+    let mut fixture = Fixture::new();
+    fixture.observation.valid_for_ms = 99;
+    let proof = value(fixture.capture(1002));
+    assert_eq!(proof.expiry(), 1100);
+    assert!(proof.expiry() < fixture.parent.expiry());
+    let mut journal = Journal::default();
+    let deadline = |journal: &Journal, now| {
+        NativeHandoffVerified::verification_deadline(
+            journal,
+            &fixture.principal,
+            &fixture.request,
+            &fixture.snapshot,
+            &fixture.dispatch,
+            &fixture.parent,
+            now,
+        )
+    };
+    assert_eq!(value(deadline(&journal, 1002)), fixture.parent.expiry());
+    value(proof.retain_or_reconcile(&mut journal));
+    for now in [proof.observed_at(), proof.expiry() - 1] {
+        assert_eq!(value(deadline(&journal, now)), proof.expiry());
+    }
+    for now in [proof.observed_at() - 1, proof.expiry(), u64::MAX] {
+        assert!(deadline(&journal, now).is_err());
+    }
+    journal.integrity_failure = true;
+    assert!(deadline(&journal, 1002).is_err());
+    journal.integrity_failure = false;
+    let key = value(NativeHandoffVerified::key(&fixture.request.request_id));
+    let mut corrupt = proof.canonical.clone();
+    *corrupt.last_mut().unwrap_or_else(|| unreachable!()) ^= 1;
+    for bytes in [corrupt, vec![1, 2, 3]] {
+        journal.records.insert(
+            (fixture.principal.clone(), key.clone()),
+            value(RetainedRequest::new(
+                fixture.principal.clone(),
+                key.clone(),
+                bytes,
+            )),
+        );
+        assert!(deadline(&journal, 1002).is_err());
+    }
+    assert_eq!(journal.records.len(), 1);
+}
+
+#[test]
 fn failed_sync_corruption_and_store_integrity_do_not_replace_history() {
     let fixture = Fixture::new();
     let proof = value(fixture.capture(1002));

@@ -22,7 +22,7 @@ linura-observation-control = { path = "../linura-observation-control" }
 linura-protocol = { path = "../linura-protocol" }
 rustix = { version = "=1.1.7", features = ["net", "time"] }
 serde = "1.0"
-zbus = { version = "=6.9.0", default-features = false, features = ["default-rt", "proxy", "service"] }
+zbus = { version = "=6.10.0", default-features = false, features = ["default-rt", "proxy", "service"] }
 
 [lints]
 workspace = true

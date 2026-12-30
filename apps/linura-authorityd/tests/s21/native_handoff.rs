@@ -1833,10 +1833,22 @@ fn original_native_handoff_verification_is_durable_and_expired_restart_cannot_re
         if now <= expires_at {
             std::thread::sleep(std::time::Duration::from_millis(expires_at - now + 1));
         }
+        let provider_reads = || {
+            machine
+                .lock()
+                .unwrap_or_else(|_| unreachable!())
+                .provider_reads
+        };
+        let before_retry = provider_reads();
         assert!(
             restarted
                 .verify_native_handoff_original_display_finalization(principal(), &request)
                 .is_err()
+        );
+        assert_eq!(
+            provider_reads(),
+            before_retry,
+            "expired verification must not launch a provider read before the next history scope"
         );
         if !lost_reply {
             // Old immutable proof is comparison history, never renewed first-
