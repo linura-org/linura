@@ -39,6 +39,7 @@ class NativePresentation final : public QObject
     assistiveProjection(bool nativelyVisible, bool reviewInputArmed = false) const;
     void present(State state);
     void presentAuthentication(ApprovalPurpose purpose);
+    void presentNetworkPassword();
     [[nodiscard]] bool presentDisplayReview(const NativeApprovalScope &,
                                             const NativeDisplaySnapshot &, std::size_t page,
                                             bool authenticating = false);

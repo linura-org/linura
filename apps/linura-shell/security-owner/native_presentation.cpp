@@ -59,6 +59,7 @@ class NativePresentation::Impl final
     std::unique_ptr<QQuickItem> root;
     SecretEntry entry;
     State state = State::Locked;
+    bool networkPassword = false;
     ApprovalPurpose authenticationPurpose = ApprovalPurpose::AuthenticateUnlock;
     std::optional<NativeDisplayReviewPage> displayPage;
     QString displayPrimary;
@@ -171,6 +172,17 @@ class NativePresentation::Impl final
                 explanation = QStringLiteral("Owner authentication revokes pre-sleep locking for "
                                              "this login. Never unlocks or authorizes sleep. "
                                              "Escape cancels.");
+                break;
+            case ApprovalPurpose::AuthenticateNetworkCredential:
+                if (networkPassword) {
+                    title = QStringLiteral("Enter Wi-Fi password");
+                    explanation = QStringLiteral(
+                        "Send once to NetworkManager without saving. Enter sends. Escape cancels.");
+                } else {
+                    title = QStringLiteral("Authenticate your account");
+                    explanation = QStringLiteral(
+                        "Use your login password to allow one Wi-Fi prompt. Escape cancels.");
+                }
                 break;
             case ApprovalPurpose::ConfirmLock:
             default:
@@ -401,7 +413,19 @@ void NativePresentation::presentAuthentication(ApprovalPurpose purpose)
         impl_->faulted = true;
         return;
     }
+    impl_->networkPassword = false;
     impl_->authenticationPurpose = purpose;
+    present(State::Authenticating);
+}
+
+void NativePresentation::presentNetworkPassword()
+{
+    if (!impl_->correctThread() || impl_->rendering) {
+        impl_->faulted = true;
+        return;
+    }
+    impl_->authenticationPurpose = ApprovalPurpose::AuthenticateNetworkCredential;
+    impl_->networkPassword = true;
     present(State::Authenticating);
 }
 

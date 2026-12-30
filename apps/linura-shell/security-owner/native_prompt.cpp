@@ -54,6 +54,11 @@ std::optional<QString> nativePromptLabel(NativePromptKind kind, quint32 step,
     case NativePromptKind::Response:
         name = QStringLiteral("Response");
         break;
+    case NativePromptKind::WifiPassword:
+        // Reachable only from the typed SecretAgent, never PAM prompt text.
+        if (!uid || !*uid || step != 1)
+            return std::nullopt;
+        return QStringLiteral("One-time Wi-Fi password");
     case NativePromptKind::Password:
         name = QStringLiteral("Password");
         break;

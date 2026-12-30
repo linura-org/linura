@@ -13,12 +13,15 @@ bool exactNativeLaunch(const NativeLaunchFacts &facts, const QString &image,
         return false;
     // This is an exact, audited launch profile, not permission for arbitrary
     // three-argument programs. The pinned Arch polkit 127 daemon uses both
-    // fixed flags; every other native supervised program has no arguments.
+    // fixed flags. NetworkManager requires its own fixed foreground mode.
     if (image == QLatin1String("/usr/lib/polkit-1/polkitd")) {
         QStringList expected{image};
         expected.append(QStringLiteral("--no-debug"));
         expected.append(QStringLiteral("--log-level=notice"));
         if (arguments != expected)
+            return false;
+    } else if (image == QLatin1String("/usr/bin/NetworkManager")) {
+        if (arguments.size() != 2 || arguments.last() != QLatin1String("--no-daemon"))
             return false;
     } else if (image == QLatin1String("/usr/lib/linura/linura-executor-session") &&
                arguments.size() == 2) {

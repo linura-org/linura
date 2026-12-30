@@ -16,7 +16,8 @@ enum class NativePeerPurpose {
     ControlApproval,
     PreparedSessionDispatch,
     NativeAuthenticationDaemon,
-    DisplayProtection
+    DisplayProtection,
+    NetworkManagerDaemon
 };
 
 // Private native transport correlation, never exported as authority or a public
