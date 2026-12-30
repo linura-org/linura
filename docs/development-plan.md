@@ -179,6 +179,11 @@ The declared Stable reference scope must qualify, at minimum:
 - reproducible/attested release and rollback/recovery publication procedures;
 - privacy-safe diagnostics/support evidence.
 
+Use [resource qualification](resource-qualification.md) to define the
+workload, minimum tested configuration, typical baseline, adverse conditions,
+recovery reserve and regression limits for each declared reference profile.
+Keep exploratory variants separate from required qualification results.
+
 Experimental providers and extensions may coexist with v1.0 only if the Stable release contract clearly excludes them from the supported boundary.
 
 ## Phase 12 — broader system domains (post-v1 strategic expansion)
