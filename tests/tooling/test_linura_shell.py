@@ -163,6 +163,7 @@ class LinuraShellContractTests(unittest.TestCase):
         for plugin, name in (
             ("session", "SessionControls.qml"),
             ("session", "manifest.json"),
+            ("network", "NetworkStatusCard.qml"),
             ("power", "PowerControls.qml"),
             ("power", "manifest.json"),
         ):
@@ -184,6 +185,30 @@ class LinuraShellContractTests(unittest.TestCase):
                         f"'usr/share/linura/shell/plugins/{plugin}/{name}'",
                         check_linura_shell.validate(root),
                     )
+
+    def test_both_panels_require_the_read_only_network_card(self) -> None:
+        for plugin, panel, surface in (
+            ("quick-settings", "QuickSettingsPanel", "Quick Settings"),
+            ("control-center", "ControlCenterPanel", "Control Center"),
+        ):
+            with (
+                self.subTest(plugin=plugin),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                self._copy_fixture(root)
+                path = root / f"apps/linura-shell/plugins/{plugin}/{panel}.qml"
+                marker = "controller: networkOverview"
+                source = path.read_text(encoding="utf-8")
+                self.assertIn(marker, source)
+                path.write_text(
+                    source.replace(marker, "controller: root.controller"),
+                    encoding="utf-8",
+                )
+                self.assertIn(
+                    f"{surface} missing read-only network binding: {marker}",
+                    check_linura_shell.validate(root),
+                )
 
     def test_session_power_protocol_manifest_tracks_exact_client_surface(self) -> None:
         for plugin, required in (

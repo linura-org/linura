@@ -4,6 +4,8 @@ import Quickshell
 import Quickshell.Wayland
 import org.linura.UI 1.0
 import "../session" as Session
+import org.linura.ShellBridge 1.0
+import "../network" as Network
 
 PanelWindow {
     id: root
@@ -49,6 +51,11 @@ PanelWindow {
     WlrLayershell.keyboardFocus: opened
         ? WlrKeyboardFocus.OnDemand
         : WlrKeyboardFocus.None
+
+    NetworkOverviewController {
+        id: networkOverview
+        active: root.opened
+    }
 
     LinuraTheme {
         id: theme
@@ -326,6 +333,12 @@ PanelWindow {
                     Accessible.name: qsTr("Open Control Center details")
                     onActiveFocusChanged: root.ensureVisible(controlCenterButton)
                 }
+            }
+
+            Network.NetworkStatusCard {
+                Layout.fillWidth: true
+                controller: networkOverview
+                onRevealRequested: item => root.ensureVisible(item)
             }
 
             Session.SessionControls {
