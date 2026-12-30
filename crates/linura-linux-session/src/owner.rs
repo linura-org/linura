@@ -13,10 +13,16 @@ pub use display::{
 };
 mod network_credential;
 mod polkit;
+mod radio_daemon;
+mod radio_subject;
 mod sleep_fence;
 
 pub use network_credential::{
     NativeNetworkOrigin, NativeNetworkSubjectCorrelation, NativeNetworkSubjectRequest,
+};
+pub use radio_subject::{
+    NativeRadioAction, NativeRadioPolicyObservation, NativeRadioSubjectCorrelation,
+    NativeRadioSubjectRequest,
 };
 
 use std::collections::HashMap;
@@ -285,6 +291,8 @@ pub enum NativeApprovalPurpose {
     RevokeProtectiveLock,
     /// S18 protected first-party authentication only; never network effect authority.
     NetworkCredential,
+    /// Protected original-user radio consent, neither NM Polkit nor an effect permit.
+    NetworkRadio,
 }
 
 /// Correlation with a canonical Control challenge, not an approval credential.
@@ -318,6 +326,11 @@ impl NativeApprovalRequest {
                 "request:v010:network-credential:",
                 self.lock.resource_id().map_err(|e| e.to_string())?,
                 32,
+            ),
+            (NativeApprovalPurpose::NetworkRadio, None) => (
+                "request:v010:network-radio:",
+                self.lock.resource_id().map_err(|e| e.to_string())?,
+                33,
             ),
             (
                 purpose @ (NativeApprovalPurpose::EnableProtectiveLock
@@ -1178,6 +1191,7 @@ fn authentication_action(purpose: NativeApprovalPurpose) -> Result<&'static str,
             "org.linura.authority.revoke-protective-lock"
         }
         NativeApprovalPurpose::NetworkCredential => "org.linura.authority.use-network-credential",
+        NativeApprovalPurpose::NetworkRadio => "org.linura.authority.review-network-radio",
         NativeApprovalPurpose::Lock => return Err("lock confirmation is not a PAM action".into()),
     })
 }

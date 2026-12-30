@@ -9,9 +9,10 @@
          request/evidence/review digests, and purpose (0 lock, 1 unlock,
          2 suspend, 3 logout, 4 reboot, 5 power-off, 6 enable protective locking,
          7 revoke protective locking, 32 protected network-credential
-         session-owner authentication). Lock/unlock/settings/network input
+         session-owner authentication, 33 network radio consent).
+         Lock/unlock/settings/network input and radio consent
          require a SessionLockId; only purposes 2..5 require the matching
-         SessionTransitionId. Purpose 32 is not a network effect permit.
+         SessionTransitionId. Neither 32 nor 33 permits dispatch.
          Each authentication proves only this scope; it never dispatches an
          effect or releases a lock. Power authentication requires secure coverage. -->
     <method name="ArmApproval">

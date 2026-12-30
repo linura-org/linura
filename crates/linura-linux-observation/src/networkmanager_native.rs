@@ -516,6 +516,20 @@ pub(super) struct DeviceTopology {
 }
 
 impl DeviceTopology {
+    /// Radio safety requires a kernel witness for every sampled binding.
+    /// A logical peer may appear in passive inventory but cannot stand in
+    /// for an independently observed kernel link.
+    pub(super) fn radio_paths(&self) -> Result<BTreeMap<String, OwnedObjectPath>, ProviderError> {
+        self.bindings
+            .keys()
+            .map(|name| {
+                let (path, link) = self.device(name)?;
+                link.ok_or_else(|| invalid("radio device without a kernel witness"))?;
+                Ok((name.clone(), path.clone()))
+            })
+            .collect()
+    }
+
     pub(super) fn link_states(&self) -> Vec<(bool, u32)> {
         self.bindings
             .values()
@@ -1498,6 +1512,7 @@ mod tests {
         };
         assert!(topology.link_states().is_empty());
         assert!(topology.device(interface)?.1.is_none());
+        assert!(topology.radio_paths().is_err());
         let Some(binding) = topology.bindings.get_mut(interface) else {
             return Err(invalid("peer fixture"));
         };
