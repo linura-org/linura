@@ -36,6 +36,7 @@ These documents are **non-normative**. They explain how Linura relates to neighb
 - [Agent architecture](agent-architecture.md)
 
 ## Authority and platform
+- [Adaptive compute and execution boundary (proposed)](adr/0056-adaptive-compute-and-execution-boundary.md)
 - [Control plane](control-plane.md)
 - [State model](state-model.md)
 - [Action lifecycle](action-lifecycle.md)

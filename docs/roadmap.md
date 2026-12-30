@@ -360,6 +360,24 @@ Workstation, server and edge are support targets over the same local authority a
 
 A generalized query/retrieval plane must not turn cache or RAG output into authoritative state, and it must not introduce a parallel mutation/authorization path.
 
+For [diagnostic investigations](adr/0056-adaptive-compute-and-execution-boundary.md#diagnostic-investigations), first qualify one local, model-free question with a known answer and an inconclusive case. Then combine evidence from independently qualified providers, demonstrate isolation under contention and compare estimated with measured work. Before enabling an external recipient, prove that scoped aliases, disclosure limits and claim references handle revocation and partial results safely. Expose eligible questions through existing capability descriptions. Each domain and recipient qualifies separately.
+
+### Adaptive compute and resource orchestration
+
+This additive strategic track follows [ADR 0056](adr/0056-adaptive-compute-and-execution-boundary.md); it does not alter v0.10, v1.0 or any already published scope. Workstation/server/edge remain machine classes; a compute pool is an optional topology. Sequence within the track:
+
+- establish the versioned workload/host admission boundary, adversarial fixtures and licensing/compatibility review; refine bounded context queries and dependency-aware derived-plan invalidation using current authoritative observations;
+- qualify explicit local CPU workloads, resource isolation and host enforcement with independent verification, cancellation, recovery and protected system/interactive capacity;
+- introduce optional user-owned pools, authenticated offers, resource/attempt/lease/fencing contracts and integrity-checked transfer; qualify partition, duplicate delivery, expiry and crash recovery before any automatic remote placement;
+- expand to independently qualified constrained edge, GPU/device, multi-node and external capacity adapters, locality and energy/cost-aware placement; checkpoint/resume, migration and preemption require separate provider semantics;
+- integrate generic scheduling, incremental computation and measured strategy adaptation via an optional qualified Evolunor adapter instead of developing competing engines; require correctness parity and bounded total cost versus explicit local/baseline operation.
+
+No host is made dependent on a remote coordinator or adaptive engine. Compute-specific resource and transfer protocols belong in the future `linura-compute` subsystem; local admission and effects remain Linura Control's responsibility. Hosted infrastructure and fleet integrations remain optional. Exact provider/profile scope and maturity must be independently qualified before support promotion.
+
+### Supervised service continuity
+
+After v1, extend [application supervision](application-supervision.md#service-continuity-after-v1) for cooperating services. Establish an explicit restart and bounded drain baseline first. Qualify listener continuity and local progressive routing independently. Permit active session or coupled state transfer only for verified build pairs with provider-specific fault, pressure and recovery evidence. Test encrypted sessions separately. Reuse the [ownership rules](adr/0056-adaptive-compute-and-execution-boundary.md#local-service-replacement) for eligible workloads before extending rollout across hosts. This optional track changes no existing milestone or machine support claim.
+
 ### Optional fleet and enterprise
 
 - enrollment and mTLS identity;

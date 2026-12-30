@@ -203,6 +203,12 @@ Add capability-isolated extensions, signed manifests/update policy, canonical se
 
 All hosted/model/sync providers remain optional. None becomes the source of local execution authority.
 
+### Cross-cutting strategic track — adaptive compute and resource orchestration
+
+Follow [ADR 0056](adr/0056-adaptive-compute-and-execution-boundary.md) and the corresponding [roadmap track](roadmap.md#adaptive-compute-and-resource-orchestration). First define the local host/admission and optional workload/placement boundary, then qualify explicit local workloads, user-owned pool recovery, and separately supported device/edge/external adapters in that order. Dependency-aware query/projection refinement builds on existing Graph, ObservationCoordinator and Control; it does not introduce a parallel authority or truth store.
+
+Evolunor owns generic task scheduling, incrementality and strategy adaptation. Reuse only through a separately reviewed and qualified optional adapter; no cloned engine or requirement to wait on an Evolunor release for local Linura. Development build experiments follow the existing protected input-cache and exact-source release boundaries. This track selects no new release number, changes no existing phase gate, and declares no supported capability.
+
 ## Phase 15 — optional enterprise and fleet (post-v1 strategic expansion)
 
 After local trust and the Stable reference contract are proven, add enrollment, mTLS, remote policy, audit export, enterprise setup/profile catalog controls, fleet desired intent/state, staged rollout and rollback, and enterprise model/provider controls.

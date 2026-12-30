@@ -139,6 +139,10 @@ Planning internals may resolve VM requirements, provider capabilities, images, n
 
 Destructive operations such as VM deletion, disk replacement, snapshot rollback or host-device/GPU passthrough require explicit risk classification, authorization and recovery semantics; they must not be exposed through a generic privileged command path.
 
+## Compute resource and workload boundary (future)
+
+[ADR 0056](adr/0056-adaptive-compute-and-execution-boundary.md) proposes optional workload placement over existing local resource/provider capabilities. CPU, RAM, storage/I/O, network and accelerator/device offers are observations with identity, revision, freshness and admission constraints; they are not executable grants. Actual allocation, release, isolation and native effects remain typed Control operations with the appropriate operation class, independently qualified by provider and exact host profile. Compute pool coordination is not a new machine class or evidence of domain maturity; general computation scheduling remains an optional qualified Evolunor integration. No domain sequencing or support level changes here.
+
 ## Capability maturity
 
 The roadmap defines the canonical domain maturity scale:

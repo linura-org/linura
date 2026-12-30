@@ -77,3 +77,4 @@ This repairs the ledger identity while preserving the historical decision text. 
 - [0052 — Restore supervised surfaces on a continuously locked compositor](0052-supervised-lock-surfaces.md)
 - [0053 — Authenticated user-session execution preserves original OS authority](0053-authenticated-user-session-execution.md)
 - [0054 — Bind disposable guest SSH to a private QEMU serial channel](0054-disposable-guest-ssh.md)
+- [0056 — Adaptive compute and execution without a second authority or scheduling engine](0056-adaptive-compute-and-execution-boundary.md)
