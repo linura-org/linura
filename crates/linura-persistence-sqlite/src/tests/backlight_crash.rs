@@ -24,8 +24,9 @@ fn reach_boundary(
     store: &mut SqliteTransactionStore,
     signer: &TransactionAuthoritySigner,
     phase: u8,
+    binding: &linura_transaction::AuthorityBinding,
 ) {
-    let outcome = ok(store.prepare(&sample()));
+    let outcome = ok(store.prepare(binding));
     if phase == PREPARED {
         assert!(matches!(
             outcome,
@@ -91,9 +92,14 @@ fn s21_backlight_after_reservation_child() {
         verifier,
         ok(SqliteIntegrityKey::new(next())),
     ));
-    let mut phase = [0];
-    ok(pipe.read_exact(&mut phase));
-    reach_boundary(&mut store, &signer, phase[0]);
+    let mut command = [0; 2];
+    ok(pipe.read_exact(&mut command));
+    let binding = match command[1] {
+        0 => sample(),
+        1 => network_crash::binding("original", RiskClass::SecuritySensitive),
+        _ => unreachable!("invalid storage fixture"),
+    };
+    reach_boundary(&mut store, &signer, command[0], &binding);
     // Signal only after the selected durable write returned. Keep the
     // connection open until the parent terminates this process.
     let marker = path.with_extension("reserved");
@@ -136,6 +142,13 @@ fn s21_backlight_sqlite_process_loss_blocks_signed_replay() {
 }
 
 fn kill_at(db: &TestDatabase, phase: u8) {
+    kill_fixture_at(db, phase, 0);
+}
+
+#[path = "network_crash.rs"]
+mod network_crash;
+
+fn kill_fixture_at(db: &TestDatabase, phase: u8, fixture: u8) {
     let marker = db.path.with_extension("reserved");
     assert!(!marker.exists());
     let mut child = ok(Command::new(ok(std::env::current_exe()))
@@ -153,7 +166,7 @@ fn kill_at(db: &TestDatabase, phase: u8) {
         .unwrap_or_else(|| unreachable!("missing child stdin"));
     ok(pipe.write_all(&fixture_key(0)));
     ok(pipe.write_all(&fixture_key(1)));
-    ok(pipe.write_all(&[phase]));
+    ok(pipe.write_all(&[phase, fixture]));
     let deadline = Instant::now() + Duration::from_secs(10);
     while !marker.is_file() {
         assert!(
