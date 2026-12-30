@@ -15,6 +15,46 @@ use crate::ManagedLifecycleError;
 const DOMAIN: &str = "linura.control.desired-request.v1";
 const MAX_ENTRIES: usize = 1024;
 
+// A journal index only. The signed Mount transaction, independently
+// observed target and exact current login are checked by Control on use.
+const MOUNT_ORIGIN: &[u8] = b"linura.control.mounted-origin.v1";
+
+pub(crate) fn mounted_key(target: &ResourceId) -> Result<RequestId, ManagedLifecycleError> {
+    let generation = target
+        .as_str()
+        .strip_prefix(crate::StorageOperation::Unmount.resource_prefix())
+        .ok_or_else(invalid)?;
+    crate::ProposedStorageEffect::parse(target).ok_or_else(invalid)?;
+    RequestId::new(format!("request:v010:mounted:{generation}")).map_err(|_| invalid())
+}
+
+pub(crate) fn mounted_record(
+    principal: PrincipalId,
+    target: &ResourceId,
+    origin: &RequestId,
+) -> Result<RetainedRequest, ManagedLifecycleError> {
+    let mut bytes = Vec::new();
+    field(&mut bytes, MOUNT_ORIGIN)?;
+    field(&mut bytes, origin.as_str().as_bytes())?;
+    RetainedRequest::new(principal, mounted_key(target)?, bytes).map_err(|_| invalid())
+}
+
+pub(crate) fn mounted_origin(
+    record: &RetainedRequest,
+    principal: &PrincipalId,
+    target: &ResourceId,
+) -> Result<RequestId, ManagedLifecycleError> {
+    let mut reader = Reader(record.canonical());
+    if reader.field()? != MOUNT_ORIGIN {
+        return Err(invalid());
+    }
+    let origin = RequestId::new(reader.text()?).map_err(|_| invalid())?;
+    if !reader.0.is_empty() || &mounted_record(principal.clone(), target, &origin)? != record {
+        return Err(invalid());
+    }
+    Ok(origin)
+}
+
 // A distinct, write-once companion to the approved desired request.
 // Its digest is exactly the signed precondition. Recovery must check
 // that commitment before using the old level with a new observation.
@@ -265,6 +305,45 @@ mod tests {
                 ("secure".into(), "true".into()),
                 ("z".into(), "last".into()),
             ]),
+        }
+    }
+
+    #[test]
+    fn storage_mount_index_rejects_rebinding_and_noncanonical_records() {
+        use crate::{ProposedStorageEffect, StorageOperation};
+        let proposal = |op, digit: &str| value(ProposedStorageEffect::new(op, &digit.repeat(64)));
+        let target = proposal(StorageOperation::Unmount, "1");
+        let other = proposal(StorageOperation::Unmount, "2");
+        let origin = value(RequestId::new("request:v010:storage:prior"));
+        let record = value(mounted_record(principal(), target.resource(), &origin));
+        assert_eq!(
+            value(mounted_origin(&record, &principal(), target.resource())),
+            origin
+        );
+        assert!(mounted_key(proposal(StorageOperation::Mount, "1").resource()).is_err());
+        assert!(mounted_origin(&record, &principal(), other.resource()).is_err());
+        assert!(
+            mounted_origin(
+                &record,
+                &value(PrincipalId::new("unix:uid:1001")),
+                target.resource()
+            )
+            .is_err()
+        );
+        let bytes = record.canonical();
+        let mut wrong_domain = bytes.to_vec();
+        wrong_domain[8] ^= 1;
+        for data in [
+            wrong_domain,
+            bytes[..bytes.len() - 1].to_vec(),
+            [bytes, &[0]].concat(),
+        ] {
+            let malformed = value(RetainedRequest::new(
+                principal(),
+                record.request_id().clone(),
+                data,
+            ));
+            assert!(mounted_origin(&malformed, &principal(), target.resource()).is_err());
         }
     }
 

@@ -155,6 +155,9 @@ void multipleNativeAdministratorsRequireExplicitProtectedSelection()
     auto backlight = owner;
     backlight.purpose = ApprovalPurpose::SetBacklight;
     check(nativeAuthenticationChoices(backlight, identities) == choices);
+    auto storage = owner;
+    storage.purpose = ApprovalPurpose::ReviewStorage;
+    check(nativeAuthenticationChoices(storage, identities) == choices);
     SecretEntry entry;
     check(entry.beginNativeIdentitySelection(*choices));
     check(entry.acceptsInput() && entry.maskedLength() == 0);

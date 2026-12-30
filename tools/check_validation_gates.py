@@ -829,6 +829,7 @@ REVIEWED_STEP_CONDITIONS = {
         "Save prepared runtime substrate": "steps.prepared-substrate.outputs.cache-hit != 'true'",
     },
     ("v010-reusable", "runtime"): {
+        "Check isolated S21 storage bootstrap on KVM": "${{ github.event_name == 'workflow_dispatch' && inputs.s21_storage_bootstrap }}",
         "Stop disposable guest": "${{ always() && steps.toolchain_data.outcome == 'success' }}",
         "Collect QEMU diagnostics": "${{ always() && steps.toolchain_data.outcome == 'success' }}",
         "Upload unqualified v0.10 shell diagnostics": "${{ failure() && steps.toolchain_data.outcome == 'success' }}",
@@ -1326,8 +1327,8 @@ REVIEWED_SHELL_EXECUTION = {
     "qualification/v010/session-security/qualify-s21-drm.sh": "0d5a53118963a456989e49c1be7d01ed609eb98fa379de142629f82152dcbb05",
     "qualification/v010/shell-runtime/guest-ssh.sh": "0591455cb04798b00423f6eb24f4f685e3387c841292e7de8501f124b85ea863",
     "qualification/v010/shell-runtime/prepare-substrate.sh": "c20d78e48321354eaef8ab9c2b42cab922e075bea2828a7a6d15b0d3bbd50b17",
-    "qualification/v010/shell-runtime/run-shell-runtime.sh": "69c489d06175c89840e38adbc80ecdbea7486d8ff6a955f3a68e1073c05d8755",
-    "qualification/v010/shell-runtime/start-vm.sh": "8b975e14850a85d626576d89437caab3d0de1b2a429de0f6cf43e106240d0262",
+    "qualification/v010/shell-runtime/run-shell-runtime.sh": "61867f10f34872616c2b6a56eeb02c302499e2900c3ebdaee88a685bb037f0e5",
+    "qualification/v010/shell-runtime/start-vm.sh": "913fc76ee37a6f061ca29a0f2e5673fa2eea4ef27bb9194e04081c078c7fb4ba",
     "qualification/v010/workstation-acceptance/capture-hardware-session.sh": "ce2257338be8b6b1f9b07248102f28808bbbecf83277f886163127e244d11ad3",
     "qualification/v010/workstation-acceptance/launch-interactive.sh": "f4fc6bc63ee0e5481c98efe84f49fd89740102632215847378112e1187717d84",
     "qualification/v010/workstation-acceptance/run-hardware-qualification.sh": "fa08f7a5cf050d9692de40227b8e40668859d54e801318dfa7dfe7181ed90b72",
@@ -3725,6 +3726,23 @@ def check(root: Path = ROOT) -> list[str]:
             + job_name
             + ": missing exact-source executable binding",
         )
+    storage_step = workflow_step(
+        section(reusable_jobs, "runtime", 2) or "",
+        4,
+        "name",
+        "Check isolated S21 storage bootstrap on KVM",
+    )
+    require(
+        storage_step is not None
+        and executable_run_block(storage_step, 4)
+        == (
+            "set -euo pipefail",
+            "python3 -I -S qualification/v010/session-security/qualify-s21-storage.py",
+        )
+        and "        if: ${{ github.event_name == 'workflow_dispatch' && inputs.s21_storage_bootstrap }}"
+        in storage_step.splitlines(),
+        "S21 managed storage bootstrap requires its isolated opt-in KVM route",
+    )
     display_build = section(reusable_jobs, "display-build", 2) or ""
     native_runtime = section(reusable_jobs, "runtime", 2) or ""
     kernel_hotplug = section(reusable_jobs, "kernel-hotplug", 2) or ""

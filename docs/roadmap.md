@@ -233,6 +233,12 @@ Its machine-readable slice remains `planned` until PR #241 is merged and the
 ledger's required merged-PR evidence is recorded. Broader S17 failure/interaction
 cases, physical Q11 and complete v0.10 release qualification are still pending.
 
+[S21-4 removable storage](qualification/v0.10.0-s21-4-implementation.md)
+remains disabled. The opt-in guest requires non-USB boot, input and
+recovery. It checks same-port replacement while USB remains quarantined.
+Selective admission, continuous exclusion and independently
+verified native transactions remain Level A requirements.
+
 Deliver a complete daily-usable Linura workstation on the exact `arch-hyprland-v1` boundary while keeping the support claim explicitly Experimental. “Complete” describes the ordinary end-user product surface inside that declared profile; it does not imply generic Linux breadth or Stable support.
 
 The required experience includes:

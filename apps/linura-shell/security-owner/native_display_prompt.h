@@ -17,7 +17,8 @@ struct NativeDisplayPromptScope final
         OrdinaryRelease = 5,
         KeptAdoption = 6,
         KeptPredecessorRetirement = 7,
-        SetBacklight = 8
+        SetBacklight = 8,
+        ReviewStorage = 10
     };
     QString digest;
     Purpose purpose = Purpose::Apply;

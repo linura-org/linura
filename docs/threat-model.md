@@ -1044,7 +1044,17 @@ a partial write or lost reply may be misrepresented as verified completion.
   candidate or same-UID fallback repairs unsupported identity evidence.
 - Keep UDisks2/Polkit subject authentication, drive/partition/filesystem
   topology, busy or sibling-volume denial, no arbitrary mount options,
-  and no replay after unplug or ambiguous eject.
+  and no replay after unplug or ambiguous eject. Reject a reused session ID
+  on a different boot, creation time, broker generation or leader. Reject
+  duplicate native keys, stacked mounts, changed collateral mounts, partition
+  number disagreement and a replaced USB attachment even if the device
+  number survives. Pin the worker and mount namespace through the Polkit
+  read. Reject a substituted bus sender, service restart, challenge or
+  malformed reply. Keep storage review separate from panel dispatch.
+  Reject hidden parents, bind roots, replaced mount IDs, changed
+  propagation or source, and overlapping or expired samples even across
+  suspend. Neither the removable-media path prefix nor a stable
+  provider sibling ID proves ownership, writer quiescence or power isolation.
 - Reuse S17 secure suspend, native inhibitors including `block-weak`,
   principal and non-replayable power recovery, without force shortcuts.
 - Final success requires independent post-effect observation; synthetic
@@ -1718,3 +1728,73 @@ the live startup or replacement recovery socket, and the exact security epoch
 before exposing owner frames or input. Both original review clocks and the
 ordinary startup fence continue to apply. Closing or consuming this review
 leaves dispatch and protection retirement to their separate managed phases.
+
+## S21-4 storage confirmation and replay
+
+Another process in the same login could substitute a device between
+confirmation and dispatch or reuse a previous review after media replacement.
+The protected surface shows the selected operation and target. The worker
+checks the bound generation again and accepts a single reserved request.
+A missing reply consumes the attempt. A method return alone cannot establish
+success. Unproven ownership, writer exclusion or power-domain membership
+blocks release even if the caller's mount namespace appears clear.
+
+UDisks2 could return a valid path that differs from the observed mount.
+Bind the reply to the consumed exchange and compare it with the sole
+independently observed point on each live read. Missing or contradictory
+replies leave the live result inconclusive. A matching path cannot prove
+who mounted the device or authorize Unmount.
+
+An interrupted Mount may leave an indexed request with no corresponding
+signed verification. A recovered mount can also occupy the same path.
+Require a matching committed live handoff, login and observed generation.
+Compare the full signed provenance even when the journal authenticates the
+lookup. Refuse a different Unmount request label for the same generation.
+A concurrent native client could still cause the observed change while
+the call is in flight. Keep release disabled without preventive exclusion.
+
+A thread may use a private file table or directory. Scanning the leader
+alone can miss a busy sibling. A later mount can reuse a path, device
+number and ordinary mount ID. Compare the observed mount root and unique
+kernel ID, monitor mount changes and retain the original sysfs handles.
+Check both file locks on the filesystem and locks on the block device
+node. A process can access a device without taking any advisory lock.
+A short open and close can fall between scans. Preserve the veto from
+the first matching device event across every pre-dispatch read. Fail on
+watch removal, queue overflow or excessive unrelated activity. A quiet
+watch cannot exclude a descriptor opened earlier, a different device
+node for the same medium or an open after the last check.
+The separate metadata observer can detect a pre-existing descriptor in
+one pinned process across a namespace boundary. It cannot rule out other
+processes, queued descriptor transfers or new opens. Keep these capabilities
+out of Control and the executor. Confine the observer to the guest with a
+fixed lifetime, input size and response, and no public socket. The independent
+cgroup challenge must demonstrate that the earlier handle survives a new
+open restriction. A queued Unix-domain message can retain an open file
+description after the sender closes its descriptor. A memory mapping can
+outlive the recipient's descriptor. Test both lifetimes and require EPERM
+at receive under a separate syscall restriction. Confining one receiver
+cannot attest other processes or drain the queue. An attacker who obtained
+access before the default policy changed could keep it across checks.
+An initramfs-only rule can leave a protected device node accessible
+after switch-root when the installed udev rules run. Stage the same
+deny-only rule in both places. Recheck the live module default, both
+hubs and the raw node set, including permission and inode changes.
+A process with independent administrative rights may bypass file modes
+or change boot settings. Such a deployment cannot obtain a release.
+
+A second device on the other root hub could share the same controller.
+Require the complete pair with matching policy, no other attachment and
+stable pins. An attachment between samples still needs preventive control.
+No lease against an unconstrained root process is claimed.
+
+A stale UDisks2 record could associate a reused device number and mount
+point with a former caller. Require an exact root-protected transient
+record and a stable unique kernel mount ID. Both can veto. Neither proves
+the record belongs to that mount lifetime.
+
+After a restart, two identical snapshots can describe replacement media
+or an unrelated mount. Compare the signed original scope, including the
+rest of the mount tree, with both samples. Reject a mismatched request
+before recording a device disagreement. Never infer eject or power loss
+from a vanished device.

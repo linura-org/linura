@@ -86,6 +86,26 @@ CONF_KINDS = {
     "packaging/sysusers.d/linura-display-entry.conf": "sysusers-display-entry",
     "tests/acceptance/v05/49-linura-v05-qualification-dbus.conf": "xml",
 }
+# Only the pinned units can repeat the reviewed directives in their
+# respective sections. Keep the ordinary INI parser active.
+STORAGE_FENCE = "packaging/udisks2/90-linura-storage.conf"
+STORAGE_DEVTMPFS = "packaging/udisks2/91-linura-devtmpfs.conf"
+STORAGE_UNITS = {
+    "packaging/udisks2/linura-storage-quarantine@.service": "86baa79f2e5058c6ef5e37be88ef72b98eb1b34c5f85caf2e7621b6fdc661ae5",
+    "packaging/udisks2/linura-storage-quarantine.socket": "e0f583797c42d6a435d59559bf142100e72d23c04e7c365a5fd3cfa09969a4ca",
+    STORAGE_FENCE: "f9bda97acc431319494ec00c84171e8d2644294730ecd5db4ddc579d51d2251b",
+    STORAGE_DEVTMPFS: "10cf389a3dc429458b4369cae69dd4d35420ad93cfaaaa8a6c485cfe6334767d",
+    "packaging/udisks2/linura-storage-record.socket": "0b8978b4288c741961f5f2bb85bba8c00c79e4c7fb622110afbb159a06e0da1a",
+    "packaging/udisks2/linura-storage-record@.service": "1bb41330273a782090211f911db53cff3746e96694b6b0572f4e05b328d1fe2e",
+}
+# These three inputs act together before the ordinary service sandbox.
+# Only the exact reviewed files are classified. In particular, a udev
+# program must never be treated as a Polkit script or a generic .conf.
+STORAGE_BOOT_INPUTS = {
+    "packaging/arch/archiso/airootfs/etc/mkinitcpio.conf.d/72-linura-storage-guard.conf": "8bab556d94a140d0228c582960039530ab990a651161412e229ed045f4860af0",
+    "packaging/arch/archiso/airootfs/usr/lib/linura/storage/quarantine.cmdline": "1ea2fded853fb75ec7444521e76c7f60de2959d436e171d7927f3d56609bbb35",
+    "packaging/arch/archiso/airootfs/usr/lib/udev/rules.d/72-linura-storage-guard.rules": "d1cf190a9574e37937e1725d475c92d3c2aed5a3824efe9ac17047078ac7418b",
+}
 POLKIT_RULES = frozenset(
     {
         "packaging/polkit-1/rules.d/50-linura-executor-session.rules",
@@ -133,6 +153,10 @@ def tracked(root: Path) -> list[Path]:
             raise ValueError(f"unsafe tracked source entry: {name}")
         if name == "tools/codex/versions.env" and mode != "100644":
             raise ValueError("executable tracked toolchain contract")
+        if name in STORAGE_UNITS and mode != "100644":
+            raise ValueError("executable storage observer unit")
+        if name in STORAGE_BOOT_INPUTS and mode != "100644":
+            raise ValueError("executable storage boot input")
         names.add(name)
         candidate = root
         for part in relative.parts:
@@ -151,6 +175,10 @@ def classify(path: Path, content: bytes) -> str:
     name = path.as_posix()
     if name in FROZEN_FORMAT_INPUTS:
         return "protected"
+    if name in STORAGE_BOOT_INPUTS:
+        return "storage-boot"
+    if name in STORAGE_UNITS:
+        return "ini"
     if name in PLAIN:
         return "text"
     if name in REQUIREMENT_LOCKS:
@@ -215,6 +243,10 @@ def _reject_json_constant(value: str) -> None:
 def format_errors(path: Path, content: bytes, kind: str) -> list[str]:
     errors: list[str] = []
     label = path.as_posix()
+    if label in STORAGE_UNITS and (
+        kind != "ini" or hashlib.sha256(content).hexdigest() != STORAGE_UNITS[label]
+    ):
+        errors.append(f"{label}: unreviewed storage observer unit")
     if (
         b"\0" in content
         or b"\r" in content
@@ -230,6 +262,9 @@ def format_errors(path: Path, content: bytes, kind: str) -> list[str]:
             expected = FROZEN_FORMAT_INPUTS[label]
             if hashlib.sha256(content).hexdigest() != expected:
                 errors.append(f"{label}: immutable source digest changed")
+        elif kind == "storage-boot":
+            if hashlib.sha256(content).hexdigest() != STORAGE_BOOT_INPUTS.get(label):
+                errors.append(f"{label}: unreviewed storage boot policy")
         elif kind == "toml":
             tomllib.loads(text)
         elif kind == "json":
@@ -266,6 +301,22 @@ def format_errors(path: Path, content: bytes, kind: str) -> list[str]:
                     entry = (section, name.lower())
                     repeated_unit_field = (
                         (
+                            label in (STORAGE_FENCE, STORAGE_DEVTMPFS)
+                            and kind == "ini"
+                            and section == "Slice"
+                            and name == "DeviceAllow"
+                        )
+                        or (
+                            label in STORAGE_UNITS
+                            and label not in (STORAGE_FENCE, STORAGE_DEVTMPFS)
+                            and kind == "ini"
+                            and (section, name)
+                            in {
+                                ("Unit", "ConditionKernelCommandLine"),
+                                ("Service", "SystemCallFilter"),
+                            }
+                        )
+                        or (
                             path.suffix == ".service"
                             and kind == "ini"
                             and section == "Service"

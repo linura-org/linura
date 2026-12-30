@@ -117,7 +117,7 @@ pub fn protect_before_native_sleep() -> Result<(), String> {
     crate::sleep_helper::enter_unprivileged()?;
     let channel = NativeSessionChannel {
         connection: crate::bus::connect_native_bus(None)?,
-        role: NativeSessionRole::Executor,
+        role: Some(NativeSessionRole::Executor),
     };
     let control = channel.trusted_service(NativeSessionRole::Control, Instant::now())?;
     let reply = channel.call_with_budget(

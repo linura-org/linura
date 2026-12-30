@@ -9,6 +9,7 @@ repository.workspace = true
 [features]
 # Fixed synthetic lifecycle for the authority runtime's storage tests only.
 s21-backlight-storage-fixture = []
+s21-removable-storage-fixture = []
 
 [dependencies]
 hex = "0.4"

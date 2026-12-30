@@ -29,6 +29,7 @@ mod ordinary_handoff;
 mod ordinary_power;
 pub use approval::{
     NativeDisplayApprovalBinding, NativeDisplayApprovalPurpose, NativeDisplayApprovalRequest,
+    StorageReviewTarget,
 };
 mod continuation;
 mod decision;

@@ -1,8 +1,8 @@
 //! Closed software fixture for the authority runtime's storage tests.
 //! No caller-selected request, key, approval, observer or executor. Only the
 //! storage adapters receive the ephemeral verifier. Control never leaves here.
+use super::fixture_key::fresh_key;
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -279,17 +279,6 @@ fn fixture_ports(state: &Arc<Mutex<ReadState>>) -> (FixtureApproval, Executor, V
         },
         Verifier(state.clone(), 0),
     )
-}
-
-fn fresh_key() -> Vec<u8> {
-    let mut authority_key = Vec::with_capacity(32);
-    let read = valid(
-        valid(std::fs::File::open("/dev/urandom"))
-            .take(32)
-            .read_to_end(&mut authority_key),
-    );
-    assert_eq!(read, 32);
-    authority_key
 }
 
 fn initial_state() -> Arc<Mutex<ReadState>> {

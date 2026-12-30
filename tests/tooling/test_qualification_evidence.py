@@ -194,6 +194,39 @@ class QualificationEvidenceTests(unittest.TestCase):
             "session": session,
             "lock_resource": f"session:lock:{boot}:1000:c2:100:{owner}:1",
             "backlight_absence": result,
+            "storage_inventory": {
+                "claim": "udisks2-disposable-inventory-only",
+                "version": "2.10.1",
+                "device_number": 2048,
+                "disk_sequence": 4,
+                "size_bytes": 67108864,
+                "provider_owner": ":1.52",
+                "provider_invocation": "a" * 32,
+                "replacement_owner": ":1.53",
+                "replacement_invocation": "b" * 32,
+                "old_owner_gone": True,
+                "kernel_usb": True,
+                "provider_agrees": True,
+                "observer_sha256": "9" * 64,
+                "reference_sha256": "7" * 64,
+                "reference_cycle": ["absent", "held-before-start", "absent"],
+                "device_policy": ["allowed", "denied-existing-readable"],
+                "usb_defaults": "automatic",
+                "queued_transfer": ["mapped-after-close", "receive-denied"],
+                "subject": ":1.51",
+                "replacement_subject": ":1.54",
+                "login_uid": 1000,
+                "login_session": "c2",
+                "login_generation": "100",
+                "raw_lock_cycle": ["clear", "busy", "clear"],
+                "raw_open_cycle": ["quiet", "unlocked-open", "locked", "closed-veto"],
+                "foreign_open_cycle": ["quiet", "closed-veto"],
+                "inventory_bindings": ["1" * 64, "2" * 64],
+                "strict_mount_view": "stack-denied",
+                "base_policies_observed": True,
+                "pinned_replacement_refused": True,
+                "transactions_qualified": False,
+            },
         }
         events = [
             {
@@ -227,6 +260,8 @@ class QualificationEvidenceTests(unittest.TestCase):
         binaries = "s21-backlight-images.sha256"
         inputs = {
             bootstrap: json.dumps(report),
+            "s21-reference-observer.sha256": "7" * 64 + "  s21-reference-observer\n",
+            "s21-storage-observer.sha256": "9" * 64 + "  s21-storage-observer\n",
             journal: "".join(json.dumps(e) + "\n" for e in events),
             binaries: "".join(f"{digest}  {name}\n" for name, digest in images.items()),
         }
@@ -244,9 +279,72 @@ class QualificationEvidenceTests(unittest.TestCase):
                             "size": len(data),
                             "sha256": hashlib.sha256(data).hexdigest(),
                         }
-                semantic_verifier._verify_backlight_absence(bundle, artifacts)
+                semantic_verifier._verify_native_device_probes(bundle, artifacts)
 
             verify(inputs)
+            for key, value in [
+                ("size_bytes", 0),
+                ("disk_sequence", True),
+                ("device_number", -1),
+                ("observer_sha256", "8" * 64),
+                ("reference_sha256", "9" * 64),
+                ("reference_sha256", "0" * 64),
+                ("reference_cycle", ["absent", "absent", "absent"]),
+                (
+                    "reference_cycle",
+                    ["absent", "held-before-start", "held-before-start"],
+                ),
+                ("device_policy", "exclusive"),
+                ("usb_defaults", "closed"),
+                ("queued_transfer", ["receive-denied", "mapped-after-close"]),
+                ("subject", ":1.52"),
+                ("replacement_subject", ":1.51"),
+                ("login_uid", True),
+                ("login_uid", 1001),
+                ("login_session", "c1"),
+                ("login_generation", "101"),
+                ("raw_lock_cycle", ["clear", "clear", "clear"]),
+                ("raw_lock_cycle", ["busy", "clear", "busy"]),
+                ("raw_open_cycle", ["quiet", "quiet", "locked", "closed-veto"]),
+                ("raw_open_cycle", ["quiet", "unlocked-open", "locked", "quiet"]),
+                ("foreign_open_cycle", ["quiet", "quiet"]),
+                ("inventory_bindings", ["1" * 64]),
+                ("inventory_bindings", ["1" * 64, "1" * 64]),
+                ("inventory_bindings", ["0" * 64, "1" * 64]),
+                ("inventory_bindings", [True, "1" * 64]),
+                ("inventory_bindings", ["1" * 64, "a" * 63]),
+                ("strict_mount_view", "stack-approved"),
+                ("strict_mount_view", True),
+                ("base_policies_observed", 1),
+                ("pinned_replacement_refused", False),
+                ("transactions_qualified", True),
+                ("provider_agrees", False),
+                ("old_owner_gone", 1),
+                ("replacement_owner", ":1.52"),
+                ("replacement_owner", "org.freedesktop.UDisks2"),
+                ("provider_invocation", "0" * 32),
+                ("replacement_invocation", "a" * 32),
+                ("replacement_invocation", "bad"),
+                ("provider_owner", "org.freedesktop.UDisks2"),
+                ("kernel_usb", False),
+                ("unknown", True),
+            ]:
+                with (
+                    self.subTest(key=key),
+                    self.assertRaises(semantic_verifier.VerificationError),
+                ):
+                    verify(
+                        inputs
+                        | {
+                            bootstrap: json.dumps(
+                                report
+                                | {
+                                    "storage_inventory": report["storage_inventory"]
+                                    | {key: value}
+                                }
+                            )
+                        }
+                    )
             for name in inputs:
                 with self.assertRaises(semantic_verifier.VerificationError):
                     verify(inputs, omit=name)

@@ -38,7 +38,15 @@ class S21ProposedDesignTests(unittest.TestCase):
     def test_no_duplicate_mutation_or_weakening_of_critical_controls(self):
         doc = tomllib.loads(SOURCE.read_text(encoding="utf-8"))
         candidates = doc["candidate_operation"]
-        self.assertEqual(len(candidates), 6)
+        self.assertEqual(len(candidates), 7)
+        admission = [
+            item for item in candidates if item["provider"] == "linux-usb-admission"
+        ]
+        self.assertEqual(len(admission), 1)
+        self.assertEqual(admission[0]["id"], "operation:storage.device.admit")
+        self.assertEqual(admission[0]["risk_floor"], "security-sensitive")
+        self.assertEqual(admission[0]["requested_keys"], ["probe_ready"])
+        self.assertIn("continuous-confinement", admission[0]["requires"])
         ids = [item["id"] for item in candidates]
         self.assertEqual(len(ids), len(set(ids)))
         for item in candidates:

@@ -1,0 +1,18 @@
+[Unit]
+Description=Disposable S21 read-only storage boot challenge
+Requires=linura-storage-quarantine.socket linura-storage-record.socket dbus.service
+After=linura-storage-quarantine.socket linura-storage-record.socket dbus.service systemd-udev-trigger.service
+ConditionVirtualization=kvm
+ConditionKernelCommandLine=linura.storage_guard=quarantine-v1
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -S /opt/linura-source/qualification/v010/session-security/provision-native-session.py --witness-storage-boot
+TimeoutStartSec=240
+StandardOutput=tty
+TTYPath=/dev/ttyS1
+StandardError=journal
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

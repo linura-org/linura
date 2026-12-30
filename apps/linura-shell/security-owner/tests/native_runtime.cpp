@@ -755,6 +755,25 @@ int main(int argc, char **argv)
         QStringLiteral("LNBL-REVIEW:1\nbacklight:physical:abcd1234-1234-4567-89ab-0123456789ab:"
                        "1000:2:42:44444444-4444-4444-8444-444444444444\n") +
         displayTopology + QStringLiteral("\n7\n70\n50\n10\n100");
+    auto storage = backlight;
+    storage.purpose = 17;
+    storage.request = storage.plan = QStringLiteral("request:v010:storage:removable-test");
+    const auto storageMaterial = QStringLiteral("LNST-REVIEW:1\n") + QString(64, QLatin1Char('a')) +
+                                 QLatin1Char('\n') + displayTopology +
+                                 QStringLiteral("\n7\nmount\nusb_A\nsda1");
+    assert(!storage.scope());
+    const auto removable =
+        storage.displayScope(storageMaterial, QStringLiteral("Read files"), 1000, 1000);
+    assert(removable && removable->deviceReview() &&
+           removable->deviceReview()->block == QStringLiteral("sda1"));
+    assert(!backlight.displayScope(storageMaterial, QStringLiteral("Read files"), 1000, 1000));
+    assert(!storage.displayScope(backlightMaterial, QStringLiteral("Read files"), 1000, 1000));
+    for (const auto &bad : {QString(storageMaterial).replace("mount", "eject"),
+                            QString(storageMaterial).replace("mount", "format"),
+                            QString(storageMaterial).replace("sda1", "../sda1"),
+                            QString(storageMaterial).replace("sda1", "-"),
+                            storageMaterial + QStringLiteral("\nforce")})
+        assert(!storage.displayScope(bad, QStringLiteral("Read files"), 1000, 1000));
     assert(!backlight.scope());
     assert(backlight.displayScope(backlightMaterial, QStringLiteral("Reduce glare"), 1000, 1000));
     assert(!displayApproval.displayScope(backlightMaterial, QStringLiteral("Reduce glare"), 1000,

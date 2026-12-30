@@ -7,7 +7,7 @@
 //! be independently qualified before enabling writes.
 
 use super::kernel::{KernelBacklightError, KernelBacklightSnapshot, observe_kernel_backlights};
-use crate::logind::backlight_subject::BacklightSubjectProbe;
+use crate::logind::original_subject::OriginalSessionProbe;
 use crate::logind::{LogindSessionObserver, NativeBacklightSession};
 
 pub(super) const MAX_CANDIDATE_AGE_MS: u64 = 2_000;
@@ -97,7 +97,7 @@ pub fn observe_caller_backlight_candidate_with_budget(
 /// native probes. No handles leave the adapter. Rechecking cannot refresh
 /// the acquisition time, replace the original subject or extend the budget.
 pub struct PinnedBacklightCandidate {
-    probe: BacklightSubjectProbe,
+    probe: OriginalSessionProbe,
     sample: BacklightCandidate,
     valid: std::cell::Cell<bool>,
 }
@@ -117,7 +117,7 @@ impl PinnedBacklightCandidate {
         pid: u32,
         budget: std::time::Duration,
     ) -> Result<Self, BacklightCandidateError> {
-        let probe = BacklightSubjectProbe::connect(expected, bus_guid, sender, pid, budget)
+        let probe = OriginalSessionProbe::connect(expected, bus_guid, sender, pid, budget)
             .map_err(|_| BacklightCandidateError::SessionUnavailable)?;
         let sample = sample_subject(&probe)?;
         Ok(Self {
@@ -156,7 +156,7 @@ fn revalidate_pinned(
 }
 
 fn sample_subject(
-    probe: &BacklightSubjectProbe,
+    probe: &OriginalSessionProbe,
 ) -> Result<BacklightCandidate, BacklightCandidateError> {
     let (before, after, first, second) = read_inventory(probe)?;
     qualify_candidate_pair(before, after, first, second)
@@ -169,7 +169,7 @@ type Inventory = (
     Vec<KernelBacklightSnapshot>,
 );
 
-fn read_inventory(probe: &BacklightSubjectProbe) -> Result<Inventory, BacklightCandidateError> {
+fn read_inventory(probe: &OriginalSessionProbe) -> Result<Inventory, BacklightCandidateError> {
     let before = probe
         .observe()
         .map_err(|_| BacklightCandidateError::SessionUnavailable)?;
@@ -190,7 +190,7 @@ fn read_inventory(probe: &BacklightSubjectProbe) -> Result<Inventory, BacklightC
 /// A scoped negative observation. Failure to open or enumerate the class
 /// must never count as absence. No conversion to a candidate or permit.
 pub struct PinnedBacklightAbsence {
-    probe: BacklightSubjectProbe,
+    probe: OriginalSessionProbe,
     session: NativeBacklightSession,
 }
 
@@ -218,7 +218,7 @@ impl PinnedBacklightAbsence {
         pid: u32,
         budget: std::time::Duration,
     ) -> Result<Self, BacklightCandidateError> {
-        let probe = BacklightSubjectProbe::connect(expected, bus_guid, sender, pid, budget)
+        let probe = OriginalSessionProbe::connect(expected, bus_guid, sender, pid, budget)
             .map_err(|_| BacklightCandidateError::SessionUnavailable)?;
         let session = require_empty(read_inventory(&probe)?)?;
         Ok(Self { probe, session })

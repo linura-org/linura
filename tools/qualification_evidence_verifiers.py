@@ -1528,8 +1528,8 @@ def _verify_v09(
     )
 
 
-def _verify_backlight_absence(bundle: Path, artifacts: dict[str, Any]) -> None:
-    """Replay only the installed no-panel probe. Nothing here proves a write."""
+def _verify_native_device_probes(bundle: Path, artifacts: dict[str, Any]) -> None:
+    """Replay the installed no-panel and disposable USB probes. Neither proves a write."""
 
     def read(name: str, limit: int) -> str:
         path = _bundle_file(bundle, name)
@@ -1558,10 +1558,127 @@ def _verify_backlight_absence(bundle: Path, artifacts: dict[str, Any]) -> None:
             raise VerificationError("invalid backlight evidence") from exc
 
     report = decode(read("s17-native-bootstrap.json", 65536))
+    session = _required_object(report.get("session"), "missing graphical login")
+    observer = read("s21-storage-observer.sha256", 128)
+    reference = read("s21-reference-observer.sha256", 128)
+    storage = _required_object(
+        report.get("storage_inventory"), "missing UDisks2 guest probe"
+    )
+    _require(
+        set(storage)
+        == {
+            "claim",
+            "version",
+            "device_number",
+            "disk_sequence",
+            "size_bytes",
+            "provider_owner",
+            "provider_invocation",
+            "replacement_owner",
+            "replacement_invocation",
+            "old_owner_gone",
+            "kernel_usb",
+            "provider_agrees",
+            "observer_sha256",
+            "subject",
+            "replacement_subject",
+            "login_uid",
+            "login_session",
+            "login_generation",
+            "inventory_bindings",
+            "strict_mount_view",
+            "raw_lock_cycle",
+            "raw_open_cycle",
+            "foreign_open_cycle",
+            "reference_sha256",
+            "reference_cycle",
+            "device_policy",
+            "usb_defaults",
+            "queued_transfer",
+            "base_policies_observed",
+            "pinned_replacement_refused",
+            "transactions_qualified",
+        }
+        and storage["claim"] == "udisks2-disposable-inventory-only"
+        and isinstance(storage["version"], str)
+        and re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", storage["version"]) is not None
+        and isinstance(storage["provider_owner"], str)
+        and re.fullmatch(r":[0-9]+\.[0-9]+", storage["provider_owner"]) is not None
+        and all(
+            type(storage[k]) is int and 0 < storage[k] < 2**64
+            for k in ("device_number", "disk_sequence", "size_bytes")
+        )
+        and isinstance(storage["replacement_owner"], str)
+        and re.fullmatch(r":[0-9]+\.[0-9]+", storage["replacement_owner"]) is not None
+        and storage["replacement_owner"] != storage["provider_owner"]
+        and all(
+            isinstance(storage[k], str)
+            and re.fullmatch("[0-9a-f]{32}", storage[k]) is not None
+            and storage[k] != "0" * 32
+            for k in ("provider_invocation", "replacement_invocation")
+        )
+        and storage["replacement_invocation"] != storage["provider_invocation"]
+        and storage["old_owner_gone"] is True
+        and storage["size_bytes"] == 67108864
+        and storage["provider_agrees"] is True
+        and storage["kernel_usb"] is True
+        and isinstance(storage["observer_sha256"], str)
+        and re.fullmatch("[0-9a-f]{64}", storage["observer_sha256"]) is not None
+        and storage["observer_sha256"] != "0" * 64
+        and observer == storage["observer_sha256"] + "  s21-storage-observer\n"
+        and type(storage["login_uid"]) is int
+        and 0 < storage["login_uid"] < 2**32
+        and str(storage["login_uid"]) == session.get("User")
+        and storage["login_session"] == session.get("Id")
+        and storage["login_generation"] == session.get("TimestampMonotonic")
+        and all(
+            isinstance(storage[k], str)
+            and len(storage[k]) <= 128
+            and re.fullmatch(r":[0-9]+\.[0-9]+", storage[k]) is not None
+            for k in ("subject", "replacement_subject")
+        )
+        and len(
+            {
+                storage[k]
+                for k in (
+                    "subject",
+                    "replacement_subject",
+                    "provider_owner",
+                    "replacement_owner",
+                )
+            }
+        )
+        == 4
+        and storage["strict_mount_view"] in ("stack-denied", "unstacked")
+        and isinstance(storage["inventory_bindings"], list)
+        and len(storage["inventory_bindings"]) == 2
+        and all(
+            isinstance(d, str)
+            and re.fullmatch("[0-9a-f]{64}", d) is not None
+            and d != "0" * 64
+            for d in storage["inventory_bindings"]
+        )
+        and storage["inventory_bindings"][0] != storage["inventory_bindings"][1]
+        and storage["raw_lock_cycle"] == ["clear", "busy", "clear"]
+        and storage["raw_open_cycle"]
+        == ["quiet", "unlocked-open", "locked", "closed-veto"]
+        and storage["foreign_open_cycle"] == ["quiet", "closed-veto"]
+        and isinstance(storage["reference_sha256"], str)
+        and re.fullmatch("[0-9a-f]{64}", storage["reference_sha256"]) is not None
+        and storage["reference_sha256"] not in ("0" * 64, storage["observer_sha256"])
+        and reference == storage["reference_sha256"] + "  s21-reference-observer\n"
+        and storage["reference_cycle"] == ["absent", "held-before-start", "absent"]
+        and storage["device_policy"] == ["allowed", "denied-existing-readable"]
+        and storage["usb_defaults"] == "automatic"
+        and storage["queued_transfer"] == ["mapped-after-close", "receive-denied"]
+        and storage["base_policies_observed"] is True
+        and storage["pinned_replacement_refused"] is True
+        and storage["transactions_qualified"] is False,
+        "invalid disposable UDisks2 inventory evidence",
+    )
     observed = _required_object(
         report.get("backlight_absence"), "missing backlight probe"
     )
-    session = _required_object(report.get("session"), "missing graphical login")
     _require(
         type(report.get("schema_version")) is int
         and report["schema_version"] == 1
@@ -1811,7 +1928,7 @@ def _verify_v010(
         bool(artifacts),
         "v0.10 retained artifact bindings are missing",
     )
-    _verify_backlight_absence(bundle, artifacts)
+    _verify_native_device_probes(bundle, artifacts)
     for name, binding in artifacts.items():
         _require(
             isinstance(binding, dict) and set(binding) == {"sha256", "size"},

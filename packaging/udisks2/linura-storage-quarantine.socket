@@ -1,0 +1,14 @@
+[Unit]
+Description=Linura USB attachment review
+ConditionKernelCommandLine=linura.storage_guard=quarantine-v1
+ConditionKernelCommandLine=usbcore.authorized_default=0
+
+[Socket]
+ListenSequentialPacket=/run/linura-storage-quarantine.sock
+SocketUser=linura-authority
+SocketGroup=linura-authority
+SocketMode=0600
+Accept=yes
+MaxConnections=4
+Backlog=4
+RemoveOnStop=yes

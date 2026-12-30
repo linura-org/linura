@@ -65,6 +65,7 @@ class NativeInput:
         self._sequence = 0
         self._verified_pid = None
         self._reset_attempted = False
+        self._storage_step = 0
         self._buffer = bytearray()
         self._events: deque[dict[str, Any]] = deque()
         try:
@@ -222,6 +223,79 @@ class NativeInput:
             expected, {"guest": True, "reason": reason}, time.monotonic() + budget
         )
 
+    def require_storage_boot(self, guest, root: str, size: int) -> None:
+        """Check the live VMM independently of any guest reports."""
+        if (
+            self._verified_pid is None
+            or self._verified_pid != guest.pid
+            or guest.poll() is not None
+            or self._storage_step not in (0, 4)
+        ):
+            raise RuntimeError("unavailable storage boot peer")
+        status = self.__exchange("query-status")
+        kvm = self.__exchange("query-kvm")
+        disks = self.__exchange("query-block")
+        if (
+            status.get("running") is not True
+            or status.get("status") != "running"
+            or kvm.get("present") is not True
+            or kvm.get("enabled") is not True
+            or not isinstance(disks, list)
+            or len(disks) != 1
+        ):
+            raise RuntimeError("unexpected storage qualification machine")
+        disk = disks[0]
+        node = disk["inserted"]
+        image = node["image"]
+        if (
+            disk["qdev"] != "/machine/peripheral/s21-root/virtio-backend"
+            or disk["removable"] is not False
+            or disk["io-status"] != "ok"
+            or node["node-name"] != "linura-root"
+            or node["drv"] != "raw"
+            or node["active"] is not True
+            or node["ro"] is not True
+            or node["backing_file_depth"] != 0
+            or node["file"] != root
+            or image["filename"] != root
+            or image["format"] != "raw"
+            or image["virtual-size"] != size
+            or "backing-image" in image
+            or guest.poll() is not None
+        ):
+            raise RuntimeError("untrusted live storage root")
+
+    def advance_storage(self, guest) -> None:
+        """Attach and remove the same sealed medium twice on one private VM."""
+        if (
+            self._verified_pid is None
+            or self._verified_pid != guest.pid
+            or guest.poll() is not None
+            or self._storage_step >= 4
+        ):
+            raise RuntimeError("unavailable disposable storage VM")
+        step, self._storage_step = self._storage_step, 4
+        # Consume the sequence before I/O. Never retry an uncertain hotplug.
+        identity = {"id": "linura-s21-probe"}
+        if step % 2:
+            result = self.__exchange("device_del", identity)
+        else:
+            result = self.__exchange(
+                "device_add",
+                {
+                    **identity,
+                    "driver": "usb-storage",
+                    "bus": "linura-s21-storage-usb.0",
+                    "port": "1",
+                    "drive": "linura-s21-ext4",
+                    "serial": "LINURA-S21-4",
+                    "removable": True,
+                },
+            )
+        if result != {} or guest.poll() is not None:
+            raise RuntimeError("unconfirmed disposable USB transition")
+        self._storage_step = step + 1
+
     def reset_disposable_display(self, console, deadline: float) -> None:
         # A host fault for the private snapshot-only KVM fixture. No guest
         # authority, lifecycle port or general monitor command is exposed.
@@ -317,3 +391,34 @@ class NativeInput:
             # No receipt, extra fields or malformed acknowledgement proves
             # that the guest has received the event.
             raise RuntimeError("native input QMP hardware acknowledgement is malformed")
+
+
+def exercise_quarantine(transport, guest, expected: dict, observe) -> None:
+    """Same replacement challenge over either guest evidence transport."""
+    generations: set[str] = set()
+    port = None
+    for present in (True, False, True, False):
+        transport.advance_storage(guest)
+        observed = observe(present)
+        generation = observed.pop("generation")
+        current = observed.pop("port")
+        if observed != expected or guest.poll() is not None:
+            raise RuntimeError("storage profile changed across attachment")
+        if not present:
+            if current is not None or generation is not None:
+                raise RuntimeError("storage detachment was not independently confirmed")
+            continue
+        if (
+            not isinstance(current, str)
+            or not re.fullmatch(r"[1-9][0-9]{0,2}-1", current)
+            or port is not None
+            and current != port
+            or not isinstance(generation, str)
+            or not re.fullmatch("[a-f0-9]{64}", generation)
+            or generation == "0" * 64
+            or generation in generations
+        ):
+            raise RuntimeError("unexpected storage attachment generation")
+        port = current
+        generations.add(generation)
+    print("Quarantined same-port USB replacement verified", expected["selector"])

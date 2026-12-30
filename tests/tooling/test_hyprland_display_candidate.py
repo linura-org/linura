@@ -255,6 +255,9 @@ class HyprlandDisplayCandidateTests(unittest.TestCase):
         self.retain()
         runtime = tomllib.loads((self.root / candidate.INPUTS[3]).read_text())
         required = set(runtime["runtime_packages"])
+        sdk = tomllib.loads((self.root / candidate.INPUTS[1]).read_text())
+        self.assertIn("udisks2", required)
+        self.assertLessEqual(required, set(sdk["runtime_packages"]))
         # Reproduce the actual Arch guest: no git/meson/private protocol build
         # tools or Glaze. Removing only the last Glaze row missed this mismatch.
         inventory = "\n".join(
@@ -283,6 +286,7 @@ class HyprlandDisplayCandidateTests(unittest.TestCase):
         for wrong in (
             "",
             inventory.replace("hyprland 0.56.2-3", "hyprland unsupported"),
+            inventory.replace("udisks2 2.11.2-1", "udisks2 unsupported"),
             inventory + "\nunbound-runtime-provider 1",
             inventory + "\n" + inventory.splitlines()[0],
             "\n".join(

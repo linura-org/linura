@@ -55,6 +55,7 @@ runtime_packages = [
   "wayland",
   "wayland-protocols",
   "polkit",
+  "udisks2",
   "at-spi2-core",
   "libcap",
   "libxkbcommon",
@@ -378,6 +379,11 @@ sha256 = "adcfd4ca14c0d0480f84bc686964b88f129381d5e7ed7bc670473a7ac547fb71"
 name = "ttf-dejavu"
 version = "2.37+18+g9b5d1b2f-8"
 sha256 = "d46da489e776dd3d74def85d6d613509db408e9de7a7e3445c63832fd3798e65"
+
+[[package]]
+name = "udisks2"
+version = "2.11.2-1"
+sha256 = "4b6fa221f14a248cc86d0ea8e0380d09965305a38d3cb19aba318508fe61efdb"
 
 [[package]]
 name = "vulkan-swrast"

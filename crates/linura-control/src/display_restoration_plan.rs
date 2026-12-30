@@ -530,12 +530,16 @@ impl PlanPreviewControl {
         let pending = self.start_independent_observations(requests.each_ref(), deadline)?;
         // A separate provider slot and the same absolute deadline bound the
         // original witness. Always finish the group, including on refusal.
-        let protection = self
-            .observe_before(protection_query, deadline)
-            .inspect_err(report_layout_refusal);
-        let layout = self
-            .finish_independent_observations(pending)
-            .inspect_err(report_layout_refusal)?;
+        let protection = self.observe_before(protection_query, deadline);
+        // Consume both results before diagnostics. A blocked log sink must
+        // never spend the outstanding probes' shared time budget.
+        let layout = self.finish_independent_observations(pending);
+        let protection = protection.inspect_err(|error| {
+            report_layout_refusal(error, "control-original-layout-witness-timeout");
+        });
+        let layout = layout.inspect_err(|error| {
+            report_layout_refusal(error, "control-original-layout-group-timeout");
+        })?;
         let protection = protection?.observation;
         let now = now_ms()?;
         if now < began || Instant::now() >= deadline {
@@ -890,13 +894,16 @@ fn layout_refusal(error: &ObservationControlError) -> &'static str {
     }
 }
 
-fn report_layout_refusal(error: &ObservationControlError) {
+fn report_layout_refusal(error: &ObservationControlError, deadline_stage: &'static str) {
     use std::io::Write;
     let _ = writeln!(
         std::io::stderr(),
         "linura-s21-display: {}",
         layout_refusal(error)
     );
+    if matches!(error, ObservationControlError::ProbeDeadline) {
+        let _ = writeln!(std::io::stderr(), "linura-s21-display: {deadline_stage}");
+    }
 }
 
 fn fail(error: impl ToString) -> PlanPreviewControlError {

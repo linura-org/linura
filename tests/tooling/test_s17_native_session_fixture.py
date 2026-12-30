@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import stat
@@ -23,9 +24,9 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "qualification/v010/session-security"
 
 
-def load(name: str):
+def load(name: str, directory: Path = FIXTURE):
     spec = importlib.util.spec_from_file_location(
-        name.replace("-", "_"), FIXTURE / f"{name}.py"
+        name.replace("-", "_"), directory / f"{name}.py"
     )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -248,7 +249,11 @@ class S17NativeSessionFixtureTests(unittest.TestCase):
             ):
                 if accepted:
                     result = probe.inspect_backlight_absence(
-                        Mock(), listener, 1000, "1"
+                        Mock(),
+                        listener,
+                        1000,
+                        "1",
+                        ["/usr/bin/runuser", "-u", "linura", "--"],
                     )
                     self.assertIs(result["brightness_qualified"], False)
                     self.assertIs(result["worker_exit_refused"], True)
@@ -258,7 +263,13 @@ class S17NativeSessionFixtureTests(unittest.TestCase):
                     self.assertEqual(result["authority_invocation"], "a" * 32)
                 else:
                     with self.assertRaises(RuntimeError):
-                        probe.inspect_backlight_absence(Mock(), listener, 1000, "1")
+                        probe.inspect_backlight_absence(
+                            Mock(),
+                            listener,
+                            1000,
+                            "1",
+                            ["/usr/bin/runuser", "-u", "linura", "--"],
+                        )
 
     def test_refused_bootstrap_exposes_only_fixed_current_boot_diagnostics(self):
         denied = b"KMS: DRM_IOCTL_MODE_CREATE_DUMB failed: Permission denied\n"
@@ -1347,6 +1358,936 @@ class S17NativeSessionFixtureTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(RuntimeError):
                 probe.validate_session(dict(facts, **{key: value}), 1000, 123)
 
+    def test_storage_guard_requires_both_reviewed_entry_points(self):
+        build = load("build-provider", ROOT / "packaging/udisks2")
+        include = b'#include "config.h"\n'
+        call = b"  the_daemon = udisks_daemon_new (connection,"
+        original = include + call
+        expected = (
+            b"#ifndef _GNU_SOURCE\n#define _GNU_SOURCE\n#endif\n"
+            + include
+            + b'#include "linura-ingress.h"\n'
+            + b"  if (!ingress_install (connection))\n    _exit (78);\n"
+            + call
+        )
+        with self.assertRaisesRegex(ValueError, "entry point"):
+            build.guarded_entry(original)
+        with patch.object(build, "MAIN", hashlib.sha256(original).hexdigest()):
+            with self.assertRaisesRegex(ValueError, "integration"):
+                build.guarded_entry(original)
+            with patch.object(
+                build, "GUARDED_MAIN", hashlib.sha256(expected).hexdigest()
+            ):
+                self.assertEqual(build.guarded_entry(original), expected)
+        for changed in (call, include, include + original, original + call):
+            with (
+                patch.object(build, "MAIN", hashlib.sha256(changed).hexdigest()),
+                self.assertRaisesRegex(ValueError, "entry point"),
+            ):
+                build.guarded_entry(changed)
+
+    def test_storage_filesystem_hooks_reject_source_or_call_site_drift(self):
+        build = load("build-provider", ROOT / "packaging/udisks2")
+        anchors = (
+            b'#include "config.h"',
+            b"  /* Mount it */",
+            b"  /* Calculate filesystem type (guaranteed to be valid UTF-8) */",
+            b"  /* Create the mount point */",
+            b"      if (!bd_fs_mount (device,",
+            b"                        (*mount_options_i)->options,",
+            b"      system_managed = TRUE;",
+            b"  if (caller_uid != 0 && (caller_uid != mounted_by_uid))",
+            b"  gboolean opt_force = FALSE;",
+            b"  if (!bd_fs_unmount (mount_point ?",
+        )
+        original = b"\n".join(anchors)
+        with self.assertRaisesRegex(ValueError, "handler"):
+            build.guarded_filesystem(original)
+        with (
+            patch.object(build, "FILESYSTEM", hashlib.sha256(original).hexdigest()),
+            self.assertRaisesRegex(ValueError, "integration"),
+        ):
+            build.guarded_filesystem(original)
+        for anchor in anchors:
+            for changed in (original.replace(anchor, b""), original + b"\n" + anchor):
+                with (
+                    patch.object(
+                        build, "FILESYSTEM", hashlib.sha256(changed).hexdigest()
+                    ),
+                    self.assertRaisesRegex(ValueError, "ambiguous"),
+                ):
+                    build.guarded_filesystem(changed)
+
+    def test_storage_provider_downloads_use_the_arch_compressed_sizes(self):
+        provider = load("storage-provider")
+        inputs = Mock(ORIGIN="https://packages.invalid")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            names = provider.acquire(root, inputs)
+            expected = {
+                "glib2-devel-2.88.3-1-x86_64.pkg.tar.zst": 167480,
+                "python-packaging-26.3-1-any.pkg.tar.zst": 263904,
+            }
+            self.assertEqual(set(provider.PACKAGES), set(expected))
+            self.assertEqual(len(names), 5)
+            self.assertEqual(inputs.acquire.call_count, len(names))
+            for name, size in expected.items():
+                package = name.split("-2", 1)[0]
+                url = f"{inputs.ORIGIN}/{package[0]}/{package}/{name}"
+                pin = provider.PACKAGES[name][1]
+                self.assertRegex(pin, r"^[0-9a-f]{64}$")
+                inputs.acquire.assert_any_call(url, root / name, size, pin)
+                inputs.acquire.assert_any_call(
+                    url + ".sig", root / (name + ".sig"), 16384
+                )
+
+    def test_storage_build_restores_exact_runtime_before_publication(self):
+        provider = load("storage-provider")
+        runtime = "glib2 2.88.3-1\nudisks2 2.11.2-1"
+        tools = "glib2-devel 2.88.3-1\npython-packaging 26.3-1"
+        built = runtime + "\n" + tools
+        for observations, calls in (
+            ([built], 0),
+            ([runtime, built + "\nforeign 1"], 1),
+            ([runtime, built.replace("26.3-1", "26.4-1")], 1),
+            ([runtime, built, built], 2),
+            ([runtime, built, runtime.replace("2.11.2", "2.11.3")], 2),
+            ([runtime, built, runtime], 2),
+        ):
+            guest = Mock()
+            guest.command.side_effect = observations
+            with (
+                self.subTest(observations=observations),
+                patch.object(provider.subprocess, "run") as pacman,
+                patch.object(provider, "reproduce", return_value=b"image") as build,
+            ):
+                if observations == [runtime, built, runtime]:
+                    self.assertEqual(provider.build_in_snapshot(guest, ROOT), b"image")
+                else:
+                    with self.assertRaises(RuntimeError):
+                        provider.build_in_snapshot(guest, ROOT)
+                self.assertEqual(pacman.call_count, calls)
+                self.assertEqual(build.call_count, int(calls == 2))
+                if calls == 2:
+                    pacman.assert_called_with(
+                        [
+                            "pacman",
+                            "-R",
+                            "--noconfirm",
+                            "glib2-devel",
+                            "python-packaging",
+                        ],
+                        check=True,
+                        timeout=60,
+                    )
+
+    def test_storage_provider_requires_two_identical_builds_under_one_deadline(self):
+        provider = load("storage-provider")
+        for times, outputs, budgets, accepted in (
+            ([10, 140.4, 400], [b"one", b"one"], [960, 829], True),
+            ([10, 140.4, 400], [b"one", b"two"], [960, 829], False),
+            ([10, 140.4, 970], [b"one", b"one"], [960, 829], False),
+            ([10, 970], [b"one"], [960], False),
+        ):
+            with (
+                self.subTest(times=times, outputs=outputs),
+                patch.object(provider.time, "clock_gettime", side_effect=times),
+                patch.object(provider, "build_once", side_effect=outputs) as build,
+            ):
+                if accepted:
+                    self.assertEqual(provider.reproduce(ROOT), b"one")
+                else:
+                    with self.assertRaises(RuntimeError):
+                        provider.reproduce(ROOT)
+                self.assertEqual(build.call_args_list, [call(ROOT, n) for n in budgets])
+
+    def test_storage_provider_rejects_replaced_archive_and_live_image(self):
+        provider = load("storage-provider")
+        build = load("build-provider", ROOT / "packaging/udisks2")
+        self.assertEqual((provider.ARCHIVE, provider.PIN), (build.ARCHIVE, build.PIN))
+        guest = Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / build.ARCHIVE).write_bytes(b"substitution")
+            with self.assertRaisesRegex(ValueError, "unexpected native provider"):
+                build.prepare(root)
+            self.assertFalse((root / "source").exists())
+            self.enterContext(patch.object(provider, "PROVIDER", root / "udisksd"))
+            self.enterContext(patch.object(provider, "MARKER", root / "digest"))
+            provider.PROVIDER.write_bytes(b"replacement")
+            provider.MARKER.write_text("0" * 64 + "\n")
+            guest.command.return_value = str(os.getpid())
+            with self.assertRaisesRegex(RuntimeError, "installation changed"):
+                provider.attest(guest)
+            provider.MARKER.write_text(provider.digest(provider.PROVIDER) + "\n")
+            with self.assertRaisesRegex(RuntimeError, "provider replaced"):
+                provider.attest(guest)
+            with self.assertRaisesRegex(RuntimeError, "fresh disconnected"):
+                provider.install(guest)
+
+    def test_storage_reuses_exact_installed_worker_and_launcher(self):
+        host = load("qualify-s21-storage")
+        self.assertEqual(host.WORKER_IMAGES, provision.BACKLIGHT_NAMES)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            manifest = root / "images"
+            expected = {}
+            for name in host.WORKER_IMAGES:
+                program = root / name
+                program.write_bytes(name.encode())
+                program.chmod(0o755)
+                expected[name] = hashlib.sha256(name.encode()).hexdigest()
+            manifest.write_bytes(
+                "".join(
+                    f"{digest}  {name}\n" for name, digest in expected.items()
+                ).encode()
+            )
+            self.assertEqual(host.worker_images(root, manifest), expected)
+            worker = root / host.WORKER_IMAGES[0]
+            worker.write_bytes(b"substitution")
+            with self.assertRaisesRegex(RuntimeError, "binaries changed"):
+                host.worker_images(root, manifest)
+            worker.rename(root / "replacement")
+            worker.symlink_to(root / "replacement")
+            with self.assertRaisesRegex(RuntimeError, "executable"):
+                host.worker_images(root, manifest)
+
+    def test_quarantine_rejects_replayed_generation_and_profile_replacement(self):
+        host = load("qualify-s21-storage")
+        controller = load("native_input")
+        guest = Mock(pid=101)
+        guest.poll.return_value = None
+        expected = dict(boot="a", selector="s", uid=1002, provider="p", record="r")
+        present = dict(expected, generation="1" * 64, port="2-1")
+        empty = dict(expected, generation=None, port=None)
+        fresh = dict(present, generation="2" * 64)
+        with (
+            patch.object(
+                host.importlib.util, "module_from_spec", return_value=controller
+            ),
+            patch.object(
+                host.importlib.util, "spec_from_file_location", return_value=Mock()
+            ),
+            patch.object(controller, "NativeInput") as connect,
+            patch.object(host.subprocess, "check_output") as query,
+        ):
+
+            def exercise(removed, inserted):
+                query.side_effect = [
+                    json.dumps(d) for d in (present, removed, inserted, empty)
+                ]
+                host.attachment_sequence(guest, ["ssh"], Path("/qmp"), expected)
+
+            exercise(empty, fresh)
+            connect.assert_called_once_with(Path("/qmp"), expected_pid=101)
+            self.assertEqual(
+                connect.return_value.__enter__.return_value.advance_storage.call_args_list,
+                [call(guest)] * 4,
+            )
+            self.assertEqual(
+                [q.args[0][-1] for q in query.call_args_list],
+                ["sudo -n " + host.REVIEW, "sudo -n " + host.EMPTY] * 2,
+            )
+            for changed in (
+                present,
+                empty,
+                dict(fresh, port="1-1"),
+                dict(fresh, generation="0" * 64),
+                dict(fresh, generation=True),
+                *(dict(fresh, **{key: "other"}) for key in expected),
+            ):
+                with self.subTest(changed=changed), self.assertRaises(RuntimeError):
+                    exercise(empty, changed)
+            with self.assertRaises(RuntimeError):
+                exercise(present, fresh)
+
+    def test_usb_node_creation_is_specific_to_the_devtmpfs_slice(self):
+        self.assertEqual(
+            provision.FENCED_SLICES, ("-.slice", "system.slice", "user.slice")
+        )
+        for unit in provision.FENCED_SLICES:
+            rules = list(provision.fence_files(unit))
+            names = [target.name for _, target in rules]
+            self.assertEqual(
+                names,
+                ["90-linura-storage.conf"]
+                + (["91-linura-devtmpfs.conf"] if unit == "-.slice" else []),
+            )
+            for source, target in rules:
+                self.assertEqual(
+                    target.parent, Path("/etc/systemd/system") / (unit + ".d")
+                )
+                self.assertEqual(source.name, target.name)
+                raw = (
+                    (ROOT / "packaging/udisks2" / source.name).read_text().splitlines()
+                )
+                self.assertEqual(
+                    [line for line in raw if "usb_device" in line],
+                    ["DeviceAllow=char-usb_device m"]
+                    if source.name.startswith("91-")
+                    else [],
+                )
+
+    def test_storage_fence_requires_effective_policy_and_real_device_denial(self):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(provision, "require_root_file"),
+            patch.object(provision, "slice_property") as show,
+            patch.object(provision, "command", return_value="") as failed,
+            patch.object(provision.os, "mknod") as create,
+        ):
+            directory = Path(root)
+            fence = directory / "fence"
+            fence.write_bytes(
+                (ROOT / "packaging/udisks2/90-linura-storage.conf").read_bytes()
+            )
+            with (
+                patch.object(provision, "fence_files", return_value=[(fence, fence)]),
+                patch.object(provision.tempfile, "TemporaryDirectory") as tmp,
+            ):
+                tmp.return_value.__enter__.return_value = root
+                effective = ["closed", str(fence)] * 3
+                show.side_effect = [
+                    "auto",
+                    "closed",
+                    str(fence) + " extra",
+                    *(effective * 4),
+                ]
+                with self.assertRaises(RuntimeError):
+                    provision.require_storage_fence()
+                with self.assertRaises(RuntimeError):
+                    provision.require_storage_fence()
+                failed.return_value = "systemd-vconsole-setup.service failed"
+                with self.assertRaisesRegex(RuntimeError, "guest startup"):
+                    provision.require_storage_fence()
+                create.assert_not_called()
+                failed.return_value = ""
+                with self.assertRaisesRegex(RuntimeError, "alias"):
+                    provision.require_storage_fence()
+                create.side_effect = [None, PermissionError(13, "DAC")]
+                with self.assertRaises(PermissionError):
+                    provision.require_storage_fence()
+                create.side_effect = [None] + [PermissionError(1, "device policy")] * 5
+                provision.require_storage_fence()
+                self.assertEqual(
+                    [c.args[2] for c in create.call_args_list[-6:]],
+                    [
+                        os.makedev(n, m)
+                        for n, m in [
+                            (1, 3),
+                            (189, 0),
+                            (21, 0),
+                            (8, 0),
+                            (65, 0),
+                            (128, 0),
+                        ]
+                    ],
+                )
+
+    def test_storage_raw_open_requires_eperm_on_the_same_node(self):
+        with tempfile.TemporaryDirectory() as root:
+            device = Path(root)
+            for name, value in (("dev", "189:129"), ("busnum", "2"), ("devnum", "2")):
+                (device / name).write_text(value + "\n")
+            node = SimpleNamespace(
+                st_mode=stat.S_IFCHR,
+                st_uid=0,
+                st_gid=0,
+                st_rdev=os.makedev(189, 129),
+                st_dev=1,
+                st_ino=2,
+            )
+            with (
+                patch.object(Path, "lstat", return_value=node) as meta,
+                patch.object(provision.os, "open") as attempt,
+                patch.object(provision.os, "close") as close,
+            ):
+                attempt.return_value = 77
+                with self.assertRaises(RuntimeError):
+                    provision.require_raw_denial(device)
+                close.assert_called_once_with(77)
+                attempt.side_effect = PermissionError(13, "DAC")
+                with self.assertRaises(PermissionError):
+                    provision.require_raw_denial(device)
+                attempt.reset_mock()
+                attempt.side_effect = PermissionError(1, "device policy")
+                provision.require_raw_denial(device)
+                self.assertEqual(
+                    [c.args[1] & os.O_ACCMODE for c in attempt.call_args_list],
+                    [os.O_RDONLY, os.O_WRONLY, os.O_RDWR],
+                )
+                meta.side_effect = [node, SimpleNamespace(st_dev=1, st_ino=3)]
+                with self.assertRaises(RuntimeError):
+                    provision.require_raw_denial(device)
+
+    def test_storage_host_requires_new_boot_and_the_confined_login(self):
+        host = load("qualify-s21-storage")
+        first = b"12345678-1234-4567-89ab-0123456789ab"
+        second = b"ab345678-1234-4567-89ab-0123456789ab"
+        guest = Mock()
+        guest.poll.return_value = None
+        images = {
+            name: hashlib.sha256(name.encode()).hexdigest()
+            for name in host.WORKER_IMAGES
+        }
+        entry = {
+            "images": images,
+            "claim": "original-login-empty-inventory-only",
+            "brightness_qualified": False,
+            "outside_login_refused": True,
+            "foreign_peer_refused": True,
+            "unsafe_entry_refused": True,
+            "worker_exit_refused": True,
+            "polkit_challenge_required": True,
+            "single_use_inventory": True,
+            "authority_pid": 103,
+            "replacement_pid": 201,
+            "authority_invocation": "1" * 32,
+            "replacement_invocation": "2" * 32,
+        }
+        report = {
+            "backlight_absence": entry,
+            "claim": "native-session-bootstrap-only",
+            "release_support_promotion": False,
+            "session": {"Active": "yes", "User": "1002"},
+            "storage_bootstrap": {
+                "graphical_uid": 1002,
+                "admission_qualified": False,
+                "provider_calls_denied": True,
+                "provider_sha256": "a" * 64,
+                "record_observer_sha256": "b" * 64,
+            },
+        }
+        with (
+            tempfile.TemporaryDirectory() as work,
+            patch.object(host.subprocess, "check_output") as query,
+            patch.object(host.subprocess, "run") as run,
+            patch.object(host.time, "sleep") as pause,
+            patch.object(host, "attachment_sequence") as check,
+        ):
+            root = Path(work)
+            (root / "bundle.tar").touch()
+            query.side_effect = [first, first, second, json.dumps(report), second]
+            host.bootstrap(root, guest, images, "b" * 64, root / "qmp", "c" * 64)
+            check.assert_called_once()
+            self.assertEqual(check.call_args.args[3]["boot"], second.decode())
+            pause.assert_called_once_with(1)
+            calls = [c.args[0][-1] for c in run.call_args_list]
+            self.assertEqual(
+                [c for c in calls if c.startswith("sudo")],
+                [
+                    "sudo -n " + host.STAGE,
+                    "sudo -n " + host.GUARD,
+                    "sudo -n " + host.BOOT,
+                    "sudo -n /usr/bin/systemd-run --quiet --unit linura-s21-storage-reboot "
+                    "--on-active 5s /usr/bin/systemctl reboot",
+                    "sudo -n " + host.PREPARE,
+                    "sudo -n " + host.SESSION,
+                ],
+            )
+            for call_args in run.call_args_list:
+                self.assertIn("StrictHostKeyChecking=yes", call_args.args[0])
+            # A closed SSH channel is never a successful reboot request.
+            reboot = "sudo -n " + host.REBOOT
+            query.side_effect = [first]
+            run.reset_mock()
+            run.side_effect = [None] * calls.index(reboot) + [
+                subprocess.CalledProcessError(255, reboot)
+            ]
+            with self.assertRaises(subprocess.CalledProcessError):
+                host.bootstrap(root, guest, images, "b" * 64, root / "qmp", "c" * 64)
+            self.assertEqual(run.call_args.args[0][-1], reboot)
+            self.assertIs(run.call_args.kwargs["check"], True)
+            self.assertEqual(run.call_args.kwargs["timeout"], 30)
+            run.side_effect = None
+            query.side_effect = [first, second, json.dumps(report), first]
+            with self.assertRaises(RuntimeError):
+                host.bootstrap(root, guest, images, "b" * 64, root / "qmp", "c" * 64)
+            for change in (
+                {"images": {}},
+                {"unsafe_entry_refused": False},
+                {"single_use_inventory": False},
+                {"brightness_qualified": True},
+                {"replacement_pid": 103},
+                {"replacement_invocation": "1" * 32},
+                {"authority_pid": True},
+                {"authority_invocation": "0" * 32},
+                {"polkit_challenge_required": False},
+            ):
+                wrong = dict(report, backlight_absence={**entry, **change})
+                query.side_effect = [first, second, json.dumps(wrong), second]
+                with self.assertRaises(RuntimeError):
+                    host.bootstrap(
+                        root, guest, images, "b" * 64, root / "qmp", "c" * 64
+                    )
+            for field, invalid in (
+                ("admission_qualified", True),
+                ("provider_calls_denied", False),
+                ("provider_sha256", "0" * 64),
+                ("record_observer_sha256", "c" * 64),
+                ("graphical_uid", 1000),
+            ):
+                wrong = dict(
+                    report,
+                    storage_bootstrap={**report["storage_bootstrap"], field: invalid},
+                )
+                query.side_effect = [first, second, json.dumps(wrong), second]
+                with self.assertRaises(RuntimeError):
+                    host.bootstrap(
+                        root, guest, images, "b" * 64, root / "qmp", "c" * 64
+                    )
+
+    def test_managed_storage_boot_is_opt_in_and_cannot_reenroll(self):
+        boot = "usbcore.authorized_default=0 linura.storage_guard=quarantine-v1"
+        entry = "  linux /boot/vmlinuz-linux root=UUID=1234 rw\n"
+        fixture = entry * 2
+        updated = provision.storage_boot_entries(fixture, boot)
+        self.assertEqual(updated, (entry.rstrip() + " " + boot + "\n") * 2)
+        for ambiguous in (
+            updated,
+            entry,
+            entry * 3,
+            fixture.replace("linux ", "linuxefi "),
+            fixture.replace(" rw", " rw -- quiet"),
+            fixture.replace(" rw", " usbcore.authorized_default=1"),
+        ):
+            with self.assertRaises(RuntimeError):
+                provision.storage_boot_entries(ambiguous, boot)
+        with self.assertRaises(RuntimeError):
+            provision.storage_boot_entries(fixture, boot.replace("=0", "=1"))
+        with patch.object(
+            provision, "require_disposable_guest", side_effect=RuntimeError
+        ):
+            for method in (
+                provision.stage_storage_boot,
+                provision.install_storage_profile,
+                provision.check_storage_profile,
+            ):
+                with self.assertRaises(RuntimeError):
+                    method()
+
+    def test_storage_boot_must_be_unambiguous_and_exclusive(self):
+        boot = "usbcore.authorized_default=0 linura.storage_guard=quarantine-v1"
+        provision.check_storage_command_line("rw " + boot + " quiet")
+        for changed in (
+            "",
+            boot.split()[0],
+            boot.replace("=0", "=1"),
+            boot + " usbcore.authorized-default=1",
+            boot + " linura.storage_guard=quarantine-v1",
+            boot + " linura.storage_guard",
+        ):
+            with self.subTest(changed=changed), self.assertRaises(RuntimeError):
+                provision.check_storage_command_line(changed)
+        with (
+            patch.object(provision, "require_disposable_guest"),
+            patch.object(provision, "display_candidate") as candidate,
+        ):
+            with self.assertRaises(RuntimeError):
+                provision.provision(s21_storage=True, s21_display=True)
+            with patch.object(
+                provision, "require_empty_storage_bus", side_effect=RuntimeError
+            ):
+                with self.assertRaises(RuntimeError):
+                    provision.provision(s21_storage=True)
+            candidate.assert_not_called()
+
+    def test_storage_graphical_account_cannot_inherit_provisioner_access(self):
+        user = SimpleNamespace(pw_uid=1002, pw_gid=1002, pw_dir="/home/linura-storage")
+        admin = SimpleNamespace(pw_uid=1000, pw_gid=1000)
+        denied = (
+            b"User linura-storage is not allowed to run sudo on linura-v010-shell.\n"
+        )
+        with (
+            patch(
+                "pwd.getpwnam",
+                side_effect=lambda name: {"linura": admin, "linura-storage": user}[
+                    name
+                ],
+            ),
+            patch.object(provision.os, "getgrouplist", return_value=[1002]) as groups,
+            patch.object(provision, "command", return_value="linura-storage L") as lock,
+            patch.object(provision.subprocess, "run") as sudo,
+        ):
+            results = [
+                SimpleNamespace(returncode=0, stderr=b"", stdout=denied),
+                SimpleNamespace(returncode=1, stderr=b"", stdout=b""),
+                SimpleNamespace(returncode=0, stderr=b"", stdout=b"/usr/bin/true\n"),
+            ]
+            sudo.side_effect = results
+            self.assertEqual(provision.storage_login_uid(), 1002)
+            for i in range(3):
+                sudo.side_effect = [
+                    *results[:i],
+                    SimpleNamespace(returncode=0, stderr=b"", stdout=b""),
+                    *results[i + 1 :],
+                ]
+                with self.assertRaises(RuntimeError):
+                    provision.storage_login_uid()
+            for uid, gid, membership, status, result in (
+                (1000, 1002, [1002], "L", 1),
+                (1002, 1000, [1000], "L", 1),
+                (1002, 1002, [1002, 998], "L", 1),
+                (1002, 1002, [1002], "P", 1),
+                (1002, 1002, [1002], "L", 1),
+                (1002, 1002, [1002], "L", 2),
+            ):
+                user.pw_uid, user.pw_gid = uid, gid
+                groups.return_value = membership
+                lock.return_value = "linura-storage " + status
+                sudo.side_effect = [
+                    SimpleNamespace(returncode=result, stdout=denied, stderr=b"")
+                ]
+                with self.assertRaises(RuntimeError):
+                    provision.storage_login_uid()
+
+    def test_storage_bootstrap_requires_device_denial_and_both_bus_denials(self):
+        good = ["linura-storage", "opened", "denied", "", 's ":1.19"']
+        denied = SimpleNamespace(
+            returncode=1,
+            stdout=b"",
+            stderr=b"Error org.freedesktop.DBus.Error.AccessDenied: rejected",
+        )
+        allowed = SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        with (
+            patch.object(provision, "require_empty_storage_bus"),
+            patch.object(provision, "storage_login_uid", return_value=1002),
+            patch.object(provision, "command") as command,
+            patch.object(provision.subprocess, "run") as send,
+        ):
+            command.side_effect = good
+            send.side_effect = [denied, denied]
+            self.assertEqual(provision.check_storage_profile(), 1002)
+            self.assertIn(
+                "--dest=org.freedesktop.UDisks2", send.call_args_list[0].args[0]
+            )
+            self.assertIn("--dest=:1.19", send.call_args_list[1].args[0])
+            for index, value in ((0, "linura"), (1, "denied"), (2, "opened"), (4, "")):
+                command.side_effect = [*good[:index], value, *good[index + 1 :]]
+                with self.assertRaises(RuntimeError):
+                    provision.check_storage_profile()
+            for replies in ([allowed], [denied, allowed]):
+                command.side_effect = good
+                send.side_effect = replies
+                with self.assertRaises(RuntimeError):
+                    provision.check_storage_profile()
+            guarded = SimpleNamespace(
+                returncode=1,
+                stdout=b"",
+                stderr=b"Error org.freedesktop.DBus.Error.AccessDenied: Managed storage method unavailable\n",
+            )
+            command.side_effect = good[3:]
+            send.side_effect = [guarded, guarded]
+            provision.require_provider_denial(provider=True)
+            for other in (
+                denied,
+                allowed,
+                SimpleNamespace(
+                    returncode=1, stdout=b"", stderr=b"Connection timed out"
+                ),
+            ):
+                command.side_effect = good[3:]
+                send.side_effect = [guarded, other]
+                with self.assertRaises(RuntimeError):
+                    provision.require_provider_denial(provider=True)
+
+    def test_storage_inventory_binding_needs_the_same_native_target_and_namespace(self):
+        sample = {
+            "provider_owner": ":1.23",
+            "block_path": "/org/freedesktop/UDisks2/block_devices/sdb",
+            "drive_path": "/org/freedesktop/UDisks2/drives/usb",
+            "device_number": 2064,
+            "size_bytes": 67108864,
+        }
+        ns = SimpleNamespace(st_dev=4, st_ino=4026531841)
+        subject = ":1.81"
+        wire = b"aba2273cf82365a5482209804d187eed7558f5a85b59eec20a4270b3ea9fae2c"
+        peer = Mock()
+        peer.recv.side_effect = [wire[:1], wire[1:]]
+        self.assertEqual(
+            probe.check_inventory_binding(peer, sample, subject, ns), wire.decode()
+        )
+        for field in sample:
+            other = sample | {field: str(sample[field]) + "1"}
+            peer.recv.side_effect = [wire]
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                probe.check_inventory_binding(peer, other, subject, ns)
+        for sender, mount, reply in [
+            (":1.82", ns, [wire]),
+            (subject, SimpleNamespace(st_dev=4, st_ino=4026531842), [wire]),
+            (subject, SimpleNamespace(st_dev=5, st_ino=4026531841), [wire]),
+            (subject, ns, [wire[:-1], b""]),
+        ]:
+            peer.recv.side_effect = reply
+            with self.assertRaises(RuntimeError):
+                probe.check_inventory_binding(peer, sample, sender, mount)
+
+    def test_inventory_namespace_requires_strict_stack_denial_and_empty_target(self):
+        root = b"39 22 0:1 / / rw - btrfs /dev/vda3 rw\n"
+        auto = b"58 39 0:44 / /efi rw - autofs systemd-1 rw,direct\n"
+        stack = root + auto + b"316 58 254:2 / /efi rw - vfat /dev/vda2 rw\n"
+        peer = Mock()
+        for source, reply, expected in [
+            (root, b"U", "unstacked"),
+            (stack, b"S", "stack-denied"),
+            (stack, b"U", None),
+            (root, b"S", None),
+            (stack, b"", None),
+            (stack[:-1], b"S", None),
+            (stack.replace(b"254:2", b"8:0"), b"S", None),
+        ]:
+            with patch.object(Path, "open", return_value=io.BytesIO(source)):
+                peer.recv.return_value = reply
+                if expected is None:
+                    with self.assertRaises(RuntimeError):
+                        probe.check_inventory_namespace(peer, 33, 2048)
+                else:
+                    self.assertEqual(
+                        probe.check_inventory_namespace(peer, 33, 2048), expected
+                    )
+
+    def test_storage_subject_is_unique_and_kernel_bound(self):
+        for pid, uid, responses in [
+            (12, 1000, ["u 0", "u 12"]),
+            (12, 1000, ["u 1000", "u 13"]),
+            (1, 1000, ["u 1000", "u 1"]),
+            (12, 0, ["u 0", "u 12"]),
+        ]:
+            with (
+                patch.object(probe, "command", side_effect=responses),
+                self.assertRaises(RuntimeError),
+            ):
+                probe.verify_subject(":1.23", pid, uid)
+        peer = Mock()
+        peer.recv.side_effect = [b"\x05", b":1.", b"23"]
+        with patch.object(probe, "command", side_effect=["u 1000", "u 12"]):
+            self.assertEqual(probe.read_subject(peer, 12, 1000), ":1.23")
+        for reply in [[b""], [b"\x05", b":1.", b""], [b"\x05", b"other"], [b"\x81"]]:
+            peer.recv.side_effect = reply
+            with self.assertRaises(RuntimeError):
+                probe.read_subject(peer, 12, 1000)
+
+    def test_storage_lock_challenge_requires_specific_transition_and_disposable_guest(
+        self,
+    ):
+        peer = Mock()
+        peer.recv.side_effect = [bytes([byte]) for byte in b"000BDB0B"]
+        for expected in [b"00", b"0B", b"DB", b"0B"]:
+            probe.challenge_lock(peer, expected)
+        self.assertEqual(peer.sendall.call_args_list, [call(b"?")] * 4)
+        for reply in [b"0B", b"FB", b"", b"-", b"D", b"D0"]:
+            peer.recv.side_effect = [bytes([byte]) for byte in reply] + [b""]
+            with self.assertRaises(RuntimeError):
+                probe.challenge_lock(peer, b"DB")
+        guard = Mock()
+        guard.require_disposable_guest.side_effect = RuntimeError("not a guest")
+        with (
+            patch.object(probe.os, "open") as opened,
+            self.assertRaisesRegex(RuntimeError, "not a guest"),
+        ):
+            probe.storage_lock_cycle(guard, peer, {}, Mock())
+        opened.assert_not_called()
+
+    def test_foreign_raw_open_requires_guard_stable_media_and_successful_exit(self):
+        guard = Mock()
+        sample = {"disk_sequence": 7}
+        with (
+            patch.object(probe.os, "fork", return_value=42) as fork,
+            patch.object(probe, "storage_inventory_sample", return_value=sample),
+        ):
+            guard.require_disposable_guest.side_effect = RuntimeError("not a guest")
+            with self.assertRaisesRegex(RuntimeError, "not a guest"):
+                probe.foreign_raw_open(guard, Path("disk"), 1, sample, Mock())
+            guard.require_disposable_guest.side_effect = None
+            with self.assertRaisesRegex(RuntimeError, "target changed"):
+                probe.foreign_raw_open(guard, Path("disk"), 1, {}, Mock())
+            fork.assert_not_called()
+            for status in [(42, 256), (42, 14), (43, 0)]:
+                with (
+                    patch.object(probe.os, "waitpid", return_value=status),
+                    self.assertRaises(RuntimeError),
+                ):
+                    probe.foreign_raw_open(guard, Path("disk"), 1, sample, Mock())
+
+    def test_queued_device_requires_guard_and_exact_sequence_before_transfer(self):
+        guard = Mock()
+        guard.require_disposable_guest.side_effect = RuntimeError("guest")
+        with (
+            patch.object(
+                probe, "disposable_kernel_disk", return_value=(Path("sda"), 2048, 7)
+            ),
+            patch.object(probe.socket, "socketpair") as pair,
+            patch.object(probe, "open_disposable_node") as opened,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "guest"):
+                probe.queued_device_checks(guard, {})
+            with self.assertRaisesRegex(RuntimeError, "guest"):
+                probe.queued_device_challenge(guard)
+            guard.require_disposable_guest.side_effect = None
+            for number, sequence in [(2049, 7), (2048, 8)]:
+                with self.assertRaisesRegex(RuntimeError, "target changed"):
+                    probe.queued_device_checks(
+                        guard, {"device_number": number, "disk_sequence": sequence}
+                    )
+            pair.assert_not_called()
+            opened.assert_not_called()
+
+    def test_queued_transfer_cannot_substitute_empty_or_reversed_results(self):
+        disk = (Path("sda"), 2048, 7)
+        sample = {"device_number": 2048, "disk_sequence": 7}
+        with (
+            patch.object(probe, "disposable_kernel_disk", return_value=disk) as observe,
+            patch.object(probe, "open_disposable_node", return_value=91),
+            patch.object(probe.os, "close") as closed,
+            patch.object(probe.socket, "send_fds", return_value=1),
+            patch.object(probe.subprocess, "run") as run,
+        ):
+
+            def unit(arguments, **kwargs):
+                closed.assert_called_with(91)
+                self.assertIn("DevicePolicy=closed", arguments)
+                self.assertIn("RestrictNamespaces=yes", arguments)
+                self.assertIn("PrivateMounts=yes", arguments)
+                self.assertIn("CapabilityBoundingSet=", arguments)
+                self.assertTrue(kwargs["check"])
+                restricted = any(
+                    a.startswith("SystemCallFilter=~recvmsg") for a in arguments
+                )
+                return SimpleNamespace(
+                    stdout=b"receive-denied\n"
+                    if restricted
+                    else b"mapped-after-close\n"
+                )
+
+            run.side_effect = unit
+            self.assertEqual(
+                probe.queued_device_checks(Mock(), sample),
+                ["mapped-after-close", "receive-denied"],
+            )
+            observe.side_effect = [disk, (disk[0], 2048, 8)]
+            with self.assertRaisesRegex(RuntimeError, "generation changed"):
+                probe.queued_device_checks(Mock(), sample)
+            observe.side_effect = None
+            for reply in [b"", b"receive-denied\n", b"mapped-after-close\nextra"]:
+                run.side_effect = None
+                run.return_value.stdout = reply
+                with self.assertRaisesRegex(RuntimeError, "disposition"):
+                    probe.queued_device_checks(Mock(), sample)
+
+    def test_device_policy_requires_denial_from_open_itself(self):
+        target = Path("sda")
+        with patch.object(probe, "raw_read_only") as opened:
+            opened.side_effect = PermissionError(probe.errno.EPERM, "denied")
+            self.assertEqual(probe.fresh_open_result(target, Mock()), "denied")
+            opened.side_effect = PermissionError(probe.errno.EACCES, "permissions")
+            with self.assertRaises(PermissionError):
+                probe.fresh_open_result(target, Mock())
+            opened.side_effect = None
+            opened.return_value = 41
+            with (
+                patch.object(
+                    probe.os,
+                    "fstat",
+                    side_effect=PermissionError(probe.errno.EPERM, "metadata"),
+                ),
+                patch.object(probe.os, "close") as closed,
+                self.assertRaises(PermissionError),
+            ):
+                probe.fresh_open_result(target, Mock())
+            closed.assert_called_once_with(41)
+
+    def test_reference_observer_requires_exact_one_byte_and_a_guarded_guest(self):
+        with patch.object(probe.subprocess, "run") as run:
+            for reply in [b"", b"0", b"RR", b"R\n"]:
+                run.return_value.stdout = reply
+                with self.assertRaises(RuntimeError):
+                    probe.check_reference_scope(2048, 4, b"R")
+            run.return_value.stdout = b"R"
+            probe.check_reference_scope(2048, 4, b"R")
+            self.assertEqual(len(run.call_args.kwargs["input"]), 48)
+            self.assertIn("PrivateDevices=yes", probe.REFERENCE_UNIT)
+            self.assertIn("User=linura-s21-refs", probe.REFERENCE_UNIT)
+            self.assertIn("NoNewPrivileges=yes", probe.REFERENCE_UNIT)
+            run.reset_mock()
+            provision = Mock()
+            provision.require_disposable_guest.side_effect = RuntimeError("not a guest")
+            with self.assertRaisesRegex(RuntimeError, "not a guest"):
+                probe.independent_storage_checks(provision, {})
+            with self.assertRaisesRegex(RuntimeError, "not a guest"):
+                probe.device_filter_challenge(provision)
+            run.assert_not_called()
+
+    def test_storage_service_replacement_requires_same_disk_and_retired_sender(self):
+        before = {
+            "provider_owner": ":1.31",
+            "provider_invocation": "1" * 32,
+            "device_number": 2048,
+            "disk_sequence": 31,
+            "version": "2.11.2",
+        }
+        after = before | {"provider_owner": ":1.33", "provider_invocation": "2" * 32}
+        proof = probe.storage_replacement(before, after, "b false")
+        self.assertEqual(proof["replacement_owner"], after["provider_owner"])
+        self.assertEqual(proof["replacement_invocation"], after["provider_invocation"])
+        self.assertIs(proof["old_owner_gone"], True)
+        for key, value in [
+            ("provider_owner", before["provider_owner"]),
+            ("provider_invocation", before["provider_invocation"]),
+            ("device_number", 4096),
+            ("disk_sequence", 32),
+            ("version", "2.12.0"),
+        ]:
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                probe.storage_replacement(before, after | {key: value}, "b false")
+        for status in ("b true", "false", "", "u 0"):
+            with self.subTest(status=status), self.assertRaises(RuntimeError):
+                probe.storage_replacement(before, after, status)
+
+    def test_storage_daemon_requires_supervised_bus_process_and_exact_launch(self):
+        image = "/usr/lib/udisks2/udisksd"
+        facts = {
+            "MainPID": "43",
+            "InvocationID": "1" * 32,
+            "Type": "dbus",
+            "BusName": "org.freedesktop.UDisks2",
+            "ActiveState": "active",
+            "SubState": "running",
+            "FragmentPath": "/usr/lib/systemd/system/udisks2.service",
+            "DropInPaths": "",
+        }
+        with (
+            patch.object(probe, "properties", return_value=facts) as props,
+            patch.object(probe, "command", return_value="u 43") as bus,
+            patch.object(probe.Path, "resolve", return_value=Path(image)),
+            patch.object(
+                probe.Path,
+                "open",
+                return_value=io.BytesIO(image.encode("ascii") + b"\0"),
+            ) as argv,
+        ):
+            self.assertEqual(
+                probe.storage_daemon_invocation(":1.3", ("busctl",)), "1" * 32
+            )
+            bus.assert_called_once_with(
+                "busctl", "GetConnectionUnixProcessID", "s", ":1.3"
+            )
+            for key, value in [
+                ("InvocationID", "0" * 32),
+                ("DropInPaths", "/tmp/test.conf"),
+                ("MainPID", "44"),
+                ("ActiveState", "failed"),
+                ("Type", "simple"),
+                ("BusName", "org.example.Other"),
+                ("FragmentPath", "/tmp/udisks2.service"),
+            ]:
+                props.return_value = facts | {key: value}
+                with self.subTest(key=key), self.assertRaises(RuntimeError):
+                    probe.storage_daemon_invocation(":1.3", ("busctl",))
+            props.return_value = facts
+            argv.return_value = io.BytesIO(image.encode("ascii") + b"\0--replace\0")
+            with self.assertRaises(RuntimeError):
+                probe.storage_daemon_invocation(":1.3", ("busctl",))
+
     def test_native_polkit_127_bootstrap_attests_exact_launch_and_denies_substitution(
         self,
     ) -> None:
@@ -1651,7 +2592,7 @@ class S17NativeSessionFixtureTests(unittest.TestCase):
                             compositor_candidate,
                         )
                     candidate_probe.assert_called_once_with(123)
-                    secure_entry.assert_called_once_with(123, 1000)
+                    secure_entry.assert_called_once_with(123, 1000, "linura")
                     watcher.assert_called_once_with(1000)
                     polkit.assert_called_once()
                     if failure:

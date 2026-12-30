@@ -150,6 +150,68 @@ class TrackedFormatsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "executable tracked toolchain"):
                 formats.tracked(root)
 
+    def test_storage_quarantine_requires_all_reviewed_boot_inputs(self) -> None:
+        self.assertEqual(len(formats.STORAGE_BOOT_INPUTS), 3)
+        inventory = set(formats.tracked(ROOT))
+        for name in formats.STORAGE_BOOT_INPUTS:
+            path = Path(name)
+            with self.subTest(path=name):
+                self.assertIn(path, inventory)
+                data = (ROOT / path).read_bytes()
+                kind = formats.classify(path, data)
+                self.assertEqual(kind, "storage-boot")
+                self.assertEqual(formats.format_errors(path, data, kind), [])
+                self.assertTrue(formats.format_errors(path, data + b"extra\n", kind))
+                self.assertNotEqual(
+                    formats.classify(Path("other") / path.name, data), kind
+                )
+
+    def test_storage_observer_units_are_pinned_and_parsed(self) -> None:
+        inventory = set(formats.tracked(ROOT))
+        for filename, old, new in (
+            (
+                "linura-storage-quarantine.socket",
+                b"SocketMode=0600",
+                b"SocketMode=0660",
+            ),
+            (
+                "linura-storage-quarantine@.service",
+                b"DevicePolicy=closed",
+                b"DevicePolicy=auto",
+            ),
+            ("91-linura-devtmpfs.conf", b"char-usb_device m", b"char-usb_device rwm"),
+            ("90-linura-storage.conf", b"block-virtblk rw", b"block-* rwm"),
+            ("linura-storage-record.socket", b"SocketMode=0660", b"SocketMode=0666"),
+            (
+                "linura-storage-record@.service",
+                b"PrivateDevices=yes",
+                b"PrivateDevices=no",
+            ),
+        ):
+            path = Path("packaging/udisks2") / filename
+            self.assertIn(path, inventory)
+            data = (ROOT / path).read_bytes()
+            self.assertIn(old, data)
+            self.assertEqual(formats.classify(path, data), "ini")
+            self.assertEqual(formats.format_errors(path, data, "ini"), [])
+            for bad in (data.replace(old, new), data + b"ExecStart=/bin/false\n"):
+                self.assertTrue(
+                    any(
+                        "unreviewed storage observer" in e
+                        for e in formats.format_errors(path, bad, "ini")
+                    )
+                )
+        self.assertEqual(
+            formats.classify(Path("other.socket"), b"[Socket]\n"), "unclassified"
+        )
+        self.assertTrue(
+            formats.format_errors(
+                Path("other.service"),
+                b"[Service]\nSystemCallFilter=a\nSystemCallFilter=b\n",
+                "ini",
+            )
+        )
+
     def test_protected_digest_tamper_fails(self) -> None:
         name = next(iter(formats.FROZEN_FORMAT_INPUTS))
         result = formats.format_errors(Path(name), b"changed\n", "protected")

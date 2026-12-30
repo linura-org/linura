@@ -20,6 +20,7 @@ pub enum NativeDisplayApprovalPurpose {
     AdoptKept,
     RetireKeptPredecessor,
     SetBacklight,
+    ReviewStorage,
 }
 impl NativeDisplayApprovalPurpose {
     fn wire(self) -> u32 {
@@ -33,11 +34,15 @@ impl NativeDisplayApprovalPurpose {
             Self::AdoptKept => 14,
             Self::RetireKeptPredecessor => 15,
             Self::SetBacklight => 16,
+            Self::ReviewStorage => 17,
         }
     }
 
     pub(in crate::owner) fn authentication_action(self) -> Result<&'static str, String> {
         Ok(match self {
+            NativeDisplayApprovalPurpose::ReviewStorage => {
+                "org.linura.authority.manage-removable-storage"
+            }
             NativeDisplayApprovalPurpose::SetBacklight => "org.linura.authority.set-backlight",
             NativeDisplayApprovalPurpose::Apply => "org.linura.authority.apply-display-layout",
             NativeDisplayApprovalPurpose::RestoreOriginal => {
@@ -58,6 +63,14 @@ impl NativeDisplayApprovalPurpose {
             }
         })
     }
+}
+
+/// The protected surface can review a quarantined attachment without
+/// inventing a UDisks2 drive or selecting an executable storage method.
+#[derive(Debug)]
+pub enum StorageReviewTarget<'a> {
+    Admission { bus: u16, port: u8 },
+    Native(&'a crate::StorageSelection),
 }
 
 /// Original canonical lineage plus complete native presentation data. The
@@ -149,6 +162,100 @@ impl NativeDisplayApprovalRequest {
             NativeDisplayApprovalPurpose::SetBacklight,
             scope.lock.clone(),
             "request:v010:backlight:",
+        )
+    }
+
+    /// The plan commits the media generation. The original login and reviewed
+    /// selectors must also appear on the protected scene and remain unchanged.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_storage(
+        principal: PrincipalId,
+        request: RequestId,
+        plan: PlanId,
+        request_digest: ComponentDigest,
+        observation_digest: ComponentDigest,
+        review_digest: ComponentDigest,
+        scope: &linura_core::BacklightDisplayScope,
+        target: StorageReviewTarget<'_>,
+        generation: ComponentDigest,
+        reason: &str,
+        budget: Duration,
+    ) -> Result<Self, String> {
+        use crate::StoragePolicyAction;
+        let (tag, method, drive, block) = match target {
+            StorageReviewTarget::Admission { bus, port } => {
+                if !(1..=999).contains(&bus)
+                    || !(1..=31).contains(&port)
+                    || request.as_str().strip_prefix("request:v010:storage:")
+                        != Some(generation.to_hex().as_str())
+                {
+                    return Err("unsupported quarantined attachment".into());
+                }
+                ("LNST-ADMIT:1", "probe", bus.to_string(), port.to_string())
+            }
+            StorageReviewTarget::Native(selection) => {
+                let method = match selection.action() {
+                    StoragePolicyAction::Mount => "mount",
+                    StoragePolicyAction::Unmount => "unmount",
+                    StoragePolicyAction::Eject => "eject",
+                    StoragePolicyAction::PowerOff => "power-off",
+                };
+                let drive = selection
+                    .drive()
+                    .rsplit('/')
+                    .next()
+                    .ok_or("missing drive")?;
+                let block = selection
+                    .block()
+                    .and_then(|p| p.rsplit('/').next())
+                    .unwrap_or("-");
+                (
+                    "LNST-REVIEW:1",
+                    method,
+                    drive.to_string(),
+                    block.to_string(),
+                )
+            }
+        };
+        if scope.secure
+            || scope.lock.epoch().uid() == 0
+            || i32::try_from(scope.lock.epoch().uid()).is_err()
+            || matches!(scope.security_epoch, 0 | u64::MAX)
+            || scope.topology.session() != scope.lock.epoch()
+            || drive.len() > 64
+            || block.len() > 64
+            || generation == ComponentDigest::from_bytes([0; 32])
+        {
+            return Err("unsupported removable device review".into());
+        }
+        let material = format!(
+            "{tag}\n{generation}\n{}\n{}\n{method}\n{drive}\n{block}",
+            scope
+                .topology
+                .resource_id()
+                .map_err(|e| e.to_string())?
+                .as_str(),
+            scope.security_epoch
+        );
+        let unix = unix_ms()?;
+        let boot = boot_ms()?;
+        let purpose = NativeDisplayApprovalPurpose::ReviewStorage;
+        Self::check_material(purpose, &material, reason, budget, unix, boot)?;
+        Self::bound(
+            principal,
+            request,
+            plan,
+            request_digest,
+            observation_digest,
+            review_digest,
+            &material,
+            reason,
+            budget,
+            unix,
+            boot,
+            purpose,
+            scope.lock.clone(),
+            "request:v010:storage:",
         )
     }
 
@@ -363,6 +470,9 @@ impl NativeDisplayApprovalRequest {
             started_boot_ms,
         )?;
         let (lock, prefix) = match purpose {
+            NativeDisplayApprovalPurpose::ReviewStorage => {
+                return Err("storage review requires an exact method and generation".into());
+            }
             NativeDisplayApprovalPurpose::SetBacklight => {
                 return Err("backlight approval requires a typed target and calibration".into());
             }
@@ -458,7 +568,8 @@ impl NativeDisplayApprovalRequest {
         started_boot_ms: u64,
     ) -> Result<(), String> {
         let maximum = match purpose {
-            NativeDisplayApprovalPurpose::SetBacklight => 640,
+            NativeDisplayApprovalPurpose::SetBacklight
+            | NativeDisplayApprovalPurpose::ReviewStorage => 640,
             NativeDisplayApprovalPurpose::AdoptKept => linura_core::MAX_DISPLAY_KEPT_ADOPTION_BYTES,
             NativeDisplayApprovalPurpose::RetireKeptPredecessor => {
                 linura_core::MAX_DISPLAY_KEPT_ADOPTION_BYTES + 144
@@ -772,6 +883,108 @@ mod tests {
             NativeDisplayApprovalPurpose::Apply,
         ))
     }
+    #[test]
+    fn storage_review_requires_original_unlocked_scope_and_exact_method() {
+        use linura_core::BacklightDisplayScope;
+        let source = fixture();
+        let scope = BacklightDisplayScope {
+            lock: source.lock.clone(),
+            topology: value(DisplayTopologyId::new(
+                source.lock.epoch().clone(),
+                "seat0",
+                value(CompositorInvocationId::new(
+                    "33333333-3333-4333-8333-333333333333",
+                )),
+                3,
+            )),
+            security_epoch: 7,
+            secure: false,
+        };
+        let selection = value(crate::StorageSelection::new(
+            crate::StoragePolicyAction::Mount,
+            "/org/freedesktop/UDisks2/drives/usb_A",
+            Some("/org/freedesktop/UDisks2/block_devices/sda1"),
+        ));
+        let make = |scope: &BacklightDisplayScope, id: &str, generation| {
+            NativeDisplayApprovalRequest::new_storage(
+                source.principal.clone(),
+                value(RequestId::new(id)),
+                value(PlanId::new(id)),
+                source.request_digest,
+                source.observation_digest,
+                source.review_digest,
+                scope,
+                StorageReviewTarget::Native(&selection),
+                generation,
+                "Read files",
+                Duration::from_secs(60),
+            )
+        };
+        let generation = ComponentDigest::from_bytes([0xaa; 32]);
+        let admission = |id: &str, bus, port| {
+            NativeDisplayApprovalRequest::new_storage(
+                source.principal.clone(),
+                value(RequestId::new(id)),
+                value(PlanId::new(id)),
+                source.request_digest,
+                source.observation_digest,
+                source.review_digest,
+                &scope,
+                StorageReviewTarget::Admission { bus, port },
+                generation,
+                "Inspect media",
+                Duration::from_secs(60),
+            )
+        };
+        let request = format!("request:v010:storage:{generation}");
+        let mut probe = value(admission(&request, 2, 1));
+        assert!(probe.material.starts_with("LNST-ADMIT:1\n"));
+        assert!(probe.material.ends_with("\nprobe\n2\n1"));
+        probe.deadline_boot_ms = 1000;
+        probe.deadline_unix_ms = 1000;
+        assert_eq!(
+            value(probe.protected_scope_digest()).to_hex(),
+            "845ef5ca525a15c4392d999b29ecf73f2f5e433c902089d6621daf2b2c980407"
+        );
+        for (bus, port) in [(0, 1), (1000, 1), (1, 0), (1, 32)] {
+            assert!(admission(&request, bus, port).is_err());
+        }
+        assert!(admission("request:v010:storage:review", 2, 1).is_err());
+        let mut same_port = value(make(&scope, &request, generation));
+        same_port.deadline_boot_ms = 1000;
+        same_port.deadline_unix_ms = 1000;
+        assert_ne!(
+            value(probe.protected_scope_digest()),
+            value(same_port.protected_scope_digest())
+        );
+        let id = "request:v010:storage:review";
+        let mut r = value(make(&scope, id, generation));
+        assert_eq!(r.purpose.wire(), 17);
+        assert_eq!(
+            value(r.purpose.authentication_action()),
+            "org.linura.authority.manage-removable-storage"
+        );
+        r.deadline_boot_ms = 1000;
+        r.deadline_unix_ms = 1000;
+        assert_eq!(
+            value(r.protected_scope_digest()).to_hex(),
+            "5e577d12c0f51d3eecb1b1dabb2f8358de13fad9129385ca835e13026d022f1b"
+        );
+        assert!(make(&scope, "request:v010:backlight:review", generation).is_err());
+        assert!(make(&scope, id, ComponentDigest::from_bytes([0; 32])).is_err());
+        assert!(
+            make(
+                &BacklightDisplayScope {
+                    secure: true,
+                    ..scope
+                },
+                id,
+                generation
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn backlight_review_is_typed_unlocked_and_distinct_from_layout_review() {
         use linura_core::{BacklightDeviceGeneration, BacklightDisplayScope, BacklightResourceId};

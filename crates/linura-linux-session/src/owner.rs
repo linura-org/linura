@@ -9,9 +9,9 @@ pub use display::{
     NativeDisplayApprovalRequest, NativeDisplayContinuation, NativeDisplayDecisionBinding,
     NativeDisplayDecisionRequest, NativeDisplayPowerFence, NativeDisplayRecoveryCheckpoint,
     NativeDisplayRetiredPowerFence, NativeDisplaySafetyRequest, NativeDisplayStartupPeer,
-    NativeDisplayStartupRequest, NativeKeptAdoptionCheckpoint,
+    NativeDisplayStartupRequest, NativeKeptAdoptionCheckpoint, StorageReviewTarget,
 };
-mod polkit;
+pub(crate) mod polkit;
 mod sleep_fence;
 
 use std::collections::HashMap;

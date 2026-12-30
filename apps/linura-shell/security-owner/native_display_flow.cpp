@@ -42,18 +42,15 @@ NativeDisplayFlow::create(NativeApprovalScope scope, NativeWaylandLock &backend,
     if (backend.thread() != QThread::currentThread() ||
         presentation.thread() != QThread::currentThread() ||
         authentication.thread() != QThread::currentThread() ||
-        (scope.purpose != ApprovalPurpose::ApplyDisplay &&
-         scope.purpose != ApprovalPurpose::SetBacklight &&
+        (scope.purpose != ApprovalPurpose::ApplyDisplay && !scope.isDeviceReview() &&
          scope.purpose != ApprovalPurpose::RestoreOriginalDisplay &&
          scope.purpose != ApprovalPurpose::AdoptKeptDisplay) ||
         !scope.valid() || !revalidate || revalidate() != NativeDisplayOrigin::Status::Current ||
         !backend.available() || !presentation.ready() || !authentication.registered())
         return {};
-    const bool backlight = scope.purpose == ApprovalPurpose::SetBacklight;
-    const auto review = backlight
-                            ? NativeBacklightReview::parse(scope.display->material, scope.lock)
-                            : std::nullopt;
-    const auto intent = backlight ? std::nullopt : nativeDisplayApprovalIntent(scope);
+    const bool device = scope.isDeviceReview();
+    const auto review = scope.deviceReview();
+    const auto intent = device ? std::nullopt : nativeDisplayApprovalIntent(scope);
     const auto snapshot = backend.observeDisplayTopology();
     const auto clock = NativeDisplayClock::sample();
     if ((!intent && !review) || !snapshot || !clock ||
@@ -92,7 +89,7 @@ NativeDisplayFlow::create(NativeApprovalScope scope, NativeWaylandLock &backend,
     flow->deadlineBoot_ = flow->scope_.display->deadlineBootMs;
     flow->pageCount_ = pages->size();
     if (!flow->refreshPresentation() ||
-        !(review ? backend.showProtectedBacklight(flow->prompt_, *review)
+        !(review ? backend.showProtectedDevice(flow->prompt_, *review)
                  : backend.showProtectedDisplay(flow->prompt_, *intent))) {
         flow->cancel();
         return {};
@@ -110,7 +107,9 @@ NativeDisplayFlow::NativeDisplayFlow(NativeApprovalScope scope,
                                      NativePeerIdentity control, Revalidate revalidate)
     : scope_(std::move(scope)), intent_(std::move(intent)), snapshot_(std::move(snapshot)),
       prompt_{scope_.protectedDisplayDigest(),
-              scope_.purpose == ApprovalPurpose::SetBacklight
+              scope_.purpose == ApprovalPurpose::ReviewStorage
+                  ? NativeDisplayPromptScope::Purpose::ReviewStorage
+              : scope_.purpose == ApprovalPurpose::SetBacklight
                   ? NativeDisplayPromptScope::Purpose::SetBacklight
               : scope_.purpose == ApprovalPurpose::RestoreOriginalDisplay
                   ? NativeDisplayPromptScope::Purpose::Recovery
@@ -434,7 +433,7 @@ bool NativeDisplayFlow::consume(const NativeApprovalScope &scope)
         return false;
     }
     consumed_ = true;
-    if (scope_.purpose == ApprovalPurpose::SetBacklight) {
+    if (scope_.isDeviceReview()) {
         // This review has no display dispatch or successor. Retire the scene
         // immediately so Control can independently reobserve the idle owner.
         cancel();
